@@ -188,7 +188,7 @@ pub struct Geo {
 impl Geo {
     pub fn new(mode: Mode, w: f32, h: f32) -> Self {
         match mode {
-            Mode::List | Mode::Columns => Self { w, h, cell_w: w, cell_h: 28.0, cols: 1 },
+            Mode::List | Mode::Columns => Self { w, h, cell_w: w, cell_h: 30.0, cols: 1 },
             Mode::Grid => {
                 let cols = ((w / 120.0) as usize).max(1);
                 Self { w, h, cell_w: w / cols as f32, cell_h: 132.0, cols }
@@ -310,9 +310,9 @@ mod tests {
     }
     #[test]
     fn geometry_is_virtualised() {
-        let g = Geo::new(Mode::List, 800.0, 560.0);
+        let g = Geo::new(Mode::List, 800.0, 600.0);
         assert_eq!(g.visible(100_000, 0.0), 0..20);
-        assert_eq!(g.visible(100_000, 28.0 * 500.0 + 10.0), 500..521);
+        assert_eq!(g.visible(100_000, 30.0 * 500.0 + 10.0), 500..521);
         assert!(g.visible(100_000, g.max_scroll(100_000)).end == 100_000);
         assert_eq!(g.visible(0, 0.0), 0..0);
         let g = Geo::new(Mode::Grid, 500.0, 400.0);

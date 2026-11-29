@@ -382,7 +382,7 @@ pub fn search(o: &Opts) -> Res<Vec<Metric>> {
 
 const PKEY_APPID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
 
-fn spawn_windows(
+pub fn spawn_windows(
     n: usize,
 ) -> (std::sync::mpsc::Receiver<Vec<isize>>, std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>)
 {

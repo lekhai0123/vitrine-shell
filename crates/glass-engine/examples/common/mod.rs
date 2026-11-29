@@ -49,6 +49,7 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
         rect: [mf, mf, 640.0, 132.0],
         radius: metrics::RADIUS_PANEL,
         shadow_sigma: metrics::SHADOW_SIGMA,
+        solid: None,
         origin: (0.0, 0.0),
         region: (w as f32, h as f32),
     };

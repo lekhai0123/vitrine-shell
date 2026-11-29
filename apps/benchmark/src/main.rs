@@ -1,5 +1,6 @@
 //! Benchmark CLI. Run `benchmark help`.
 mod custom;
+mod custom_dock;
 mod custom_explorer;
 mod dataset;
 mod glass;
@@ -35,6 +36,7 @@ commands:
   baseline          native explorer + search + dock + idle, then report
   explorer | search | dock | idle     one native suite
   custom-explorer   vitrine-explorer on the native explorer datasets
+  custom-dock       dock switching, idle cost, frame pacing (moves the mouse)
   custom-search     index, engine and search.exe on the native search dataset
   glass             glass-demo desktop cost + offscreen stage cost
   report            rebuild summary/comparison/report from raw data
@@ -165,6 +167,7 @@ fn suite(o: &Opts, name: &str) -> Res<()> {
         "dock" => native::taskbar(o)?,
         "glass" => glass::run(o)?,
         "custom-search" => custom::search(o)?,
+        "custom-dock" => custom_dock::run(o)?,
         "custom-explorer" => custom_explorer::run(o)?,
         _ => native::idle(o)?,
     };
@@ -203,7 +206,7 @@ fn run() -> Res<()> {
             }
             Ok(())
         }
-        "explorer" | "search" | "dock" | "idle" | "glass" | "custom-search" | "custom-explorer" => {
+        "explorer" | "search" | "dock" | "idle" | "glass" | "custom-search" | "custom-dock" | "custom-explorer" => {
             environment(&o)?;
             suite(&o, cmd)?;
             report::write(&o.out)

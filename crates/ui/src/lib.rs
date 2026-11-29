@@ -99,7 +99,11 @@ pub enum Font {
     Small,
     Title,
     Search,
+    Heading,
+    SmallBold,
     Glyph,
+    /// Smaller toolbar glyph.
+    Icon,
 }
 
 /// Text formats, created once and reused.
@@ -125,6 +129,9 @@ impl Text {
             Font::Small => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Title => (metrics::FONT, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Search => (metrics::FONT, 22.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Heading => (metrics::FONT, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+            Font::SmallBold => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+            Font::Icon => ("Segoe MDL2 Assets", 15.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Glyph => ("Segoe MDL2 Assets", 18.0, DWRITE_FONT_WEIGHT_NORMAL),
         };
         let n = wide(name);

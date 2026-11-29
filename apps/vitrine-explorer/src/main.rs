@@ -201,7 +201,7 @@ impl Win {
 
     /// Keeps the focused row visible and the scroll position in range.
     fn reveal(&mut self) {
-        let g = self.ui.geo(self.mode, self.preview);
+        let g = self.ui.geo(self.mode, self.preview, self.tabs.len());
         let t = &mut self.tabs[self.cur];
         if let Some(f) = t.focus {
             t.scroll = g.reveal(f, t.scroll);
@@ -497,7 +497,7 @@ impl Win {
         if self.field != Field::None && !ctrl && !alt && !matches!(k, VK_F5 | VK_DOWN | VK_UP) {
             return false;
         }
-        let g = self.ui.geo(self.mode, self.preview);
+        let g = self.ui.geo(self.mode, self.preview, self.tabs.len());
         let page = ((g.h / g.cell_h) as usize).max(1) * g.cols;
         self.status.clear();
         match k {
@@ -663,9 +663,21 @@ impl Win {
                 }
             }
             _ if right => {}
+            Hot::Close | Hot::Minimize | Hot::Maximize => {
+                let c = match hot {
+                    Hot::Close => SC_CLOSE,
+                    Hot::Minimize => SC_MINIMIZE,
+                    // SAFETY: own window query.
+                    _ if unsafe { IsZoomed(self.hwnd) }.as_bool() => SC_RESTORE,
+                    _ => SC_MAXIMIZE,
+                };
+                // SAFETY: posted, so the borrow ends first.
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
+                }
+            }
             Hot::Back => self.go(false),
             Hot::Forward => self.go(true),
-            Hot::Up => self.up(),
             Hot::Mode(m) => self.set_mode(m),
             Hot::Preview => {
                 self.preview = !self.preview;
@@ -822,6 +834,51 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // The client area covers the caption; resize borders stay native so snapping keeps working.
+        WM_NCCALCSIZE if w.0 != 0 => {
+            // SAFETY: NCCALCSIZE_PARAMS for wparam TRUE.
+            unsafe {
+                let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                let top = p.rgrc[0].top;
+                let _ = DefWindowProcW(h, m, w, l);
+                p.rgrc[0].top = top;
+                if IsZoomed(h).as_bool() {
+                    let dpi = GetDpiForWindow(h);
+                    p.rgrc[0].top +=
+                        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_NCHITTEST => {
+            let r = def();
+            if r.0 != HTCLIENT as isize {
+                return r;
+            }
+            let (x, y) = xy(l);
+            let (x, y) = client(h, POINTL { x, y });
+            // SAFETY: own window query.
+            let zoomed = unsafe { IsZoomed(h) }.as_bool();
+            if y < 5 && !zoomed {
+                return LRESULT(HTTOP as isize);
+            }
+            let drag = with(h, |s| matches!(s.ui.hit(s, x, y), Hot::Drag));
+            return LRESULT(if drag == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
+        }
+        // WM_NCMOUSEMOVE: the pointer is over the caption, nothing is hovered.
+        0x00A0 | 0x02A3 => {
+            with(h, |s| {
+                if s.ui.hot != Hot::None {
+                    s.ui.hot = Hot::None;
+                    s.dirty();
+                }
+            });
+            return def();
+        }
+        WM_ACTIVATE => {
+            with(h, |s| s.dirty());
+            return def();
+        }
         WM_BG => {
             with(h, |x| x.dirty());
         }
@@ -953,7 +1010,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_MOUSEWHEEL => {
             let d = (w.0 >> 16) as i16 as f32 / 120.0;
             with(h, |s| {
-                let g = s.ui.geo(s.mode, s.preview);
+                let g = s.ui.geo(s.mode, s.preview, s.tabs.len());
                 let n = s.tab().len();
                 s.ui.scroll_by(&mut s.tabs[s.cur], -d * 84.0, g.max_scroll(n));
                 s.dirty();
@@ -1073,13 +1130,18 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1120,
-            720,
+            1160,
+            740,
             None,
             None,
             Some(inst),
             None,
         )?;
+        // One-pixel frame keeps the DWM shadow; the frame change applies WM_NCCALCSIZE.
+        let m = windows::Win32::UI::Controls::MARGINS { cyTopHeight: 1, ..Default::default() };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        let frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, None, 0, 0, 0, 0, frame)?;
         let mut rc = RECT::default();
         GetClientRect(hwnd, &mut rc)?;
         let (itx, image_rx) = channel();

@@ -81,7 +81,7 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                     v),
                 row!(
                     "Quality",
-                    Kind::Choice(&["Off", "Performance", "Balanced", "Quality", "Ultra"]),
+                    Kind::Choice(&["Off", "Light", "Balanced", "Quality", "Ultra"]),
                     |a| Preset::ALL.iter().position(|p| *p == a.preset).unwrap_or(2) as f32,
                     |a, v| a.preset = Preset::ALL[(v as usize).min(4)]
                 ),

@@ -59,7 +59,7 @@ pub fn max_length(items: &[bool], base: f32, zoom: f32) -> f32 {
 /// Icon size that fits `room`, shrinking below the wanted size when there are many items.
 pub fn fit(items: &[bool], base: f32, room: f32) -> f32 {
     let mut b = base;
-    while b > 24.0 && rest_length(items, b) > room {
+    while b > 16.0 && rest_length(items, b) > room {
         b -= 1.0;
     }
     b

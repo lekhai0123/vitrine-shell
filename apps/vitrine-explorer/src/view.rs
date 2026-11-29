@@ -7,20 +7,25 @@ use glass_engine::panel::Panel;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use theme::{Backend, GlassParams, Role, Spring, metrics};
+use theme::{Backend, GlassParams, Role, Spring};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::UI::WindowsAndMessaging::SetPropW;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsZoomed, SetPropW};
 use windows::core::{Result, w};
 
-const SIDE: f32 = 200.0;
-const TABS: f32 = 36.0;
-const BAR: f32 = 44.0;
-const HEAD: f32 = 26.0;
-const STATUS: f32 = 24.0;
+const SIDE: f32 = 228.0;
+/// Gap between the window edge and the floating sidebar.
+const INSET: f32 = 8.0;
+/// Centre line of the window buttons.
+const LIGHTS: f32 = 28.0;
+const PLACES: f32 = 50.0;
+const PLACE: f32 = 32.0;
+pub const BAR: f32 = 56.0;
+const HEAD: f32 = 28.0;
+const STATUS: f32 = 30.0;
 const PREVIEW: f32 = 260.0;
-const COLUMN: f32 = 190.0;
+const COLUMN: f32 = 200.0;
 const IMAGE_BUDGET: usize = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +43,6 @@ pub enum Hot {
     Blank,
     Back,
     Forward,
-    Up,
     Mode(Mode),
     Preview,
     Crumb(PathBuf),
@@ -51,6 +55,11 @@ pub enum Hot {
     NewTab,
     Place(usize),
     Column(PathBuf),
+    Close,
+    Minimize,
+    Maximize,
+    /// Title-bar area.
+    Drag,
 }
 
 pub struct Ui {
@@ -107,9 +116,14 @@ impl Ui {
         Ok(me)
     }
     fn place(&mut self) {
-        let r = [0.0, 0.0, SIDE * self.scale, self.px.1 as f32];
+        let k = self.scale;
+        let r = [INSET * k, INSET * k, (SIDE - 2.0 * INSET) * k, self.px.1 as f32 - 2.0 * INSET * k];
+        let radius = self.look.ap.radius.min(18.0) * k;
+        let bg = background(self.look.dark);
         if let Some(p) = &mut self.panel {
-            p.set_rect(r, 0.0);
+            p.set_rect(r, radius);
+            p.set_shape(radius, 3.5);
+            p.set_solid(Some(bg));
         }
     }
     pub fn dark(&self) -> bool {
@@ -148,6 +162,7 @@ impl Ui {
             p.restyle(params, self.look.palette);
             p.reset_background();
         }
+        self.place();
     }
     pub fn wait_frame(&self) {
         if let Some(p) = &self.panel {
@@ -187,16 +202,16 @@ impl Ui {
     fn size(&self) -> (f32, f32) {
         (self.px.0 as f32 / self.scale, self.px.1 as f32 / self.scale)
     }
-    /// Left edge and geometry of the list area.
-    fn area(&self, mode: Mode, preview: bool) -> (f32, f32, Geo) {
+    /// Left edge, top edge and geometry of the list area.
+    fn area(&self, mode: Mode, preview: bool, tabs: usize) -> (f32, f32, Geo) {
         let (w, h) = self.size();
         let left = SIDE + if mode == Mode::Columns { 2.0 * COLUMN } else { 0.0 };
-        let top = TABS + BAR + if mode == Mode::List { HEAD } else { 0.0 };
+        let top = BAR + tabs_height(tabs) + if mode == Mode::List { HEAD } else { 4.0 };
         let lw = (w - left - if preview { PREVIEW } else { 0.0 }).max(80.0);
         (left, top, Geo::new(mode, lw, (h - top - STATUS).max(20.0)))
     }
-    pub fn geo(&self, mode: Mode, preview: bool) -> Geo {
-        self.area(mode, preview).2
+    pub fn geo(&self, mode: Mode, preview: bool, tabs: usize) -> Geo {
+        self.area(mode, preview, tabs).2
     }
     pub fn scroll_by(&mut self, t: &mut Tab, d: f32, max: f32) {
         if self.spring.settled() {
@@ -212,46 +227,57 @@ impl Ui {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
         let (w, h) = self.size();
         if x < SIDE {
-            let i = ((y - 12.0) / 28.0).floor();
-            return if i >= 0.0 && (i as usize) < self.places.len() { Hot::Place(i as usize) } else { Hot::None };
-        }
-        if y < TABS {
-            let tw = tab_width(s.tabs.len(), w);
-            let i = ((x - SIDE) / tw) as usize;
-            if i < s.tabs.len() {
-                return if x - SIDE > (i + 1) as f32 * tw - 26.0 { Hot::CloseTab(i) } else { Hot::Tab(i) };
+            for (i, hot) in [Hot::Close, Hot::Minimize, Hot::Maximize].into_iter().enumerate() {
+                let cx = INSET + 18.0 + i as f32 * 20.0;
+                if (x - cx).abs() < 9.0 && (y - LIGHTS).abs() < 9.0 {
+                    return hot;
+                }
             }
-            return if x - SIDE < s.tabs.len() as f32 * tw + 32.0 { Hot::NewTab } else { Hot::None };
+            let i = ((y - PLACES) / PLACE).floor();
+            if i >= 0.0 && (i as usize) < self.places.len() && x > INSET {
+                return Hot::Place(i as usize);
+            }
+            return if y < PLACES { Hot::Drag } else { Hot::None };
         }
-        if y < TABS + BAR {
+        if y < BAR {
             let k = x - SIDE;
             let r = w - x;
             return match () {
-                _ if k < 36.0 => Hot::Back,
-                _ if k < 68.0 => Hot::Forward,
-                _ if k < 100.0 => Hot::Up,
-                _ if r < 36.0 => Hot::Preview,
-                _ if r < 68.0 => Hot::Mode(Mode::Columns),
-                _ if r < 100.0 => Hot::Mode(Mode::Grid),
-                _ if r < 132.0 => Hot::Mode(Mode::List),
-                _ if r < 300.0 => {
+                _ if (12.0..44.0).contains(&k) => Hot::Back,
+                _ if (44.0..76.0).contains(&k) => Hot::Forward,
+                _ if k < 82.0 => Hot::Drag,
+                _ if (14.0..46.0).contains(&r) => Hot::Preview,
+                _ if (54.0..230.0).contains(&r) => {
                     if s.field == Field::Filter {
                         Hot::Field
                     } else {
                         Hot::Filter
                     }
                 }
+                _ if (240.0..272.0).contains(&r) => Hot::Mode(Mode::Columns),
+                _ if (272.0..304.0).contains(&r) => Hot::Mode(Mode::Grid),
+                _ if (304.0..336.0).contains(&r) => Hot::Mode(Mode::List),
+                _ if r < 346.0 => Hot::Drag,
                 _ if s.field == Field::Address => Hot::Field,
-                _ => match self.crumbs.iter().find(|c| x >= c.0 && x < c.1) {
-                    Some(c) => Hot::Crumb(c.2.clone()),
-                    None => Hot::Address,
-                },
+                _ => Hot::Drag,
             };
         }
-        if y > h - STATUS {
-            return Hot::None;
+        let tabs = tabs_height(s.tabs.len());
+        if y < BAR + tabs {
+            let tw = tab_width(s.tabs.len(), w);
+            let i = ((x - SIDE) / tw) as usize;
+            if i < s.tabs.len() {
+                return if x - SIDE > (i + 1) as f32 * tw - 26.0 { Hot::CloseTab(i) } else { Hot::Tab(i) };
+            }
+            return Hot::NewTab;
         }
-        let (left, top, g) = self.area(s.mode, s.preview);
+        if y > h - STATUS {
+            return match self.crumbs.iter().find(|c| x >= c.0 && x < c.1) {
+                Some(c) => Hot::Crumb(c.2.clone()),
+                None => Hot::Address,
+            };
+        }
+        let (left, top, g) = self.area(s.mode, s.preview, s.tabs.len());
         if s.mode == Mode::Columns && x < left {
             let i = ((x - SIDE) / COLUMN) as usize;
             let chain = column_chain(s);
@@ -325,18 +351,21 @@ fn sidebar(l: &Look) -> GlassParams {
     let p = l.params(Role::Text);
     GlassParams {
         backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper },
-        refraction_px: 0.0,
+        refraction_px: p.refraction_px.min(16.0),
+        // A sidebar is read all day: calmer than floating panels.
+        tint: 0.34 + 0.4 * p.tint,
+        highlight: p.highlight * 0.6,
         ..p
     }
 }
 
 fn tab_width(n: usize, w: f32) -> f32 {
-    ((w - SIDE - 40.0) / n.max(1) as f32).clamp(60.0, 220.0)
+    ((w - SIDE - 44.0) / n.max(1) as f32).clamp(60.0, 320.0)
 }
 
 /// Column starts: name, modified, kind, size.
 fn columns(w: f32) -> [f32; 4] {
-    let size = (w - 110.0).max(0.0);
+    let size = (w - 106.0).max(0.0);
     let kind = (size - 90.0).max(0.0);
     let modified = (kind - 150.0).max(0.0);
     [0.0, modified, kind, size]
@@ -397,18 +426,21 @@ pub fn paint(s: &mut Win) {
 
 fn draw(s: &mut Win) -> Result<()> {
     let (lw, lh) = s.ui.size();
-    let (left, top, g) = s.ui.area(s.mode, s.preview);
+    let ntabs = s.tabs.len();
+    let (left, top, g) = s.ui.area(s.mode, s.preview, ntabs);
     let range = g.visible(s.tab().len(), s.tab().scroll);
     // Images are resolved before drawing because requests need `&mut Ui`.
     let big = s.mode == Mode::Grid;
     let mut imgs: Vec<Option<ID2D1Bitmap1>> = vec![];
     for i in range.clone() {
         let t = &s.tabs[s.cur];
-        imgs.push(t.at(i).cloned().and_then(|e| s.ui.image(t, &e, big)));
+        // Plain folders are drawn as vectors.
+        let e = t.at(i).filter(|e| !e.is_dir()).cloned();
+        imgs.push(e.and_then(|e| s.ui.image(t, &e, big)));
     }
     let focus = s.tab().focus.and_then(|f| s.tab().at(f).cloned());
     let preview = match (&focus, s.preview) {
-        (Some(e), true) => {
+        (Some(e), true) if !e.is_dir() => {
             let k = ImageKey::File(s.tab().path.join(&e.name), (220.0 * s.ui.scale) as u32);
             s.ui.lookup(k)
         }
@@ -416,14 +448,18 @@ fn draw(s: &mut Win) -> Result<()> {
     };
     let mut crumbs = vec![];
     let (scale, look, hot) = (s.ui.scale, s.ui.look.clone(), s.ui.hot.clone());
-    let dark = s.ui.dark();
-    let bg = if dark { [0.12, 0.12, 0.13] } else { [1.0, 1.0, 1.0] };
-    let chrome = if dark { [0.16, 0.16, 0.17] } else { [0.965, 0.965, 0.97] };
+    let dark = look.dark;
+    let bg = background(dark);
     let fg = look.palette.text;
-    // Secondary text keeps at least 4.5:1 on both backgrounds.
-    let dim = if dark { [0.68, 0.68, 0.70] } else { [0.36, 0.36, 0.39] };
+    // Secondary text keeps at least 4.5:1 on the content background.
+    let dim = if dark { [0.66, 0.66, 0.69] } else { [0.40, 0.40, 0.44] };
+    let control = if dark { [0.24, 0.24, 0.26] } else { [0.945, 0.945, 0.955] };
     let mut text = std::mem::replace(&mut s.ui.text, Text::new()?);
     let Some(mut panel) = s.ui.panel.take() else { return Ok(()) };
+    let sfg = look.on_glass(panel.backdrop_dark()).text;
+    panel.set_palette(look.on_glass(panel.backdrop_dark()));
+    // SAFETY: own window queries.
+    let (active, zoomed) = unsafe { (GetForegroundWindow() == s.hwnd, IsZoomed(s.hwnd).as_bool()) };
     let panel_result;
     {
         let (tabs, cur, mode, field, edit) = (&s.tabs, s.cur, s.mode, s.field, &s.edit);
@@ -434,143 +470,164 @@ fn draw(s: &mut Win) -> Result<()> {
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(scale, scale)) };
             let mut c = Canvas { dc, text: &mut text };
-            c.rrect(rect(SIDE, 0.0, lw - SIDE, lh), 0.0, bg, 1.0)?;
-            c.rrect(rect(SIDE, 0.0, lw - SIDE, TABS + BAR), 0.0, chrome, 1.0)?;
+            // Window buttons
+            let lights = matches!(hot, Hot::Close | Hot::Minimize | Hot::Maximize);
+            let off = if dark { [0.35; 3] } else { [0.78; 3] };
+            for (i, (col, sign)) in [
+                ([1.0, 0.37, 0.34], "✕"),
+                ([1.0, 0.74, 0.18], "–"),
+                ([0.16, 0.79, 0.25], if zoomed { "❐" } else { "+" }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cx = INSET + 18.0 + i as f32 * 20.0;
+                let col = if active || lights { col } else { off };
+                c.rrect(rect(cx - 6.5, LIGHTS - 6.5, 13.0, 13.0), 6.5, [0.0; 3], 0.12)?;
+                c.rrect(rect(cx - 6.0, LIGHTS - 6.0, 12.0, 12.0), 6.0, col, 1.0)?;
+                if lights {
+                    let mw = c.measure(1200 + i as u64, Font::Small, sign)?;
+                    c.label(
+                        1200 + i as u64,
+                        Font::Small,
+                        sign,
+                        rect(cx - mw / 2.0, LIGHTS - 8.5, 20.0, 16.0),
+                        [0.15; 3],
+                    )?;
+                }
+            }
             // Sidebar
             for (i, p) in places.iter().enumerate() {
-                let y = 12.0 + i as f32 * 28.0;
+                let y = PLACES + i as f32 * PLACE;
+                if y + PLACE > lh - INSET {
+                    break;
+                }
                 if p.header {
-                    c.label(1000 + i as u64, Font::Small, &p.label, rect(16.0, y + 4.0, SIDE - 24.0, 24.0), fg)?;
+                    c.label(
+                        1000 + i as u64,
+                        Font::Small,
+                        &p.label,
+                        rect(INSET + 14.0, y + 6.0, SIDE - 40.0, 24.0),
+                        sfg,
+                    )?;
                     continue;
                 }
-                if p.path == t.path {
-                    c.rrect(rect(8.0, y, SIDE - 16.0, 26.0), 6.0, look.accent, 1.0)?;
+                let here = p.path == t.path;
+                let r = rect(INSET + 8.0, y + 1.0, SIDE - 2.0 * INSET - 16.0, PLACE - 2.0);
+                if here {
+                    c.rrect(r, 9.0, sfg, 0.16)?;
                 } else if hot == Hot::Place(i) {
-                    c.rrect(rect(8.0, y, SIDE - 16.0, 26.0), 6.0, fg, 0.08)?;
+                    c.rrect(r, 9.0, sfg, 0.08)?;
                 }
-                let col = if p.path == t.path { look.on_accent } else { fg };
-                c.label(1100 + i as u64, Font::Glyph, p.glyph, rect(16.0, y, 24.0, 26.0), col)?;
-                c.label(1000 + i as u64, Font::Body, &p.label, rect(46.0, y, SIDE - 60.0, 26.0), col)?;
-            }
-            // Tabs
-            let tw = tab_width(tabs.len(), lw);
-            for (i, tab) in tabs.iter().enumerate() {
-                let x = SIDE + i as f32 * tw;
-                if i == cur {
-                    c.rrect(rect(x + 4.0, 5.0, tw - 8.0, TABS - 7.0), 8.0, bg, 1.0)?;
-                } else if matches!(&hot, Hot::Tab(h) | Hot::CloseTab(h) if *h == i) {
-                    c.rrect(rect(x + 4.0, 5.0, tw - 8.0, TABS - 7.0), 8.0, fg, 0.06)?;
+                if p.glyph == "\u{E8B7}" {
+                    folder(&c, rect(INSET + 19.0, y + 8.0, 19.0, 16.0), false)?;
+                } else {
+                    c.label(1100 + i as u64, Font::Glyph, p.glyph, rect(INSET + 18.0, y, 24.0, PLACE), sfg)?;
                 }
-                c.label(1300 + i as u64, Font::Body, &tab.title(), rect(x + 16.0, 4.0, tw - 46.0, TABS - 5.0), fg)?;
-                c.label(1400 + i as u64, Font::Small, "✕", rect(x + tw - 24.0, 4.0, 16.0, TABS - 5.0), dim)?;
+                let f = if here { Font::Title } else { Font::Body };
+                c.label(1000 + i as u64, f, &p.label, rect(INSET + 46.0, y, SIDE - INSET - 72.0, PLACE), sfg)?;
             }
-            c.label(1299, Font::Title, "+", rect(SIDE + tabs.len() as f32 * tw + 10.0, 4.0, 20.0, TABS - 5.0), fg)?;
-            // Toolbar
-            let by = TABS;
+            // Toolbar: grouped controls in soft capsules
+            let cy = (BAR - 32.0) / 2.0;
+            let capsule = |c: &Canvas, x: f32, w: f32| c.rrect(rect(x, cy, w, 32.0), 16.0, control, 1.0);
+            capsule(&c, SIDE + 12.0, 64.0)?;
+            capsule(&c, lw - 336.0, 96.0)?;
+            capsule(&c, lw - 230.0, 176.0)?;
+            capsule(&c, lw - 46.0, 32.0)?;
             let buttons = [
-                (SIDE + 8.0, "\u{E72B}", t.can_back(), Hot::Back, false),
-                (SIDE + 40.0, "\u{E72A}", t.can_forward(), Hot::Forward, false),
-                (SIDE + 72.0, "\u{E74A}", t.up().is_some(), Hot::Up, false),
-                (lw - 130.0, "\u{EA37}", true, Hot::Mode(Mode::List), mode == Mode::List),
-                (lw - 98.0, "\u{E80A}", true, Hot::Mode(Mode::Grid), mode == Mode::Grid),
-                (lw - 66.0, "\u{E89F}", true, Hot::Mode(Mode::Columns), mode == Mode::Columns),
-                (lw - 34.0, "\u{E8A1}", true, Hot::Preview, win.preview),
+                (SIDE + 12.0, "\u{E76B}", t.can_back(), Hot::Back, false),
+                (SIDE + 44.0, "\u{E76C}", t.can_forward(), Hot::Forward, false),
+                (lw - 336.0, "\u{EA37}", true, Hot::Mode(Mode::List), mode == Mode::List),
+                (lw - 304.0, "\u{F0E2}", true, Hot::Mode(Mode::Grid), mode == Mode::Grid),
+                (lw - 272.0, "\u{E89F}", true, Hot::Mode(Mode::Columns), mode == Mode::Columns),
+                (lw - 46.0, "\u{E946}", true, Hot::Preview, win.preview),
             ];
             for (i, (x, glyph, on, id, sel)) in buttons.into_iter().enumerate() {
-                if sel || (hot == id && on) {
-                    c.rrect(rect(x - 4.0, by + 8.0, 28.0, 28.0), 6.0, fg, if sel { 0.14 } else { 0.07 })?;
+                if sel {
+                    c.rrect(rect(x + 2.0, cy + 2.0, 28.0, 28.0), 14.0, if dark { [0.42; 3] } else { [1.0; 3] }, 1.0)?;
+                } else if hot == id && on {
+                    c.rrect(rect(x + 2.0, cy + 2.0, 28.0, 28.0), 14.0, fg, 0.07)?;
                 }
-                c.label(
-                    1500 + i as u64,
-                    Font::Glyph,
-                    glyph,
-                    rect(x + 1.0, by + 8.0, 24.0, 28.0),
-                    if on { fg } else { dim },
-                )?;
+                let ink = if sel {
+                    look.accent
+                } else if on {
+                    fg
+                } else {
+                    [0.6; 3]
+                };
+                let ink = if sel && dark { [1.0; 3] } else { ink };
+                let gw = c.measure(1500 + i as u64, Font::Icon, glyph)?;
+                c.label(1500 + i as u64, Font::Icon, glyph, rect(x + 16.0 - gw / 2.0, cy, 32.0, 32.0), ink)?;
             }
-            let addr = rect(SIDE + 108.0, by + 8.0, (lw - SIDE - 108.0 - 306.0).max(40.0), 28.0);
-            c.rrect(addr, 8.0, fg, 0.06)?;
-            // SAFETY: balanced clip.
-            unsafe { dc.PushAxisAlignedClip(&addr, D2D1_ANTIALIAS_MODE_ALIASED) };
+            let tx = SIDE + 92.0;
+            let room = (lw - 346.0 - tx - 12.0).max(30.0);
             if field == Field::Address {
-                ui::field(
-                    &mut c,
-                    1600,
-                    edit,
-                    rect(addr.left + 10.0, addr.top, addr.right - addr.left - 20.0, 28.0),
-                    fg,
-                    look.accent,
-                )?;
+                c.rrect(rect(tx - 4.0, cy, room, 32.0), 10.0, control, 1.0)?;
+                ui::field(&mut c, 1600, edit, rect(tx + 8.0, cy + 2.0, room - 24.0, 28.0), fg, look.accent)?;
             } else {
-                // Widths first, so long paths keep their tail visible.
-                let parts = file_system::crumbs(&t.path);
-                let mut widths = vec![];
-                for (i, p) in parts.iter().enumerate() {
-                    let s = if i + 1 < parts.len() { format!("{}  ›", p.0) } else { p.0.clone() };
-                    let l = c.text.layout(1610 + i as u64, Font::Body, &s, 2000.0, 28.0)?;
-                    let mut m = Default::default();
-                    // SAFETY: out param.
-                    unsafe { l.GetMetrics(&mut m)? };
-                    widths.push((m.width, s));
-                }
-                let total: f32 = widths.iter().map(|w| w.0 + 8.0).sum();
-                let room = addr.right - addr.left - 20.0;
-                let mut x = addr.left + 10.0 + (room - total).min(0.0);
-                for (i, (cw, s)) in widths.iter().enumerate() {
-                    let r = rect(x, addr.top, 2000.0, 28.0);
-                    if hot == Hot::Crumb(parts[i].1.clone()) {
-                        c.rrect(rect(x - 4.0, addr.top + 3.0, cw + 8.0, 22.0), 5.0, fg, 0.08)?;
-                    }
-                    c.label(1610 + i as u64, Font::Body, s, r, fg)?;
-                    crumbs.push((x.max(addr.left), (x + cw + 8.0).min(addr.right), parts[i].1.clone()));
-                    x += cw + 8.0;
-                }
+                c.label(1601, Font::Heading, &t.title(), rect(tx, 0.0, room, BAR), fg)?;
             }
-            // SAFETY: balanced clip.
-            unsafe { dc.PopAxisAlignedClip() };
-            let fr = rect(lw - 300.0, by + 8.0, 160.0, 28.0);
-            c.rrect(fr, 8.0, fg, 0.06)?;
-            c.label(1700, Font::Small, "\u{1F50D}", rect(fr.left + 8.0, fr.top, 20.0, 28.0), dim)?;
-            let fi = rect(fr.left + 30.0, fr.top, 124.0, 28.0);
+            c.label(1700, Font::Icon, "\u{E721}", rect(lw - 218.0, cy, 24.0, 32.0), dim)?;
+            let fi = rect(lw - 194.0, cy + 2.0, 130.0, 28.0);
             if field == Field::Filter {
                 ui::field(&mut c, 1701, edit, fi, fg, look.accent)?;
             } else {
                 let f = if t.view.filter.is_empty() { "Filter" } else { &t.view.filter };
                 c.label(1702, Font::Body, f, fi, dim)?;
             }
+            // Tabs, only when there is more than one
+            if ntabs > 1 {
+                let tw = tab_width(ntabs, lw);
+                for (i, tab) in tabs.iter().enumerate() {
+                    let x = SIDE + i as f32 * tw;
+                    if i == cur {
+                        c.rrect(rect(x + 3.0, BAR, tw - 6.0, 28.0), 14.0, control, 1.0)?;
+                    } else if matches!(&hot, Hot::Tab(h) | Hot::CloseTab(h) if *h == i) {
+                        c.rrect(rect(x + 3.0, BAR, tw - 6.0, 28.0), 14.0, fg, 0.05)?;
+                    }
+                    let title = tab.title();
+                    let mw = c.measure(1300 + i as u64, Font::Body, &title)?.min(tw - 56.0);
+                    let off = (tw - mw) / 2.0;
+                    c.label(
+                        1350 + i as u64,
+                        Font::Body,
+                        &title,
+                        rect(x + off, BAR, tw - 48.0, 28.0),
+                        if i == cur { fg } else { dim },
+                    )?;
+                    c.label(1400 + i as u64, Font::Small, "✕", rect(x + tw - 24.0, BAR, 16.0, 28.0), dim)?;
+                }
+                c.label(1299, Font::Title, "+", rect(SIDE + ntabs as f32 * tw + 12.0, BAR, 20.0, 28.0), dim)?;
+            }
             // Column headers
             let cols = columns(g.w);
             if mode == Mode::List {
                 for (i, (n, by)) in [
                     ("Name", SortBy::Name),
-                    ("Modified", SortBy::Modified),
+                    ("Date Modified", SortBy::Modified),
                     ("Kind", SortBy::Kind),
                     ("Size", SortBy::Size),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    let arrow = match (t.view.by == by, t.view.descending) {
-                        (true, true) => " ▾",
-                        (true, false) => " ▴",
+                    let on = t.view.by == by;
+                    let arrow = match (on, t.view.descending) {
+                        (true, true) => "  ⌄",
+                        (true, false) => "  ⌃",
                         _ => "",
                     };
-                    let x = left + cols[i] + if i == 0 { 14.0 } else { 4.0 };
-                    c.label(
-                        1800 + i as u64,
-                        Font::Small,
-                        &format!("{n}{arrow}"),
-                        rect(x, top - HEAD, 120.0, HEAD),
-                        dim,
-                    )?;
+                    let x = left + cols[i] + if i == 0 { 20.0 } else { 4.0 };
+                    let f = if on { Font::SmallBold } else { Font::Small };
+                    c.label(1800 + i as u64, f, &format!("{n}{arrow}"), rect(x, top - HEAD, 130.0, HEAD), dim)?;
                 }
-                c.rrect(rect(left, top - 1.0, g.w, 1.0), 0.0, fg, 0.12)?;
+                c.rrect(rect(left + 12.0, top - 1.0, g.w - 24.0, 1.0), 0.0, fg, 0.08)?;
             }
             // Ancestor columns
             if mode == Mode::Columns {
                 for (k, p) in column_chain(win).iter().enumerate() {
                     let x = SIDE + k as f32 * COLUMN;
-                    c.rrect(rect(x + COLUMN - 1.0, top, 1.0, g.h), 0.0, fg, 0.12)?;
+                    c.rrect(rect(x + COLUMN - 1.0, top, 1.0, g.h), 0.0, fg, 0.10)?;
                     let Some((e, o)) = win.columns.get(p) else { continue };
                     let first = column_first(p, win, e, o, &g);
                     let rows = (g.h / g.cell_h) as usize;
@@ -579,14 +636,24 @@ fn draw(s: &mut Win) -> Result<()> {
                         let y = top + r as f32 * g.cell_h;
                         let on = t.path.starts_with(p.join(&en.name));
                         if on {
-                            c.rrect(rect(x + 4.0, y + 1.0, COLUMN - 10.0, g.cell_h - 2.0), 5.0, fg, 0.12)?;
+                            c.rrect(rect(x + 6.0, y + 1.0, COLUMN - 14.0, g.cell_h - 2.0), 8.0, fg, 0.10)?;
+                        }
+                        if en.is_dir() {
+                            folder(&c, rect(x + 12.0, y + 6.0, 20.0, 16.0), en.is_hidden())?;
+                            c.label(
+                                3800 + (k * 100 + r) as u64,
+                                Font::Small,
+                                "›",
+                                rect(x + COLUMN - 22.0, y, 12.0, g.cell_h),
+                                dim,
+                            )?;
                         }
                         let slot = 3000 + (k * 200 + r) as u64;
                         c.label(
                             slot,
                             Font::Body,
                             &en.name,
-                            rect(x + 14.0, y, COLUMN - 30.0, g.cell_h),
+                            rect(x + 40.0, y, COLUMN - 66.0, g.cell_h),
                             if en.is_dir() { fg } else { dim },
                         )?;
                     }
@@ -602,44 +669,68 @@ fn draw(s: &mut Win) -> Result<()> {
                 let (x, y) = g.cell(i, t.scroll);
                 let (x, y) = (left + x, top + y);
                 let on = t.selected.contains(&i);
-                let ink = if on { look.on_accent } else { fg };
                 let alpha = if e.is_hidden() { 0.55 } else { 1.0 };
                 let slot = 4000 + (k * 4) as u64;
                 let img = imgs[k].as_ref();
                 r = r.and_then(|()| {
                     if mode == Mode::Grid {
+                        let (ix, side) = (x + g.cell_w / 2.0 - 42.0, 84.0);
                         if on {
-                            c.rrect(rect(x + 4.0, y + 4.0, g.cell_w - 8.0, g.cell_h - 8.0), 10.0, look.accent, 1.0)?;
+                            c.rrect(rect(ix - 4.0, y + 6.0, side + 8.0, side + 4.0), 12.0, fg, 0.11)?;
                         } else if hot == Hot::Item(i) {
-                            c.rrect(rect(x + 4.0, y + 4.0, g.cell_w - 8.0, g.cell_h - 8.0), 10.0, fg, 0.06)?;
+                            c.rrect(rect(ix - 4.0, y + 6.0, side + 8.0, side + 4.0), 12.0, fg, 0.045)?;
                         }
-                        fit(&c, img, rect(x + g.cell_w / 2.0 - 40.0, y + 12.0, 80.0, 76.0), alpha);
-                        let nr = rect(x + 8.0, y + 94.0, g.cell_w - 16.0, 28.0);
+                        if e.is_dir() {
+                            folder(&c, rect(ix + 5.0, y + 16.0, 74.0, 60.0), e.is_hidden())?;
+                        } else {
+                            fit(&c, img, rect(ix + 4.0, y + 10.0, 76.0, 76.0), alpha);
+                        }
+                        let nr = rect(x + 6.0, y + 98.0, g.cell_w - 12.0, 22.0);
                         if field == Field::Rename(i) {
                             return ui::field_box(&mut c, 1650, edit, nr, bg, fg, look.accent);
                         }
-                        let l = c.text.layout(slot, Font::Small, &e.name, nr.right - nr.left, 28.0)?;
+                        let room = nr.right - nr.left;
+                        let l = c.text.layout(slot, Font::Small, &e.name, room - 12.0, 22.0)?;
                         let mut m = Default::default();
                         // SAFETY: out param.
                         unsafe { l.GetMetrics(&mut m)? };
-                        let off = ((nr.right - nr.left - m.width) / 2.0).max(0.0);
-                        c.label(
-                            slot,
-                            Font::Small,
-                            &e.name,
-                            rect(nr.left + off, nr.top, nr.right - nr.left, 28.0),
-                            ink,
-                        )?;
+                        let x0 = nr.left + (room - m.width.min(room - 12.0)) / 2.0;
+                        if on {
+                            c.rrect(rect(x0 - 6.0, nr.top + 1.0, m.width + 12.0, 20.0), 6.0, look.accent, 1.0)?;
+                        }
+                        let ink = if on { look.on_accent } else { fg };
+                        c.label(slot, Font::Small, &e.name, rect(x0, nr.top, room - 12.0, 22.0), ink)?;
                         return Ok(());
                     }
+                    let row = rect(x + 10.0, y, g.cell_w - 20.0, g.cell_h);
+                    let ink = if on { look.on_accent } else { fg };
                     if on {
-                        c.rrect(rect(x + 4.0, y + 1.0, g.cell_w - 8.0, g.cell_h - 2.0), 5.0, look.accent, 1.0)?;
+                        // Adjacent selected rows read as one block.
+                        let (a, b) = (i > 0 && t.selected.contains(&(i - 1)), t.selected.contains(&(i + 1)));
+                        c.rrect(row, 8.0, look.accent, 1.0)?;
+                        if a {
+                            c.rrect(rect(row.left, row.top, row.right - row.left, 9.0), 0.0, look.accent, 1.0)?;
+                        }
+                        if b {
+                            c.rrect(
+                                rect(row.left, row.bottom - 9.0, row.right - row.left, 9.0),
+                                0.0,
+                                look.accent,
+                                1.0,
+                            )?;
+                        }
                     } else if hot == Hot::Item(i) {
-                        c.rrect(rect(x + 4.0, y + 1.0, g.cell_w - 8.0, g.cell_h - 2.0), 5.0, fg, 0.06)?;
+                        c.rrect(row, 8.0, fg, 0.05)?;
+                    } else if mode == Mode::List && i % 2 == 1 {
+                        c.rrect(row, 8.0, fg, 0.028)?;
                     }
-                    fit(&c, img, rect(x + 12.0, y + 4.0, 20.0, 20.0), alpha);
-                    let end = if mode == Mode::List { cols[1] } else { g.cell_w };
-                    let nr = rect(x + 40.0, y, (end - 48.0).max(20.0), g.cell_h);
+                    if e.is_dir() {
+                        folder(&c, rect(x + 22.0, y + (g.cell_h - 17.0) / 2.0, 21.0, 17.0), e.is_hidden())?;
+                    } else {
+                        fit(&c, img, rect(x + 22.0, y + (g.cell_h - 20.0) / 2.0, 20.0, 20.0), alpha);
+                    }
+                    let end = if mode == Mode::List { cols[1] } else { g.cell_w - 12.0 };
+                    let nr = rect(x + 52.0, y, (end - 62.0).max(20.0), g.cell_h);
                     if field == Field::Rename(i) {
                         return ui::field_box(&mut c, 1650, edit, nr, bg, fg, look.accent);
                     }
@@ -649,9 +740,8 @@ fn draw(s: &mut Win) -> Result<()> {
                         let cell = |a: usize, w: f32| rect(x + cols[a] + 4.0, y, w, g.cell_h);
                         c.label(slot + 1, Font::Small, &local_time(e.modified), cell(1, 140.0), sub)?;
                         c.label(slot + 2, Font::Small, &kind(e), cell(2, 80.0), sub)?;
-                        if !e.is_dir() {
-                            c.label(slot + 3, Font::Small, &human_size(e.size), cell(3, 96.0), sub)?;
-                        }
+                        let size = if e.is_dir() { "--".into() } else { human_size(e.size) };
+                        c.label(slot + 3, Font::Small, &size, cell(3, 84.0), sub)?;
                     }
                     Ok(())
                 });
@@ -666,46 +756,91 @@ fn draw(s: &mut Win) -> Result<()> {
                     (_, _, false) => "No matching items",
                     _ => "This folder is empty",
                 };
-                c.label(1900, Font::Body, m, rect(left + 20.0, top + 10.0, g.w - 40.0, 28.0), dim)?;
+                let mw = c.measure(1900, Font::Heading, m)?;
+                c.label(1900, Font::Heading, m, rect(left + (g.w - mw) / 2.0, top + g.h / 2.0 - 20.0, g.w, 40.0), dim)?;
             }
             let max = g.max_scroll(t.len());
             if max > 0.0 {
-                let bh = (g.h * g.h / (g.h + max)).max(28.0);
+                let bh = (g.h * g.h / (g.h + max)).max(32.0);
                 let y = top + (g.h - bh) * (t.scroll / max).clamp(0.0, 1.0);
-                c.rrect(rect(left + g.w - 8.0, y, 5.0, bh), 2.5, fg, 0.35)?;
+                c.rrect(rect(left + g.w - 9.0, y, 6.0, bh), 3.0, fg, 0.30)?;
             }
             if win.preview {
                 let x = lw - PREVIEW;
-                c.rrect(rect(x, TABS + BAR, 1.0, lh), 0.0, fg, 0.12)?;
+                c.rrect(rect(x, top, 1.0, g.h), 0.0, fg, 0.08)?;
                 if let Some(e) = &focus {
-                    fit(&c, preview.as_ref(), rect(x + 20.0, TABS + BAR + 16.0, 220.0, 200.0), 1.0);
-                    let y = TABS + BAR + 228.0;
+                    let pr = rect(x + 24.0, BAR + 16.0, 212.0, 190.0);
+                    if e.is_dir() {
+                        folder(&c, rect(x + 70.0, BAR + 56.0, 120.0, 98.0), e.is_hidden())?;
+                    } else {
+                        fit(&c, preview.as_ref(), pr, 1.0);
+                    }
+                    let y = BAR + 222.0;
                     c.label(1910, Font::Title, &e.name, rect(x + 20.0, y, 220.0, 24.0), fg)?;
-                    let size = if e.is_dir() { String::new() } else { human_size(e.size) };
-                    for (i, v) in [kind(e), size, local_time(e.modified)].iter().enumerate() {
-                        let r = rect(x + 20.0, y + 28.0 + i as f32 * 20.0, 220.0, 20.0);
-                        c.label(1911 + i as u64, Font::Small, v, r, dim)?;
+                    let size = if e.is_dir() { "--".into() } else { human_size(e.size) };
+                    for (i, (k, v)) in [("Kind", kind(e)), ("Size", size), ("Modified", local_time(e.modified))]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let yy = y + 34.0 + i as f32 * 24.0;
+                        c.label(1911 + i as u64, Font::Small, k, rect(x + 20.0, yy, 70.0, 22.0), dim)?;
+                        c.label(1921 + i as u64, Font::Small, &v, rect(x + 92.0, yy, 150.0, 22.0), fg)?;
                     }
                 }
             }
-            // Status
+            // Path bar and status
+            let sy = lh - STATUS;
+            c.rrect(rect(SIDE, sy, lw - SIDE, 1.0), 0.0, fg, 0.08)?;
             let msg = if !win.status.is_empty() {
                 win.status.clone()
             } else {
-                let mut m = format!("{} items", t.len());
+                let mut m = match t.len() {
+                    1 => "1 item".to_string(),
+                    n => format!("{n} items"),
+                };
                 if !t.selected.is_empty() {
-                    m += &format!(", {} selected ({})", t.selected.len(), human_size(t.selected_bytes()));
+                    m = format!("{} of {m} selected, {}", t.selected.len(), human_size(t.selected_bytes()));
                 }
                 if t.loading {
                     m += "  •  Loading…";
                 }
                 if win.running > 0 {
-                    m += "  •  File operation running";
+                    m += "  •  Working…";
                 }
                 m
             };
-            c.rrect(rect(SIDE, lh - STATUS, lw - SIDE, STATUS), 0.0, chrome, 1.0)?;
-            c.label(1950, Font::Small, &msg, rect(SIDE + 14.0, lh - STATUS, lw - SIDE - 28.0, STATUS), dim)?;
+            let mw = c.measure(1950, Font::Small, &msg)?;
+            c.label(1951, Font::Small, &msg, rect(lw - 18.0 - mw, sy, mw + 6.0, STATUS), dim)?;
+            let parts = file_system::crumbs(&t.path);
+            let mut widths = vec![];
+            for (i, p) in parts.iter().enumerate() {
+                widths.push(c.measure(1610 + i as u64, Font::Small, &p.0)?.min(160.0));
+            }
+            // Long paths drop leading segments; the folder itself always stays.
+            let room = lw - SIDE - mw - 60.0;
+            let mut skip = 0;
+            while skip + 1 < parts.len() && widths[skip..].iter().map(|w| w + 42.0).sum::<f32>() > room {
+                skip += 1;
+            }
+            let mut x = SIDE + 20.0;
+            for (i, p) in parts.iter().enumerate().skip(skip) {
+                let w = widths[i];
+                if hot == Hot::Crumb(p.1.clone()) {
+                    c.rrect(rect(x - 6.0, sy + 4.0, w + 32.0, STATUS - 8.0), 7.0, fg, 0.07)?;
+                }
+                if i == 0 {
+                    c.label(1660, Font::Icon, "\u{EDA2}", rect(x, sy, 20.0, STATUS), dim)?;
+                } else {
+                    folder(&c, rect(x, sy + 8.0, 15.0, 12.0), false)?;
+                }
+                let ink = if i + 1 == parts.len() { fg } else { dim };
+                c.label(1630 + i as u64, Font::Small, &p.0, rect(x + 21.0, sy, 160.0, STATUS), ink)?;
+                if i + 1 < parts.len() {
+                    c.label(1680 + i as u64, Font::Small, "›", rect(x + w + 28.0, sy, 12.0, STATUS), dim)?;
+                }
+                crumbs.push((x - 6.0, x + w + 28.0, p.1.clone()));
+                x += w + 42.0;
+            }
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
             Ok(())
@@ -715,6 +850,25 @@ fn draw(s: &mut Win) -> Result<()> {
     s.ui.text = text;
     s.ui.crumbs = crumbs;
     panel_result
+}
+
+/// Vector folder in our own style: tab, back plate, lighter front plate.
+fn folder(c: &Canvas, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, hidden: bool) -> Result<()> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let a = if hidden { 0.55 } else { 1.0 };
+    let k = w * 0.10;
+    c.rrect(rect(r.left, r.top, w * 0.46, h * 0.5), k, [0.20, 0.55, 0.90], a)?;
+    c.rrect(rect(r.left, r.top + h * 0.12, w, h * 0.80), k, [0.20, 0.55, 0.90], a)?;
+    c.rrect(rect(r.left, r.top + h * 0.26, w, h * 0.74), k, [0.40, 0.74, 0.99], a)?;
+    c.rrect(rect(r.left + k * 0.6, r.top + h * 0.26, w - k * 1.2, (h * 0.03).max(0.6)), 0.5, [0.78, 0.92, 1.0], a)
+}
+
+fn background(dark: bool) -> [f32; 3] {
+    if dark { [0.115, 0.115, 0.125] } else { [1.0, 1.0, 1.0] }
+}
+
+fn tabs_height(n: usize) -> f32 {
+    if n > 1 { 36.0 } else { 0.0 }
 }
 
 /// Draws `b` centred and scaled to fit.
@@ -729,5 +883,3 @@ fn fit(c: &Canvas, b: Option<&ID2D1Bitmap1>, r: windows::Win32::Graphics::Direct
         c.dc.DrawBitmap(b, Some(&d), a, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
     }
 }
-
-const _: () = assert!(metrics::SHADOW_MARGIN > 0);

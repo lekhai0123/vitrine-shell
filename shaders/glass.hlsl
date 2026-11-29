@@ -9,6 +9,7 @@ cbuffer C : register(b0)
     float4 look;   // rim highlight, shadow alpha, shadow sigma, noise
     float4 misc;   // light dir x, y, saturation, luminance limit (>0 ceiling, <0 floor)
     float4 texel;  // 1/w, 1/h of the pass input, blur offset, unused
+    float4 solid;  // color outside the glass, a = 1 enables it
 };
 Texture2D src : register(t0);
 SamplerState smp : register(s0);
@@ -88,7 +89,9 @@ float4 ps_glass(float4 pos : SV_Position) : SV_Target
     float shadow = look.y * (0.85 * exp(-ds * ds / (2 * sig * sig)) + 0.15 * exp(-max(d, 0) * 0.6)) * (1 - cover);
     float3 back = 0;
     if (texel.z > 0) back = encode(prev.Sample(smp, p * map.xy + map.zw).rgb) * (1 - shadow) * (1 - cover);
-    if (cover <= 0) return float4(back, max(shadow, texel.z));
+    if (solid.a > 0) back = solid.rgb * (1 - shadow) * (1 - cover);
+    float opaque = max(texel.z, solid.a);
+    if (cover <= 0) return float4(back, max(shadow, opaque));
 
     float depth = max(-d, 0);
     float t = saturate(1 - depth / max(lens.y, 1));
@@ -125,7 +128,7 @@ float4 ps_glass(float4 pos : SV_Position) : SV_Target
     float inner = 0.16 * t * t * (1 - abs(facing));
     c = c * (1 - inner * look.x) + look.x * (rim + glow + sheen);
     c = encode(c) + (hash(p) - 0.5) * look.w;
-    return float4(saturate(c) * cover + back, max(cover + shadow, texel.z));
+    return float4(saturate(c) * cover + back, max(cover + shadow, opaque));
 }
 
 // Mean luminance of the region in one texel; drives light/dark foreground selection.
@@ -150,6 +153,7 @@ float4 ps_flat(float4 pos : SV_Position) : SV_Target
     float rim = saturate(1.6 - max(-d, 0)) * (0.25 + 0.75 * facing * facing);
     float3 c = encode(tint.rgb) + look.x * rim;
     float a = cover * max(tint.a, look.x * rim);
+    if (solid.a > 0) return float4(saturate(c) * a + solid.rgb * (1 - shadow) * (1 - a), 1);
     return float4(saturate(c) * a, a + shadow);
 }
 

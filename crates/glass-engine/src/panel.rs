@@ -38,6 +38,7 @@ pub struct Panel {
     shadow: f32,
     /// Fill the window with the sharp background behind the glass (preview surfaces).
     backdrop: bool,
+    solid: Option<[f32; 3]>,
     /// Mean luminance of the background, with hysteresis on the light/dark decision.
     luminance: Option<f32>,
     dark: Option<bool>,
@@ -69,6 +70,7 @@ impl Panel {
             luminance: None,
             dark: None,
             backdrop: false,
+            solid: None,
         };
         p.start_backend();
         Ok(p)
@@ -87,9 +89,9 @@ impl Panel {
     }
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
-        let (rect, radius, shadow, backdrop) = (self.rect, self.radius, self.shadow, self.backdrop);
+        let (rect, radius, shadow, backdrop, solid) = (self.rect, self.radius, self.shadow, self.backdrop, self.solid);
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
-        (self.rect, self.radius, self.shadow, self.backdrop) = (rect, radius, shadow, backdrop);
+        (self.rect, self.radius, self.shadow, self.backdrop, self.solid) = (rect, radius, shadow, backdrop, solid);
         Ok(())
     }
     /// Places the glass on a part of the window (a sidebar) instead of all of it.
@@ -238,6 +240,10 @@ impl Panel {
     pub fn set_backdrop(&mut self, on: bool) {
         self.backdrop = on;
     }
+    /// Opaque color around the glass, for glass that is only part of a window.
+    pub fn set_solid(&mut self, c: Option<[f32; 3]>) {
+        self.solid = c;
+    }
     pub fn set_palette(&mut self, p: Palette) {
         self.palette = p;
     }
@@ -262,7 +268,8 @@ impl Panel {
         let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         let radius = self.rect.map_or(self.radius, |r| r.1);
         let b = BLEED as f32;
-        let pl = Placement { rect, radius, shadow_sigma: self.shadow, origin: (b, b), region: (rw, rh) };
+        let pl =
+            Placement { rect, radius, shadow_sigma: self.shadow, solid: self.solid, origin: (b, b), region: (rw, rh) };
         // UI-only frames reuse the cached blur.
         if !self.blurred {
             self.refresh()?;

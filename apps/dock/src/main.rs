@@ -945,6 +945,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             let p = with(|d| (w.0 < d.items.len()).then(|| d.anchor(w.0, -20.0))).flatten();
             return LRESULT(p.map_or(0, |p| (p.x as isize & 0xFFFF) | (p.y as isize & 0xFFFF) << 16));
         }
+        // Harness: first window of an item, so it never clicks foreign applications.
+        _ if m == WM_LOCATE + 1 => {
+            let k = with(|d| d.items.get(w.0).and_then(|i| i.windows.first().copied())).flatten();
+            return LRESULT(k.unwrap_or(0));
+        }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|d| {
                 // SAFETY: own window.

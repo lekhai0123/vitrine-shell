@@ -57,6 +57,7 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
             rect: [0.0, 0.0, w as f32, h as f32],
             radius: 24.0,
             shadow_sigma: 14.0,
+            solid: None,
             origin: (0.0, 0.0),
             region: (w as f32, h as f32),
         };

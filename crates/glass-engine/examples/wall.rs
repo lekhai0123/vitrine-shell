@@ -62,7 +62,14 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         gl.downsample(&wall, 0.0, 0.0, &p)?;
         gl.accept_if_changed()?;
         gl.upsample(&p)?;
-        let pl = Placement { rect, radius, shadow_sigma: 14.0, origin: (0.0, 0.0), region: (W as f32, H as f32) };
+        let pl = Placement {
+            rect,
+            radius,
+            shadow_sigma: 14.0,
+            solid: None,
+            origin: (0.0, 0.0),
+            region: (W as f32, H as f32),
+        };
         gl.composite(&dst.rtv, (W, H), &p, &pal, &pl, false)?;
         for (b, o) in read(&g, &dst.tex)?.chunks(4).zip(img.chunks_mut(4)) {
             for k in 0..3 {

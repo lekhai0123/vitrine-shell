@@ -355,6 +355,12 @@ fn app_name(h: HWND) -> String {
             return platform_windows::from_wide(&t[..k.max(0) as usize]);
         }
         let stem = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
+        match stem.as_str() {
+            "vitrine-explorer" => return "Files".into(),
+            "settings" if cls == "VitrineSettings" => return "Settings".into(),
+            "search" if cls == "VitrineSearch" => return String::new(),
+            _ => {}
+        }
         let wexe = wide(&exe);
         let size = GetFileVersionInfoSizeW(PCWSTR(wexe.as_ptr()), None);
         let mut v = vec![0u8; size as usize];
