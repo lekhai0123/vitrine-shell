@@ -2,12 +2,14 @@
 //! Menu bar at the top of the primary monitor. Space is reserved through the documented AppBar API
 //! and returned on exit. The native taskbar and system tray stay available.
 //! menu-bar [--safe] [--quit]
-mod popover;
+mod calendar;
+mod flyout;
+mod media;
 mod sys;
 
+use flyout::{Flyout, Kind, Status};
 use glass_engine::panel::Panel;
 use platform_windows::{ComApartment, Handle, wide};
-use popover::Popover;
 use std::cell::RefCell;
 use sys::{Audio, Load, Net, NetWatch, Wake};
 use theme::{Backend, GlassParams, Role};
@@ -55,7 +57,9 @@ pub struct Bar {
     load: Load,
     load_text: String,
     registered: bool,
-    pop: Option<Popover>,
+    pop: Option<Flyout>,
+    /// The display is kept on until switched off again.
+    awake: bool,
     /// Click targets of the last frame: (left, right, what), logical.
     hits: Vec<(f32, f32, Hot)>,
     hot: Option<Hot>,
@@ -230,7 +234,7 @@ impl Bar {
         let (app, hot) = (self.app.clone(), self.hot);
         let vol = self.audio.as_ref().and_then(Audio::get);
         let (net, load, time) = (self.net, self.load_text.clone(), clock(self.look.ap.bar_seconds));
-        let bat = sys::battery();
+        let (bat, awake) = (sys::battery(), self.awake);
         let (text, accent) = (&mut self.text, self.look.accent);
         let mut hits = vec![];
         self.panel.render(|dc| {
@@ -272,6 +276,10 @@ impl Bar {
                 c.label(6, Font::Glyph, &g, rect(x + 64.0, 0.0, 24.0, HEIGHT), fg)?;
                 c.label(7, Font::Small, &format!("{p}%"), rect(x + 90.0, 0.0, 40.0, HEIGHT), fg)?;
             }
+            if awake {
+                left -= 30.0;
+                c.label(10, Font::Icon, "\u{E7E8}", rect(left, 0.0, 24.0, HEIGHT), fg)?;
+            }
             x = left - 46.0;
             mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
             c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, HEIGHT), fg)?;
@@ -308,28 +316,28 @@ impl Bar {
         self.dirty();
     }
 
-    fn popover(&mut self) {
+    fn status(&self) -> Status {
+        Status { vol: self.audio.as_ref().and_then(Audio::get), net: self.net, awake: self.awake }
+    }
+    fn flyout(&mut self, k: Kind) {
         let mut r = RECT::default();
         // SAFETY: own window.
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut r);
         }
         if self.pop.is_none() {
-            self.pop = Popover::new(self.hwnd, &self.look, self.scale).ok();
+            self.pop = Flyout::new(self.hwnd, &self.look, self.scale).ok();
         }
+        let st = self.status();
         if let Some(p) = &mut self.pop {
-            p.toggle(r.right, r.bottom, self.audio.as_ref().and_then(Audio::get), self.net);
+            p.toggle(k, r.right, r.bottom, st);
         }
     }
 }
 
 /// FileDescription of the process behind a window; empty for shell surfaces and our own windows.
 fn app_name(h: HWND) -> String {
-    use windows::Win32::Storage::FileSystem::*;
-    use windows::Win32::System::Threading::*;
     let mut pid = 0;
-    let mut b = [0u16; 1024];
-    let mut n = b.len() as u32;
     // SAFETY: handle closed by RAII; buffers sized by the APIs.
     unsafe {
         let mut cls = [0u16; 64];
@@ -342,25 +350,37 @@ fn app_name(h: HWND) -> String {
             return String::new();
         }
         GetWindowThreadProcessId(h, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
-        let p = Handle(p);
-        if QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_err() {
-            return String::new();
-        }
-        let exe = platform_windows::from_wide(&b[..n as usize]);
         // UWP windows are hosted by ApplicationFrameHost: the title is the better name.
         if cls == "ApplicationFrameWindow" {
             let mut t = [0u16; 128];
             let k = GetWindowTextW(h, &mut t);
             return platform_windows::from_wide(&t[..k.max(0) as usize]);
         }
-        let stem = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
-        match stem.as_str() {
-            "vitrine-explorer" => return "Files".into(),
-            "settings" if cls == "VitrineSettings" => return "Settings".into(),
-            "search" if cls == "VitrineSearch" => return String::new(),
+        match cls.as_str() {
+            "VitrineExplorer" => return "Files".into(),
+            "VitrineSettings" => return "Settings".into(),
+            _ if cls.starts_with("Vitrine") => return String::new(),
             _ => {}
         }
+        process_name(pid)
+    }
+}
+
+/// FileDescription of a process, else its file name.
+pub fn process_name(pid: u32) -> String {
+    use windows::Win32::Storage::FileSystem::*;
+    use windows::Win32::System::Threading::*;
+    let mut b = [0u16; 1024];
+    let mut n = b.len() as u32;
+    // SAFETY: handle closed by RAII; buffers sized by the APIs.
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let p = Handle(p);
+        if QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_err() {
+            return String::new();
+        }
+        let exe = platform_windows::from_wide(&b[..n as usize]);
+        let stem = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
         let wexe = wide(&exe);
         let size = GetFileVersionInfoSizeW(PCWSTR(wexe.as_ptr()), None);
         let mut v = vec![0u8; size as usize];
@@ -394,6 +414,10 @@ fn logo_menu(h: HWND) {
         (5, "Task Manager"),
         (0, ""),
         (6, "Lock screen"),
+        (8, "Sleep"),
+        (9, "Sign out…"),
+        (10, "Restart…"),
+        (11, "Shut down…"),
         (0, ""),
         (7, "Quit Vitrine (restore native shell only)"),
     ];
@@ -424,6 +448,29 @@ fn logo_menu(h: HWND) {
             let _ = windows::Win32::System::Shutdown::LockWorkStation();
         },
         7 => ui::appearance::launch("vitrine.exe", &["--quit"]),
+        // SAFETY: documented call; allows wake timers and asks applications first.
+        8 => unsafe {
+            let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
+        },
+        9..=11 => {
+            let (arg, what) = match id {
+                9 => ("/l", w!("Sign out now? Unsaved work may be lost.")),
+                10 => ("/r", w!("Restart this computer now? Unsaved work may be lost.")),
+                _ => ("/s", w!("Shut down this computer now? Unsaved work may be lost.")),
+            };
+            // SAFETY: modal box owned by the bar.
+            let ok =
+                unsafe { MessageBoxW(Some(h), what, w!("Vitrine"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) };
+            if ok == IDOK {
+                let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                let mut c = std::process::Command::new(format!("{root}\\System32\\shutdown.exe"));
+                c.arg(arg);
+                if arg != "/l" {
+                    c.args(["/t", "0"]);
+                }
+                let _ = c.spawn();
+            }
+        }
         _ => {}
     }
 }
@@ -451,10 +498,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     sys::NETWORK => b.net = sys::network(),
                     _ => {}
                 }
-                let v = b.audio.as_ref().and_then(Audio::get);
-                let n = b.net;
+                let st = b.status();
                 if let Some(p) = &mut b.pop {
-                    p.update(v, n);
+                    p.update(st);
                 }
                 b.dirty();
             });
@@ -524,9 +570,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 Some(Hot::Logo) => logo_menu(h),
                 Some(Hot::Search) => ui::appearance::launch("search.exe", &["--show"]),
                 Some(Hot::Status) => {
-                    with(Bar::popover);
+                    with(|b| b.flyout(Kind::Control));
                 }
-                Some(Hot::Clock) => ui::shell::run(ui::shell::Action::Open, "ms-settings:dateandtime".into()),
+                Some(Hot::Clock) => {
+                    with(|b| b.flyout(Kind::Today));
+                }
                 _ => {}
             }
         }
@@ -541,7 +589,21 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
-        popover::WM_SET_VOLUME => {
+        flyout::WM_AWAKE => {
+            with(|b| {
+                use windows::Win32::System::Power::*;
+                b.awake = !b.awake;
+                let on = ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED;
+                // SAFETY: lasts until cleared or until this thread ends.
+                unsafe { SetThreadExecutionState(if b.awake { ES_CONTINUOUS | on } else { ES_CONTINUOUS }) };
+                let st = b.status();
+                if let Some(p) = &mut b.pop {
+                    p.update(st);
+                }
+                b.dirty();
+            });
+        }
+        flyout::WM_SET_VOLUME => {
             with(|b| {
                 if let Some(a) = &b.audio {
                     if w.0 == usize::MAX { a.toggle_mute() } else { a.set(w.0 as f32 / 1000.0) }
@@ -628,6 +690,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             load_text: String::new(),
             registered: false,
             pop: None,
+            awake: false,
             hits: vec![],
             hot: None,
             _net: NetWatch::new(wake),

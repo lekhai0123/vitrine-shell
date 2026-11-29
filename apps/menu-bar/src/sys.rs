@@ -135,8 +135,9 @@ impl Drop for Audio {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Net {
+    #[default]
     Offline,
     Wired,
     Wireless,
@@ -215,4 +216,95 @@ impl Load {
         let cpu = (1.0 - (now.0 - old.0) / (now.1 - old.1).max(1e-6)) * 100.0;
         Some((cpu.clamp(0.0, 100.0).round() as u32, m.dwMemoryLoad))
     }
+}
+
+/// Default microphone, if any.
+pub struct Mic(IAudioEndpointVolume);
+impl Mic {
+    pub fn open() -> Option<Self> {
+        // SAFETY: COM on the UI thread.
+        unsafe {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let d = en.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+            Some(Self(d.Activate(CLSCTX_ALL, None).ok()?))
+        }
+    }
+    pub fn muted(&self) -> bool {
+        // SAFETY: live endpoint.
+        unsafe { self.0.GetMute().is_ok_and(|m| m.as_bool()) }
+    }
+    pub fn toggle(&self) {
+        // SAFETY: live endpoint.
+        unsafe {
+            let _ = self.0.SetMute(!self.muted(), &GUID::zeroed());
+        }
+    }
+}
+
+/// Volume of one application on the default output.
+pub struct Session {
+    pub name: String,
+    vol: ISimpleAudioVolume,
+}
+impl Session {
+    pub fn get(&self) -> (f32, bool) {
+        // SAFETY: live session object; a dead one only fails.
+        unsafe { (self.vol.GetMasterVolume().unwrap_or(0.0), self.vol.GetMute().is_ok_and(|m| m.as_bool())) }
+    }
+    pub fn set(&self, v: f32) {
+        // SAFETY: as above.
+        unsafe {
+            let _ = self.vol.SetMasterVolume(v.clamp(0.0, 1.0), &GUID::zeroed());
+            let _ = self.vol.SetMute(false, &GUID::zeroed());
+        }
+    }
+    pub fn toggle_mute(&self) {
+        let m = self.get().1;
+        // SAFETY: as above.
+        unsafe {
+            let _ = self.vol.SetMute(!m, &GUID::zeroed());
+        }
+    }
+}
+
+/// Applications currently playing sound, at most `max`.
+pub fn sessions(max: usize) -> Vec<Session> {
+    use windows::core::Interface;
+    let mut out: Vec<Session> = vec![];
+    // SAFETY: COM on the UI thread.
+    unsafe {
+        let _ = (|| -> Result<()> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let d = en.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let m: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
+            let list = m.GetSessionEnumerator()?;
+            for i in 0..list.GetCount()? {
+                let c: IAudioSessionControl2 = list.GetSession(i)?.cast()?;
+                // S_OK means "yes, the system sounds session".
+                if c.GetState()? != AudioSessionStateActive || c.IsSystemSoundsSession().0 == 0 {
+                    continue;
+                }
+                let name = crate::process_name(c.GetProcessId()?);
+                if name.is_empty() || out.iter().any(|s| s.name == name) {
+                    continue;
+                }
+                out.push(Session { name, vol: c.cast()? });
+                if out.len() == max {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+    }
+    out
+}
+
+/// (used, total) bytes of the system drive.
+pub fn disk() -> Option<(u64, u64)> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let d = platform_windows::wide(&format!("{}\\", std::env::var("SystemDrive").ok()?));
+    let (mut total, mut free) = (0u64, 0u64);
+    // SAFETY: NUL-terminated path, out pointers.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(d.as_ptr()), None, Some(&mut total), Some(&mut free)).ok()? };
+    Some((total - free, total))
 }

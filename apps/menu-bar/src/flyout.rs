@@ -1,0 +1,781 @@
+//! The two panels that hang from the menu bar: Control Center (status area) and Today (clock).
+//! Nothing here runs while they are closed.
+use crate::calendar;
+use crate::media::{Cmd, Media, Playing};
+use crate::sys::{self, Load, Mic, Net, Session};
+use glass_engine::panel::Panel;
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+use theme::{ColorMode, Role, metrics};
+use ui::{Canvas, Font, Look, Rgb, Text, rect};
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::*; // a null locale name means the user default
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const CLASS: PCWSTR = w!("VitrineMenuBarFlyout");
+const WM_BG: u32 = WM_APP + 1;
+const WM_MEDIA: u32 = WM_APP + 2;
+/// Posted to the bar: wparam = level in 0..=1000, usize::MAX toggles mute.
+pub const WM_SET_VOLUME: u32 = WM_APP + 30;
+/// Posted to the bar: toggles keep-awake.
+pub const WM_AWAKE: u32 = WM_APP + 31;
+const T_TICK: usize = 1;
+const W: f32 = 340.0;
+const PAD: f32 = 14.0;
+const IN: f32 = W - 2.0 * PAD;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Control,
+    Today,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
+    Volume,
+    Mute,
+    Mic,
+    Awake,
+    Mode,
+    Open(&'static str),
+    Launch(&'static str, &'static [&'static str]),
+    Media(Cmd),
+    AppVolume(usize),
+    AppMute(usize),
+    Month(i32),
+    Today,
+}
+
+impl Act {
+    fn slider(self) -> bool {
+        matches!(self, Act::Volume | Act::AppVolume(_))
+    }
+}
+
+/// What the bar knows and the flyout shows.
+#[derive(Clone, Copy, Default)]
+pub struct Status {
+    pub vol: Option<(f32, bool)>,
+    pub net: Net,
+    pub awake: bool,
+}
+
+struct State {
+    hwnd: HWND,
+    owner: HWND,
+    panel: Panel,
+    look: Look,
+    text: Text,
+    scale: f32,
+    kind: Kind,
+    st: Status,
+    mic: Option<Mic>,
+    apps: Vec<Session>,
+    playing: Option<Playing>,
+    media: Option<Media>,
+    tx: Sender<Option<Playing>>,
+    rx: Receiver<Option<Playing>>,
+    load: Load,
+    usage: Option<(u32, u32)>,
+    /// Month on show.
+    month: (i32, u32),
+    /// Top-right corner the panel hangs from.
+    corner: (i32, i32),
+    hits: Vec<(D2D_RECT_F, Act)>,
+    hot: Option<usize>,
+    drag: Option<Act>,
+    closed: Instant,
+}
+
+thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
+    STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Handle to the single flyout window; the state lives in thread-local storage.
+pub struct Flyout(HWND);
+
+impl Flyout {
+    pub fn new(owner: HWND, look: &Look, scale: f32) -> Result<Self> {
+        // SAFETY: window owned by this thread.
+        unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: inst,
+                lpszClassName: CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let m = 2 * metrics::SHADOW_MARGIN;
+            let (w, h) = ((W * scale) as i32 + m, (400.0 * scale) as i32 + m);
+            let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            let name = w!("Control Center");
+            let hwnd = CreateWindowExW(ex, CLASS, name, WS_POPUP, 0, 0, w, h, Some(owner), None, Some(inst), None)?;
+            let mut panel = Panel::new(hwnd, w as u32, h as u32, look.params(Role::Text), look.palette, WM_BG)?;
+            panel.set_shape(look.ap.radius * scale, metrics::SHADOW_SIGMA);
+            panel.set_paused(true);
+            let (tx, rx) = channel();
+            STATE.set(Some(State {
+                hwnd,
+                owner,
+                panel,
+                look: look.clone(),
+                text: Text::new()?,
+                scale,
+                kind: Kind::Control,
+                st: Status::default(),
+                mic: None,
+                apps: vec![],
+                playing: None,
+                media: None,
+                tx,
+                rx,
+                load: Load::default(),
+                usage: None,
+                month: (2000, 1),
+                corner: (0, 0),
+                hits: vec![],
+                hot: None,
+                drag: None,
+                closed: Instant::now(),
+            }));
+            Ok(Self(hwnd))
+        }
+    }
+
+    /// `right`/`bottom`: corner of the bar the panel hangs from.
+    pub fn toggle(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
+        // SAFETY: own window.
+        let visible = unsafe { IsWindowVisible(self.0).as_bool() };
+        // Clicking the bar already closed an open panel by taking the focus away.
+        let same = with(|s| s.kind == kind && s.closed.elapsed().as_millis() < 250).unwrap_or(false);
+        if visible {
+            hide(self.0);
+            if with(|s| s.kind) == Some(kind) {
+                return;
+            }
+        } else if same {
+            return;
+        }
+        with(|s| s.open(kind, right, bottom, st));
+        // SAFETY: own window; a click on the bar grants foreground rights.
+        unsafe {
+            let _ = ShowWindow(self.0, SW_SHOW);
+            let _ = SetForegroundWindow(self.0);
+            let _ = SetTimer(Some(self.0), T_TICK, 1000, None);
+        }
+    }
+    pub fn update(&mut self, st: Status) {
+        with(|s| {
+            let vol = if s.drag.is_some() { s.st.vol } else { st.vol };
+            s.st = Status { vol, ..st };
+            s.dirty();
+        });
+    }
+    pub fn restyle(&mut self, look: &Look) {
+        with(|s| {
+            s.look = look.clone();
+            s.panel.restyle(look.params(Role::Text), look.palette);
+            s.panel.set_shape(look.ap.radius * s.scale, metrics::SHADOW_SIGMA);
+            // SAFETY: own window.
+            s.panel.set_paused(!unsafe { IsWindowVisible(s.hwnd) }.as_bool());
+            s.dirty();
+        });
+    }
+}
+
+impl Drop for Flyout {
+    /// GPU objects and worker threads must end before the process starts tearing down.
+    fn drop(&mut self) {
+        drop(STATE.take());
+        // SAFETY: own window.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+fn hide(h: HWND) {
+    // SAFETY: own window.
+    unsafe {
+        let _ = KillTimer(Some(h), T_TICK);
+        let _ = ShowWindow(h, SW_HIDE);
+    }
+    with(|s| {
+        s.panel.set_paused(true);
+        // Ends the media worker and releases the audio sessions.
+        s.media = None;
+        s.apps.clear();
+        s.mic = None;
+        s.drag = None;
+        s.closed = Instant::now();
+    });
+}
+
+fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn gb(b: u64) -> f64 {
+    b as f64 / (1u64 << 30) as f64
+}
+
+fn locale(kind: u32) -> String {
+    let mut b = [0u16; 80];
+    // SAFETY: buffer carries its length.
+    unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut b)) };
+    platform_windows::from_wide(&b)
+}
+
+fn date(t: &SYSTEMTIME, pat: PCWSTR) -> String {
+    let mut b = [0u16; 96];
+    // SAFETY: buffer carries its length.
+    unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(t), pat, Some(&mut b), None) };
+    platform_windows::from_wide(&b)
+}
+
+fn time(t: &SYSTEMTIME) -> String {
+    let mut b = [0u16; 64];
+    // SAFETY: buffer carries its length.
+    unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(t), None, Some(&mut b)) };
+    platform_windows::from_wide(&b)
+}
+
+/// One frame's drawing state: the canvas plus the click targets collected on the way.
+struct Frame<'a> {
+    c: Canvas<'a>,
+    hits: Vec<(D2D_RECT_F, Act)>,
+    hot: Option<Act>,
+    fg: Rgb,
+    accent: Rgb,
+    on: Rgb,
+    slot: u64,
+}
+
+impl Frame<'_> {
+    fn text(&mut self, f: Font, s: &str, r: D2D_RECT_F) -> Result<()> {
+        self.slot += 1;
+        self.c.label(self.slot, f, s, r, self.fg)?;
+        Ok(())
+    }
+    fn center(&mut self, f: Font, s: &str, r: D2D_RECT_F, ink: Rgb) -> Result<()> {
+        self.slot += 1;
+        let w = self.c.measure(5000 + self.slot, f, s)?;
+        let x = ((r.left + r.right - w) / 2.0).max(r.left);
+        self.c.label(self.slot, f, s, rect(x, r.top, r.right - x, r.bottom - r.top), ink)?;
+        Ok(())
+    }
+    fn card(&self, r: D2D_RECT_F) -> Result<()> {
+        self.c.rrect(r, 16.0, self.fg, 0.08)
+    }
+    fn hit(&mut self, r: D2D_RECT_F, a: Act) -> bool {
+        self.hits.push((r, a));
+        self.hot == Some(a)
+    }
+    /// Round toggle with a title and a state line next to it.
+    fn toggle(&mut self, r: D2D_RECT_F, glyph: &str, name: &str, state: &str, on: bool, a: Act) -> Result<()> {
+        let hot = self.hit(r, a);
+        if hot {
+            self.c.rrect(r, 14.0, self.fg, 0.08)?;
+        }
+        let d = 34.0;
+        let o = rect(r.left + 8.0, (r.top + r.bottom - d) / 2.0, d, d);
+        let (bg, alpha, ink) = if on { (self.accent, 1.0, self.on) } else { (self.fg, 0.14, self.fg) };
+        self.c.rrect(o, d / 2.0, bg, alpha)?;
+        self.center(Font::Icon, glyph, o, ink)?;
+        let x = o.right + 9.0;
+        let w = r.right - x - 4.0;
+        let mid = (r.top + r.bottom) / 2.0;
+        self.text(Font::SmallBold, name, rect(x, mid - 17.0, w, 17.0))?;
+        self.text(Font::Small, state, rect(x, mid, w, 17.0))
+    }
+    fn small(&mut self, r: D2D_RECT_F, glyph: &str, name: &str, on: bool, a: Act) -> Result<()> {
+        let hot = self.hit(r, a);
+        let (bg, alpha, ink) = if on { (self.accent, 1.0, self.on) } else { (self.fg, 0.08, self.fg) };
+        self.c.rrect(r, 16.0, bg, if hot && !on { 0.16 } else { alpha })?;
+        self.center(Font::Glyph, glyph, rect(r.left, r.top + 8.0, r.right - r.left, 26.0), ink)?;
+        self.center(Font::Small, name, rect(r.left + 2.0, r.top + 36.0, r.right - r.left - 4.0, 18.0), ink)
+    }
+    fn slider(&mut self, r: D2D_RECT_F, v: f32, a: Act) -> Result<()> {
+        let (w, mid) = (r.right - r.left, (r.top + r.bottom) / 2.0);
+        self.hits.push((r, a));
+        self.c.rrect(rect(r.left, mid - 3.0, w, 6.0), 3.0, self.fg, 0.2)?;
+        self.c.rrect(rect(r.left, mid - 3.0, (w * v).max(6.0), 6.0), 3.0, self.accent, 1.0)?;
+        self.c.rrect(rect(r.left + w * v - 8.0, mid - 8.0, 16.0, 16.0), 8.0, [0.0; 3], 0.12)?;
+        self.c.rrect(rect(r.left + w * v - 7.5, mid - 7.5, 15.0, 15.0), 7.5, [1.0; 3], 1.0)
+    }
+    fn meter(&mut self, r: D2D_RECT_F, name: &str, value: &str, k: f32) -> Result<()> {
+        self.text(Font::SmallBold, name, rect(r.left, r.top, 80.0, 18.0))?;
+        self.slot += 1;
+        let w = self.c.measure(5000 + self.slot, Font::Small, value)?;
+        self.c.label(self.slot, Font::Small, value, rect(r.right - w, r.top, w + 2.0, 18.0), self.fg)?;
+        let w = r.right - r.left;
+        self.c.rrect(rect(r.left, r.top + 21.0, w, 5.0), 2.5, self.fg, 0.16)?;
+        self.c.rrect(rect(r.left, r.top + 21.0, (w * k.clamp(0.0, 1.0)).max(5.0), 5.0), 2.5, self.accent, 1.0)
+    }
+    fn playing(&mut self, y: f32, p: &Playing) -> Result<()> {
+        let r = rect(PAD, y, IN, 64.0);
+        self.card(r)?;
+        self.text(Font::SmallBold, &p.title, rect(PAD + 14.0, y + 12.0, IN - 138.0, 20.0))?;
+        let artist = if p.artist.is_empty() { "Unknown artist" } else { &p.artist };
+        self.text(Font::Small, artist, rect(PAD + 14.0, y + 32.0, IN - 138.0, 18.0))?;
+        let keys = [
+            ("\u{E892}", Cmd::Previous, p.previous),
+            (if p.playing { "\u{E769}" } else { "\u{E768}" }, Cmd::Toggle, true),
+            ("\u{E893}", Cmd::Next, p.next),
+        ];
+        for (i, (g, cmd, ok)) in keys.into_iter().enumerate() {
+            let b = rect(PAD + IN - 118.0 + i as f32 * 36.0, y + 15.0, 34.0, 34.0);
+            if ok {
+                if self.hit(b, Act::Media(cmd)) {
+                    self.c.rrect(b, 17.0, self.fg, 0.12)?;
+                }
+                self.center(Font::Icon, g, b, self.fg)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    fn dirty(&self) {
+        // SAFETY: own window.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+    fn height(&self) -> f32 {
+        let media = if self.playing.is_some() { 72.0 } else { 0.0 };
+        match self.kind {
+            Kind::Control => {
+                let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
+                PAD + 112.0 + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
+            }
+            Kind::Today => PAD + 66.0 + 282.0 + 8.0 + media + 122.0 + 8.0 + 44.0 + PAD,
+        }
+    }
+    fn open(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
+        (self.kind, self.st, self.corner) = (kind, st, (right, bottom));
+        (self.hot, self.drag) = (None, None);
+        // SAFETY: plain query.
+        let t = unsafe { GetLocalTime() };
+        self.month = (t.wYear as i32, t.wMonth as u32);
+        if kind == Kind::Control {
+            self.mic = Mic::open();
+            self.apps = sys::sessions(4);
+        } else {
+            let _ = self.load.sample();
+        }
+        let (tx, h) = (self.tx.clone(), self.hwnd.0 as isize);
+        self.media = Some(Media::start(move |p| {
+            if tx.send(p).is_ok() {
+                // SAFETY: posting to a dead window only fails.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as _)), WM_MEDIA, WPARAM(0), LPARAM(0));
+                }
+            }
+        }));
+        self.panel.set_paused(false);
+        self.place();
+        self.paint();
+    }
+    /// Sizes the window to its content.
+    fn place(&mut self) {
+        let m = metrics::SHADOW_MARGIN;
+        let w = (W * self.scale) as i32 + 2 * m;
+        let h = (self.height() * self.scale) as i32 + 2 * m;
+        if self.panel.size() != (w as u32, h as u32) {
+            let _ = self.panel.resize(w as u32, h as u32);
+        }
+        let (x, y) = (self.corner.0 - w + m - 8, self.corner.1 - m + 6);
+        // SAFETY: own window.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+            // The shadow margin overlaps the bar, which must stay clickable.
+            SetWindowRgn(self.hwnd, Some(CreateRectRgn(0, self.corner.1 - y, w, h)), false);
+        }
+        let _ = self.panel.moved();
+    }
+    fn local(&self, l: LPARAM) -> (f32, f32) {
+        let m = metrics::SHADOW_MARGIN as f32;
+        let (x, y) = ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16 & 0xFFFF) as i16 as f32);
+        ((x - m) / self.scale, (y - m) / self.scale)
+    }
+    fn at(&self, l: LPARAM) -> Option<usize> {
+        let (x, y) = self.local(l);
+        self.hits.iter().rposition(|h| inside(&h.0, x, y))
+    }
+    fn slide(&mut self, a: Act, x: f32) {
+        let Some(r) = self.hits.iter().find(|h| h.1 == a).map(|h| h.0) else { return };
+        let v = ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
+        match a {
+            Act::AppVolume(i) => {
+                if let Some(s) = self.apps.get(i) {
+                    s.set(v)
+                }
+            }
+            _ => {
+                self.st.vol = Some((v, false));
+                self.tell(WM_SET_VOLUME, (v * 1000.0) as usize);
+            }
+        }
+        self.dirty();
+    }
+    fn tell(&self, m: u32, w: usize) {
+        // SAFETY: own bar window.
+        unsafe {
+            let _ = PostMessageW(Some(self.owner), m, WPARAM(w), LPARAM(0));
+        }
+    }
+
+    fn paint(&mut self) {
+        if self.draw().is_err() {
+            let (w, h) = self.panel.size();
+            let _ = self.panel.recreate(w, h).and_then(|()| self.draw());
+        }
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let pal = self.look.on_glass(self.panel.backdrop_dark());
+        self.panel.set_palette(pal);
+        let s = self.scale;
+        let m = metrics::SHADOW_MARGIN as f32 / s;
+        let hot = self.hot.and_then(|i| self.hits.get(i)).map(|h| h.1);
+        let (look, kind, st) = (&self.look, self.kind, self.st);
+        let (mic, apps, playing) = (self.mic.as_ref().map(Mic::muted), &self.apps, &self.playing);
+        let (usage, month, text) = (self.usage, self.month, &mut self.text);
+        let mut hits = vec![];
+        self.panel.render(|dc| {
+            let t = windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: m * s, M32: m * s };
+            // SAFETY: inside BeginDraw/EndDraw.
+            unsafe { dc.SetTransform(&t) };
+            let mut f = Frame {
+                c: Canvas { dc, text },
+                hits: vec![],
+                hot,
+                fg: pal.text,
+                accent: look.accent,
+                on: look.on_accent,
+                slot: if kind == Kind::Control { 0 } else { 1000 },
+            };
+            match kind {
+                Kind::Control => control(&mut f, look, st, mic, apps, playing.as_ref())?,
+                Kind::Today => today(&mut f, month, playing.as_ref(), usage)?,
+            }
+            hits = std::mem::take(&mut f.hits);
+            // SAFETY: as above.
+            unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
+            Ok(())
+        })?;
+        self.hits = hits;
+        Ok(())
+    }
+
+    fn run(&mut self, a: Act) -> bool {
+        match a {
+            Act::Mute => self.tell(WM_SET_VOLUME, usize::MAX),
+            Act::Mic => {
+                if let Some(m) = &self.mic {
+                    m.toggle()
+                }
+            }
+            Act::Awake => self.tell(WM_AWAKE, 0),
+            Act::Mode => {
+                let mut a = ui::appearance::load();
+                a.mode = match a.mode {
+                    ColorMode::Auto => ColorMode::Light,
+                    ColorMode::Light => ColorMode::Dark,
+                    ColorMode::Dark => ColorMode::Auto,
+                };
+                if !ui::appearance::safe_mode() {
+                    let _ = ui::appearance::save(&a);
+                }
+            }
+            Act::Media(c) => {
+                if let Some(m) = &self.media {
+                    m.send(c)
+                }
+            }
+            Act::AppMute(i) => {
+                if let Some(s) = self.apps.get(i) {
+                    s.toggle_mute()
+                }
+            }
+            Act::Month(d) => self.month = calendar::step(self.month.0, self.month.1, d),
+            Act::Today => {
+                // SAFETY: plain query.
+                let t = unsafe { GetLocalTime() };
+                self.month = (t.wYear as i32, t.wMonth as u32);
+            }
+            Act::Open(u) => {
+                ui::shell::run(ui::shell::Action::Open, u.into());
+                return true;
+            }
+            Act::Launch(e, args) => {
+                ui::appearance::launch(e, args);
+                return true;
+            }
+            Act::Volume | Act::AppVolume(_) => {}
+        }
+        self.dirty();
+        false
+    }
+}
+
+fn control(
+    f: &mut Frame,
+    look: &Look,
+    st: Status,
+    mic: Option<bool>,
+    apps: &[Session],
+    playing: Option<&Playing>,
+) -> Result<()> {
+    let half = (IN - 8.0) / 2.0;
+    let mut y = PAD;
+    f.card(rect(PAD, y, IN, 112.0))?;
+    let net = match st.net {
+        Net::Offline => "Offline",
+        Net::Wired => "Connected",
+        Net::Wireless => "Wi-Fi",
+    };
+    let cell = |i: usize| rect(PAD + (i % 2) as f32 * (half + 8.0), PAD + 4.0 + (i / 2) as f32 * 52.0, half, 52.0);
+    f.toggle(
+        cell(0),
+        crate::net_glyph(st.net),
+        "Network",
+        net,
+        st.net != Net::Offline,
+        Act::Open("ms-settings:network-status"),
+    )?;
+    let (awake, astate) = (st.awake, if st.awake { "On" } else { "Off" });
+    f.toggle(cell(1), "\u{E7E8}", "Keep awake", astate, awake, Act::Awake)?;
+    f.toggle(cell(2), "\u{E702}", "Bluetooth", "Settings", false, Act::Open("ms-settings:bluetooth"))?;
+    let (muted, mstate) = match mic {
+        None => (false, "No device"),
+        Some(true) => (false, "Muted"),
+        Some(false) => (true, "On"),
+    };
+    f.toggle(cell(3), if muted { "\u{E720}" } else { "\u{EC54}" }, "Microphone", mstate, muted, Act::Mic)?;
+    y += 120.0;
+    let w4 = (IN - 24.0) / 4.0;
+    let at = |i: usize, y: f32| rect(PAD + i as f32 * (w4 + 8.0), y, w4, 62.0);
+    let mode = match look.ap.mode {
+        ColorMode::Auto => "Auto",
+        ColorMode::Light => "Light",
+        ColorMode::Dark => "Dark",
+    };
+    let custom = look.ap.mode != ColorMode::Auto;
+    f.small(at(0, y), "\u{E708}", "Focus", false, Act::Open("ms-settings:quiethours"))?;
+    f.small(at(1, y), "\u{E793}", mode, custom, Act::Mode)?;
+    f.small(at(2, y), "\u{E7F5}", "Night light", false, Act::Open("ms-settings:nightlight"))?;
+    f.small(at(3, y), "\u{E7F4}", "Display", false, Act::Open("ms-settings:display"))?;
+    y += 70.0;
+    f.card(rect(PAD, y, IN, 78.0))?;
+    f.text(Font::SmallBold, "Sound", rect(PAD + 14.0, y + 8.0, 120.0, 20.0))?;
+    let pct = st.vol.map_or("No device".into(), |v| if v.1 { "Muted".into() } else { format!("{:.0}%", v.0 * 100.0) });
+    f.center(Font::Small, &pct, rect(PAD + IN - 84.0, y + 8.0, 70.0, 20.0), f.fg)?;
+    let g = rect(PAD + 10.0, y + 34.0, 32.0, 32.0);
+    if f.hit(g, Act::Mute) {
+        f.c.rrect(g, 16.0, f.fg, 0.12)?;
+    }
+    f.center(Font::Icon, crate::volume_glyph(st.vol), g, f.fg)?;
+    let v = st.vol.map_or(0.0, |v| if v.1 { 0.0 } else { v.0 });
+    f.slider(rect(PAD + 54.0, y + 36.0, IN - 74.0, 28.0), v, Act::Volume)?;
+    y += 86.0;
+    if let Some(p) = playing {
+        f.playing(y, p)?;
+        y += 72.0;
+    }
+    if !apps.is_empty() {
+        let h = 30.0 + 34.0 * apps.len() as f32;
+        f.card(rect(PAD, y, IN, h))?;
+        f.text(Font::SmallBold, "Apps playing sound", rect(PAD + 14.0, y + 6.0, 220.0, 20.0))?;
+        for (i, a) in apps.iter().enumerate() {
+            let (v, muted) = a.get();
+            let r = y + 28.0 + i as f32 * 34.0;
+            let g = rect(PAD + 10.0, r, 30.0, 30.0);
+            f.hit(g, Act::AppMute(i));
+            f.center(Font::Icon, crate::volume_glyph(Some((v, muted))), g, f.fg)?;
+            f.text(Font::Small, &a.name, rect(PAD + 46.0, r + 4.0, 108.0, 22.0))?;
+            f.slider(rect(PAD + 162.0, r + 2.0, IN - 182.0, 26.0), if muted { 0.0 } else { v }, Act::AppVolume(i))?;
+        }
+        y += h + 8.0;
+    }
+    f.small(at(0, y), "\u{E722}", "Screenshot", false, Act::Open("ms-screenclip:"))?;
+    f.small(at(1, y), "\u{E7C4}", "Overview", false, Act::Launch("overview.exe", &["--show"]))?;
+    f.small(at(2, y), "\u{E713}", "Settings", false, Act::Launch("settings.exe", &[]))?;
+    f.small(at(3, y), "\u{E72E}", "Lock", false, Act::Open("lock:"))
+}
+
+fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Option<(u32, u32)>) -> Result<()> {
+    // SAFETY: plain query.
+    let now = unsafe { GetLocalTime() };
+    let mut y = PAD;
+    f.text(Font::Big, &time(&now), rect(PAD + 8.0, y, IN, 40.0))?;
+    f.text(Font::Body, &date(&now, w!("dddd, d MMMM")), rect(PAD + 9.0, y + 40.0, IN, 22.0))?;
+    y += 66.0;
+    f.card(rect(PAD, y, IN, 282.0))?;
+    let first =
+        SYSTEMTIME { wYear: month.0.clamp(1601, 9999) as u16, wMonth: month.1 as u16, wDay: 1, ..Default::default() };
+    f.text(Font::Title, &date(&first, w!("MMMM yyyy")), rect(PAD + 16.0, y + 10.0, 180.0, 26.0))?;
+    for (i, (g, a)) in
+        [("\u{E76B}", Act::Month(-1)), ("\u{E915}", Act::Today), ("\u{E76C}", Act::Month(1))].into_iter().enumerate()
+    {
+        let b = rect(PAD + IN - 102.0 + i as f32 * 30.0, y + 9.0, 28.0, 28.0);
+        if f.hit(b, a) {
+            f.c.rrect(b, 14.0, f.fg, 0.12)?;
+        }
+        f.center(Font::Icon, g, b, f.fg)?;
+    }
+    // LOCALE_IFIRSTDAYOFWEEK: 0 = Monday.
+    let start = locale(0x100C).parse::<u32>().unwrap_or(0);
+    let cw = (IN - 20.0) / 7.0;
+    let cell = |k: u32| rect(PAD + 10.0 + (k % 7) as f32 * cw, y + 70.0 + (k / 7) as f32 * 34.0, cw, 34.0);
+    for d in 0..7u32 {
+        // LOCALE_SSHORTESTDAYNAME1 = Monday.
+        let n = locale(0x60 + (start + d) % 7);
+        f.center(Font::Small, &n, rect(PAD + 10.0 + d as f32 * cw, y + 44.0, cw, 22.0), f.fg)?;
+    }
+    let lead = calendar::lead(month.0, month.1, start);
+    for d in 1..=calendar::length(month.0, month.1) {
+        let r = cell(lead + d - 1);
+        let is = (now.wYear as i32, now.wMonth as u32, now.wDay as u32) == (month.0, month.1, d);
+        let ink = if is { f.on } else { f.fg };
+        if is {
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            f.c.rrect(rect(cx - 15.0, cy - 15.0, 30.0, 30.0), 15.0, f.accent, 1.0)?;
+        }
+        f.center(if is { Font::SmallBold } else { Font::Small }, &d.to_string(), r, ink)?;
+    }
+    y += 290.0;
+    if let Some(p) = playing {
+        f.playing(y, p)?;
+        y += 72.0;
+    }
+    f.card(rect(PAD, y, IN, 122.0))?;
+    let row = |i: usize| rect(PAD + 16.0, y + 12.0 + i as f32 * 35.0, IN - 32.0, 30.0);
+    let pct = |v: Option<u32>| v.map_or("…".into(), |v| format!("{v}%"));
+    f.meter(row(0), "CPU", &pct(usage.map(|u| u.0)), usage.map_or(0.0, |u| u.0 as f32 / 100.0))?;
+    f.meter(row(1), "Memory", &pct(usage.map(|u| u.1)), usage.map_or(0.0, |u| u.1 as f32 / 100.0))?;
+    if let Some((used, total)) = sys::disk() {
+        let s = format!("{:.0} of {:.0} GB", gb(used), gb(total));
+        f.meter(row(2), "Disk", &s, used as f32 / total.max(1) as f32)?;
+    }
+    y += 130.0;
+    let r = rect(PAD, y, IN, 44.0);
+    let hot = f.hit(r, Act::Open("ms-actioncenter:"));
+    f.c.rrect(r, 16.0, f.fg, if hot { 0.16 } else { 0.08 })?;
+    f.center(Font::SmallBold, "Open Windows notifications", r, f.fg)
+}
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_PAINT => {
+            with(State::paint);
+            // SAFETY: own window.
+            unsafe {
+                let _ = ValidateRect(Some(h), None);
+            }
+        }
+        WM_BG => {
+            with(|s| {
+                if s.panel.on_background(w.0).unwrap_or(true) {
+                    s.dirty()
+                }
+            });
+        }
+        WM_MEDIA => {
+            with(|s| {
+                let before = s.height();
+                while let Ok(p) = s.rx.try_recv() {
+                    s.playing = p;
+                }
+                if s.height() != before {
+                    s.place();
+                }
+                s.dirty();
+            });
+        }
+        WM_TIMER => {
+            with(|s| {
+                if s.kind == Kind::Today {
+                    s.usage = s.load.sample().or(s.usage);
+                } else if s.drag.is_none() {
+                    let before = s.height();
+                    s.apps = sys::sessions(4);
+                    if s.height() != before {
+                        s.place();
+                    }
+                }
+                s.dirty();
+            });
+        }
+        WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => hide(h),
+        WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => hide(h),
+        WM_LBUTTONDOWN => {
+            with(|s| {
+                if let Some(a) = s.at(l).map(|i| s.hits[i].1)
+                    && a.slider()
+                {
+                    s.drag = Some(a);
+                    // SAFETY: own window.
+                    unsafe { SetCapture(h) };
+                    let x = s.local(l).0;
+                    s.slide(a, x);
+                }
+            });
+        }
+        WM_MOUSEMOVE => {
+            with(|s| {
+                if let Some(a) = s.drag {
+                    let x = s.local(l).0;
+                    s.slide(a, x);
+                } else {
+                    let hot = s.at(l);
+                    if hot != s.hot {
+                        s.hot = hot;
+                        s.dirty();
+                    }
+                }
+            });
+        }
+        WM_LBUTTONUP => {
+            let act = with(|s| if s.drag.take().is_some() { None } else { s.at(l).map(|i| s.hits[i].1) }).flatten();
+            // SAFETY: own window.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if act == Some(Act::Open("lock:")) {
+                hide(h);
+                // SAFETY: documented call.
+                unsafe {
+                    let _ = windows::Win32::System::Shutdown::LockWorkStation();
+                }
+            } else if let Some(a) = act
+                && with(|s| s.run(a)) == Some(true)
+            {
+                hide(h);
+            }
+        }
+        WM_MOUSEWHEEL => {
+            let d = (w.0 >> 16) as i16 as i32;
+            with(|s| {
+                if s.kind == Kind::Today {
+                    s.run(Act::Month(if d > 0 { -1 } else { 1 }));
+                }
+            });
+        }
+        // SAFETY: forwarding.
+        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+    }
+    LRESULT(0)
+}

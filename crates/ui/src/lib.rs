@@ -101,6 +101,8 @@ pub enum Font {
     Title,
     Search,
     Heading,
+    /// Clock-sized numerals.
+    Big,
     SmallBold,
     Glyph,
     /// Smaller toolbar glyph.
@@ -130,6 +132,7 @@ impl Text {
             Font::Small => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Title => (metrics::FONT, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Search => (metrics::FONT, 22.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Big => (metrics::FONT, 30.0, DWRITE_FONT_WEIGHT_SEMI_LIGHT),
             Font::Heading => (metrics::FONT, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::SmallBold => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Icon => ("Segoe MDL2 Assets", 15.0, DWRITE_FONT_WEIGHT_NORMAL),
