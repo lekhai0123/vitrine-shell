@@ -18,8 +18,10 @@ pub enum Preset {
 pub enum Backend {
     /// DXGI Desktop Duplication, own windows excluded from capture.
     Dda,
-    /// Cached wallpaper texture ("Glass Lite").
+    /// Cached wallpaper texture ("Glass Lite"), for surfaces that only ever lie on the desktop.
     Wallpaper,
+    /// Per-pixel transparency composed by DWM: always current, visible in screenshots, no blur or refraction.
+    Clear,
     /// Tinted material without background source.
     Flat,
 }
@@ -28,8 +30,9 @@ impl Backend {
     /// Next safer backend.
     pub fn downgrade(self) -> Option<Self> {
         match self {
-            Self::Dda => Some(Self::Wallpaper),
-            Self::Wallpaper => Some(Self::Flat),
+            // Not the wallpaper: over an application it would show the wrong picture.
+            Self::Dda => Some(Self::Clear),
+            Self::Wallpaper | Self::Clear => Some(Self::Flat),
             Self::Flat => None,
         }
     }
@@ -53,6 +56,8 @@ pub struct GlassParams {
     pub tint: f32,
     /// 0 = clear lens, 1 = fully blurred background.
     pub frost: f32,
+    /// Opacity of the tint where no background is rendered (`Clear`, and before the first captured frame).
+    pub clear: f32,
     /// How strictly body luminance is held where text stays readable (1 = WCAG AA everywhere).
     pub legibility: f32,
 }
@@ -79,13 +84,12 @@ impl Preset {
             saturation: 1.25,
             tint: 0.04,
             frost: 0.85,
+            clear: 0.4,
             legibility: 1.0,
         };
         match self {
             Self::NoEffects => GlassParams { backend: Backend::Flat, highlight: 0.0, noise: 0.0, ..base },
-            Self::Performance => {
-                GlassParams { backend: Backend::Wallpaper, refraction_px: 0.0, highlight: 0.4, ..base }
-            }
+            Self::Performance => GlassParams { backend: Backend::Clear, refraction_px: 0.0, highlight: 0.4, ..base },
             Self::Balanced => base,
             Self::Quality => GlassParams {
                 blur_passes: 3,
@@ -260,10 +264,14 @@ impl Appearance {
         }
         let performance = self.preset == Preset::Performance;
         GlassParams {
-            backend: if self.in_screenshots && p.backend == Backend::Dda { Backend::Wallpaper } else { p.backend },
+            backend: if self.in_screenshots && p.backend == Backend::Dda { Backend::Clear } else { p.backend },
             // Linear-light mixing makes even 10 % white look milky, hence the square.
-            // Wallpaper showing through on top of an application looks wrong, so it is mostly covered.
-            tint: (0.02 + 0.62 * (1.0 - self.clarity).powi(2)).max(if self.in_screenshots { 0.55 } else { 0.0 }),
+            tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
+            // Without blur, text needs more body than icons do.
+            clear: match role {
+                Role::Icons => 0.34 + 0.5 * (1.0 - self.clarity),
+                Role::Text => (0.68 + 0.3 * (1.0 - self.clarity) + 0.2 * self.legibility).min(0.95),
+            },
             frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },
             blur_passes: 1 + (self.blur * 3.0).round() as usize,
             refraction_px: if performance { 0.0 } else { 80.0 * self.refraction },
@@ -382,6 +390,17 @@ mod tests {
         assert_eq!(Appearance { preset: Preset::NoEffects, ..d }.params(Role::Text).backend, Backend::Flat);
     }
     #[test]
+    fn appearing_in_screenshots_keeps_the_colours() {
+        let a = Appearance::default();
+        let b = Appearance { in_screenshots: true, ..a.clone() };
+        for r in [Role::Icons, Role::Text] {
+            let (x, y) = (a.params(r), b.params(r));
+            assert_eq!((x.backend, y.backend), (Backend::Dda, Backend::Clear));
+            assert_eq!(GlassParams { backend: x.backend, ..y }, x);
+        }
+        assert!(a.params(Role::Icons).clear < 0.5 && a.params(Role::Text).clear > 0.6);
+    }
+    #[test]
     fn spring_converges_for_any_step() {
         for dt in [0.001, 0.016, 0.5, 5.0] {
             let mut s = Spring::new(0.0, 18.0);
@@ -398,5 +417,6 @@ mod tests {
     #[test]
     fn downgrade_terminates() {
         assert_eq!(Backend::Dda.downgrade().and_then(Backend::downgrade).and_then(Backend::downgrade), None);
+        assert_eq!(Backend::Dda.downgrade(), Some(Backend::Clear));
     }
 }

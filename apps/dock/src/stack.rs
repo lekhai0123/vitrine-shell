@@ -55,10 +55,10 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-/// The dock's own capture is the only one this process may have, so this panel shows the wallpaper.
+/// The dock's own capture is the only one this process may have; plain transparency needs none.
 fn params(l: &Look) -> GlassParams {
     let p = l.params(Role::Text);
-    GlassParams { backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper }, ..p }
+    GlassParams { backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Clear }, ..p }
 }
 
 /// Opens the stack, or closes it when it already shows this folder.

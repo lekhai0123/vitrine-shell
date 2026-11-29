@@ -86,4 +86,4 @@ Tính năng không tương đương hoàn toàn; xem giới hạn trong README.
 - `WDA_EXCLUDEFROMCAPTURE` + `SetWindowRgn`: vùng đó thành **đen** trong mọi ảnh chụp, kể cả Desktop Duplication của chính kính.
   Dock vì vậy tách cửa sổ vẽ (cho chuột xuyên qua) và cửa sổ nhận chuột (`VitrineDockInput`, alpha 1/255).
 - Ẩn rồi hiện lại cửa sổ: affinity về 0 khi ẩn, và khi hiện lại vùng đó **đen 100%** cho tới khi đặt lại affinity. `Panel::shown` làm việc này.
-- Cửa sổ kính "live" không xuất hiện trong ảnh chụp màn hình. Settings > Colors > *Show in screenshots* đổi sang nền wallpaper để hiện.
+- Cửa sổ kính "live" không xuất hiện trong ảnh chụp màn hình. Settings > Colors > *Show in screenshots* đổi sang `Backend::Clear` (alpha thật do DWM ghép): hiện trong ảnh, không trễ, không blur hay khúc xạ. Mức Light cũng dùng cách này.

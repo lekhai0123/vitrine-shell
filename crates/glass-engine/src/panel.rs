@@ -1,5 +1,5 @@
 //! One glass panel in one window: owns the surface, picks a background source and downgrades
-//! Dda -> Wallpaper -> Flat whenever a source is unavailable.
+//! Dda -> Clear, Wallpaper -> Flat whenever a source is unavailable.
 use crate::capture::Capture;
 use crate::surface::Surface;
 use crate::{Glass, Gpu, Placement, Tex, missing, wallpaper};
@@ -328,7 +328,9 @@ impl Panel {
         if self.blurred {
             self.glass.composite(&self.surface.rtv, (w, h), p, pal, &pl, self.backdrop)?;
         } else {
-            self.glass.flat(&self.surface.rtv, (w, h), p, pal, &pl, pal.flat_strength)?;
+            // Opaque only as the last resort; otherwise the first frames would flash.
+            let strength = if self.active == Backend::Flat { pal.flat_strength } else { p.clear };
+            self.glass.flat(&self.surface.rtv, (w, h), p, pal, &pl, strength)?;
         }
         // SAFETY: Begin/End pair on the surface's own context.
         unsafe {
