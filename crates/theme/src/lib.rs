@@ -163,6 +163,10 @@ pub struct Appearance {
     pub dock_edge: Edge,
     pub dock_hide: Hide,
     pub dock_running: bool,
+    /// Recycle Bin at the end of the dock.
+    pub dock_trash: bool,
+    /// Icons bounce while an app starts.
+    pub dock_bounce: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
     pub bar_reserve: bool,
@@ -188,6 +192,8 @@ impl Default for Appearance {
             dock_edge: Edge::Bottom,
             dock_hide: Hide::Never,
             dock_running: true,
+            dock_trash: true,
+            dock_bounce: true,
             replace_taskbar: false,
             bar_reserve: true,
             bar_seconds: false,

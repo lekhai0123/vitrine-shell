@@ -55,6 +55,8 @@ pub struct Item {
     pub target: String,
     pub id: AppId,
     pub pinned: bool,
+    /// Pinned folder or the Recycle Bin, shown after the apps.
+    pub tail: bool,
     /// Most recently used first.
     pub windows: Vec<isize>,
 }
@@ -162,6 +164,38 @@ impl Tracker {
     }
 }
 
+pub const TRASH: &str = "shell:RecycleBinFolder";
+
+/// Items after the apps: pinned folders, then the Recycle Bin.
+pub fn tail(folders: &[Pin], trash: bool) -> Vec<Item> {
+    let mk = |name: &str, target: &str| Item {
+        name: name.into(),
+        target: target.into(),
+        id: AppId::default(),
+        pinned: false,
+        tail: true,
+        windows: vec![],
+    };
+    let mut v: Vec<Item> = folders.iter().map(|f| mk(&f.name, &f.target)).collect();
+    if trash {
+        v.push(mk("Recycle Bin", TRASH));
+    }
+    v
+}
+
+/// Slots of the dock: item indices with `None` for a separator between zones.
+pub fn slots(items: &[Item]) -> Vec<Option<usize>> {
+    let zone = |i: &Item| if i.pinned { 0 } else { 1 + u8::from(i.tail) };
+    let mut v = vec![];
+    for (k, i) in items.iter().enumerate() {
+        if k > 0 && zone(&items[k - 1]) != zone(i) {
+            v.push(None);
+        }
+        v.push(Some(k));
+    }
+    v
+}
+
 /// Pins first, then running apps that are not pinned, in order of appearance.
 pub fn items(pins: &[Pin], wins: &[Window], running: bool, previous: &[Item]) -> Vec<Item> {
     let mut out: Vec<Item> = pins
@@ -171,6 +205,7 @@ pub fn items(pins: &[Pin], wins: &[Window], running: bool, previous: &[Item]) ->
             target: p.target.clone(),
             id: p.id.clone(),
             pinned: true,
+            tail: false,
             windows: vec![],
         })
         .collect();
@@ -183,7 +218,7 @@ pub fn items(pins: &[Pin], wins: &[Window], running: bool, previous: &[Item]) ->
             let hosted = !w.id.aumid.is_empty() && w.id.aumid.contains('!');
             let target = if hosted { format!("shell:AppsFolder\\{}", w.id.aumid) } else { w.id.exe.clone() };
             let name = if hosted || stem.is_empty() { title(HWND(w.hwnd as _)) } else { pretty(&w.id.exe, &stem) };
-            extra.push(Item { name, target, id: w.id.clone(), pinned: false, windows: vec![w.hwnd] });
+            extra.push(Item { name, target, id: w.id.clone(), pinned: false, tail: false, windows: vec![w.hwnd] });
         }
     }
     // Keep unpinned icons where they were instead of reordering on every activation.
@@ -248,7 +283,12 @@ pub fn resolve(link: &Path) -> Option<AppId> {
 pub fn import_pins() -> Vec<Pin> {
     let mut out = vec![];
     if let Ok(me) = std::env::current_exe() {
-        for (name, exe) in [("Files", "vitrine-explorer.exe"), ("Search", "search.exe"), ("Settings", "settings.exe")] {
+        for (name, exe) in [
+            ("Files", "vitrine-explorer.exe"),
+            ("Search", "search.exe"),
+            ("Launchpad", "launchpad.exe"),
+            ("Settings", "settings.exe"),
+        ] {
             let p = me.with_file_name(exe);
             if p.exists() {
                 let t = p.to_string_lossy().into_owned();
@@ -278,6 +318,15 @@ pub fn import_pins() -> Vec<Pin> {
     out
 }
 
+/// First-run folder: Downloads, if it exists.
+pub fn default_folders() -> Vec<Pin> {
+    let d = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads");
+    let ok = d.is_dir();
+    ok.then(|| Pin { name: "Downloads".into(), target: d.to_string_lossy().into_owned(), id: AppId::default() })
+        .into_iter()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +346,23 @@ mod tests {
         assert!(!id("A", "x").same(&id("B", "x")));
         assert!(id("", "x").same(&id("B", "x")));
         assert!(!id("", "").same(&id("", "")));
+    }
+    #[test]
+    fn separators_between_zones() {
+        let i = |pinned, tail| Item {
+            name: String::new(),
+            target: String::new(),
+            id: AppId::default(),
+            pinned,
+            tail,
+            windows: vec![],
+        };
+        let all = [i(true, false), i(false, false), i(false, true)];
+        assert_eq!(slots(&all), [Some(0), None, Some(1), None, Some(2)]);
+        assert_eq!(slots(&all[1..]), [Some(0), None, Some(1)]);
+        assert_eq!(slots(&all[..1]), [Some(0)]);
+        assert!(slots(&[]).is_empty());
+        assert_eq!(tail(&[pin("d", id("", ""))], true).len(), 2);
     }
     #[test]
     fn grouping_and_stability() {

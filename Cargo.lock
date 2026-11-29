@@ -30,6 +30,7 @@ dependencies = [
 name = "dock"
 version = "0.1.0"
 dependencies = [
+ "file-system",
  "glass-engine",
  "platform-windows",
  "serde",
@@ -37,6 +38,7 @@ dependencies = [
  "theme",
  "ui",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

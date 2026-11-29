@@ -123,6 +123,9 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                     [Hide::Never, Hide::Smart, Hide::Always][(v as usize).min(2)]),
                 row!("Show running apps", Kind::Toggle, |a| a.dock_running as u8 as f32, |a, v| a.dock_running =
                     v > 0.5),
+                row!("Show Recycle Bin", Kind::Toggle, |a| a.dock_trash as u8 as f32, |a, v| a.dock_trash = v > 0.5),
+                row!("Bounce opening apps", Kind::Toggle, |a| a.dock_bounce as u8 as f32, |a, v| a.dock_bounce =
+                    v > 0.5),
                 row!("Hide Windows taskbar", Kind::Toggle, |a| a.replace_taskbar as u8 as f32, |a, v| a
                     .replace_taskbar =
                     v > 0.5),

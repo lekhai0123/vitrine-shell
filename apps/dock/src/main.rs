@@ -2,15 +2,17 @@
 //! macOS-inspired dock. Coexists with the native taskbar, or hides it on request; nothing in the shell is
 //! replaced or hooked.
 //! dock [--safe] [--quit] [--stats FILE] [--restore-taskbar]
+mod drop;
 mod layout;
 mod preview;
+mod stack;
 mod taskbar;
 mod track;
 
 use glass_engine::panel::Panel;
 use layout::{Cell, PAD};
 use platform_windows::window::pump_until;
-use platform_windows::{ComApartment, Handle, qpc, wide};
+use platform_windows::{Handle, qpc, wide};
 use preview::{Preview, WM_PREVIEW_CLICK, WM_PREVIEW_LEFT};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -24,8 +26,8 @@ use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::*;
@@ -42,6 +44,8 @@ const WM_EVENT: u32 = WM_APP + 3;
 const WM_BAR: u32 = WM_APP + 4;
 /// Activate an item by id (UI Automation).
 const WM_INVOKE: u32 = WM_APP + 5;
+/// lparam = number of items in the Recycle Bin.
+const WM_TRASH: u32 = WM_APP + 6;
 /// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
 const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
@@ -59,6 +63,7 @@ const LABEL: f32 = 40.0;
 #[serde(default)]
 struct Config {
     pins: Option<Vec<Pin>>,
+    folders: Option<Vec<Pin>>,
 }
 
 struct Dock {
@@ -68,6 +73,9 @@ struct Dock {
     text: Text,
     scale: f32,
     pins: Vec<Pin>,
+    folders: Vec<Pin>,
+    /// Recycle Bin item count last seen, for the empty/full icon.
+    trash: i64,
     items: Vec<Item>,
     tracker: Tracker,
     icons: Icons,
@@ -203,25 +211,25 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, 
 
 impl Dock {
     fn kinds(&self) -> Vec<bool> {
-        let pinned = self.items.iter().filter(|i| i.pinned).count();
-        let mut v: Vec<bool> = vec![true; self.items.len()];
-        if pinned > 0 && pinned < v.len() {
-            v.insert(pinned, false);
-        }
-        v
+        track::slots(&self.items).iter().map(Option::is_some).collect()
     }
-    /// Maps a layout cell to an item index, skipping the separator.
+    /// Maps a layout cell to an item index, skipping separators.
     fn item_of(&self, cell: usize) -> Option<usize> {
-        let pinned = self.items.iter().filter(|i| i.pinned).count();
-        if pinned == 0 || pinned == self.items.len() || cell < pinned {
-            (cell < self.items.len()).then_some(cell)
-        } else {
-            cell.checked_sub(1).filter(|_| cell > pinned)
-        }
+        track::slots(&self.items).get(cell).copied().flatten()
     }
     fn cell_of(&self, item: usize) -> usize {
-        let pinned = self.items.iter().filter(|i| i.pinned).count();
-        item + usize::from(pinned > 0 && pinned < self.items.len() && item >= pinned)
+        track::slots(&self.items).iter().position(|s| *s == Some(item)).unwrap_or(0)
+    }
+    /// Which stored list an item belongs to and where: pins or folders. Nothing for running apps and the bin.
+    fn stored(&self, item: usize) -> Option<(bool, usize)> {
+        let i = self.items.get(item)?;
+        if i.pinned {
+            Some((false, item))
+        } else if i.tail && i.target != track::TRASH {
+            Some((true, item - self.items.iter().position(|i| i.tail)?))
+        } else {
+            None
+        }
     }
     fn edge(&self) -> Edge {
         self.look.ap.dock_edge
@@ -497,10 +505,10 @@ impl Dock {
         let fg = if dark { [1.0; 3] } else { [0.05, 0.05, 0.07] };
         // (rect, bitmap, running, active, attention, name)
         let mut draws = vec![];
-        let mut sep = None;
+        let mut sep = vec![];
         for (k, c) in cells.iter().enumerate() {
             let Some(i) = self.item_of(k) else {
-                sep = Some(self.to_rect(c.at, near + PAD + 6.0, 1.0, self.base() - 12.0));
+                sep.push(self.to_rect(c.at, near + PAD + 6.0, 1.0, self.base() - 12.0));
                 continue;
             };
             let it = &self.items[i];
@@ -533,7 +541,7 @@ impl Dock {
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(s, s)) };
             let mut c = Canvas { dc, text };
-            if let Some(r) = sep {
+            for r in sep {
                 c.rrect(r, 0.5, fg, 0.28)?;
             }
             for (k, (r, bmp, dot, wins, active, attention, name, hover, drag, own)) in draws.iter().enumerate() {
@@ -604,10 +612,11 @@ impl Dock {
     /// Rebuilds items from pins and live windows.
     fn refresh(&mut self) {
         let wins = self.tracker.windows();
-        let new = track::items(&self.pins, &wins, self.look.ap.dock_running, &self.items);
+        let mut new = track::items(&self.pins, &wins, self.look.ap.dock_running, &self.items);
+        new.extend(track::tail(&self.folders, self.look.ap.dock_trash));
         let live: HashSet<isize> = wins.iter().map(|w| w.hwnd).collect();
         self.attention.retain(|w| live.contains(w));
-        let shape = |v: &[Item]| v.iter().map(|i| (i.target.clone(), i.pinned)).collect::<Vec<_>>();
+        let shape = |v: &[Item]| v.iter().map(|i| (i.target.clone(), i.pinned, i.tail)).collect::<Vec<_>>();
         let changed = shape(&new) != shape(&self.items);
         for (k, i) in new.iter().enumerate() {
             // A window arrived: stop the launch bounce.
@@ -738,6 +747,7 @@ impl Dock {
         }
         self.slide.target = 0.0;
         self.last = qpc();
+        self.check_trash();
         if !self.big {
             self.big = true;
             self.clip();
@@ -791,18 +801,20 @@ impl Dock {
         if let Some((px, py, i)) = self.press
             && self.dragging.is_none()
             && ((px - x).abs() > 6 || (py - y).abs() > 6)
-            && self.items.get(i).is_some_and(|i| i.pinned)
+            && self.stored(i).is_some()
         {
             self.dragging = Some(i);
         }
         if let (Some(from), Some(to)) = (self.dragging, hit)
             && from != to
-            && self.items.get(to).is_some_and(|i| i.pinned)
+            && let (Some((zone, a)), Some((z2, b))) = (self.stored(from), self.stored(to))
+            && zone == z2
         {
             let i = self.items.remove(from);
             self.items.insert(to, i);
-            let p = self.pins.remove(from);
-            self.pins.insert(to, p);
+            let list = if zone { &mut self.folders } else { &mut self.pins };
+            let p = list.remove(a);
+            list.insert(b, p);
             self.dragging = Some(to);
         }
         if hit != self.hover {
@@ -848,8 +860,18 @@ impl Dock {
         for w in &it.windows {
             self.attention.remove(w);
         }
+        if it.tail && it.target != track::TRASH && std::path::Path::new(&it.target).is_dir() {
+            let a = self.anchor(i, 14.0);
+            let (edge, look, scale) = (self.edge(), self.look.clone(), self.scale);
+            return stack::toggle(it.target.into(), it.name, a, edge, &look, scale);
+        }
+        if it.tail {
+            return shell::run(Action::Open, it.target);
+        }
         if it.windows.is_empty() || new_instance {
-            self.launching.insert(i, qpc());
+            if self.look.ap.dock_bounce {
+                self.launching.insert(i, qpc());
+            }
             self.last = qpc();
             shell::run(Action::Open, it.target);
             self.dirty();
@@ -870,8 +892,63 @@ impl Dock {
         }
     }
 
+    fn remove(&mut self, i: usize) {
+        if let Some((folder, k)) = self.stored(i) {
+            let list = if folder { &mut self.folders } else { &mut self.pins };
+            list.remove(k);
+            self.save_pins();
+            self.refresh();
+        }
+    }
+
+    /// Pins a dropped application, shortcut or folder.
+    fn pin_path(&mut self, p: &std::path::Path) {
+        let name = if p.is_dir() { p.file_name() } else { p.file_stem() };
+        let name = name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+        let target = p.to_string_lossy().into_owned();
+        let list = if p.is_dir() { &mut self.folders } else { &mut self.pins };
+        if list.iter().any(|x| x.target.eq_ignore_ascii_case(&target)) {
+            return;
+        }
+        let link = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        let id = if link { track::resolve(p) } else { None }
+            .unwrap_or(track::AppId { aumid: String::new(), exe: target.to_lowercase() });
+        list.push(Pin { name, target, id });
+        self.save_pins();
+        self.refresh();
+    }
+
+    /// Shows the item under a dragged file as the target and says what a drop would do.
+    fn drag_over(&mut self, x: i32, y: i32, files: &[std::path::PathBuf]) -> drop::Plan {
+        let mut p = POINT { x, y };
+        // SAFETY: own window.
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut p);
+        }
+        self.mouse(p.x, p.y);
+        let t = self.hover.and_then(|i| self.items.get(i)).map(|i| (i.target.as_str(), i.target == track::TRASH));
+        drop::plan(files, t)
+    }
+
+    /// Looks at the Recycle Bin off the UI thread; the answer arrives as WM_TRASH.
+    fn check_trash(&self) {
+        if !self.look.ap.dock_trash {
+            return;
+        }
+        let h = self.hwnd.0 as isize;
+        let _ = std::thread::Builder::new().name("trash".into()).spawn(move || {
+            let mut q = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+            // SAFETY: sized struct; posting to a dead window only fails.
+            unsafe {
+                if SHQueryRecycleBinW(PCWSTR::null(), &mut q).is_ok() {
+                    let _ = PostMessageW(Some(HWND(h as _)), WM_TRASH, WPARAM(0), LPARAM(q.i64NumItems as isize));
+                }
+            }
+        });
+    }
+
     fn save_pins(&self) {
-        let c = Config { pins: Some(self.pins.clone()) };
+        let c = Config { pins: Some(self.pins.clone()), folders: Some(self.folders.clone()) };
         if let Ok(b) = serde_json::to_vec_pretty(&c) {
             let d = ui::appearance::data_dir();
             let tmp = d.join("dock.tmp");
@@ -923,6 +1000,8 @@ fn menu(h: HWND, i: Option<usize>) {
     const SETTINGS: usize = 4;
     const QUIT: usize = 5;
     const START: usize = 6;
+    const EMPTY: usize = 8;
+    const REVEAL: usize = 9;
     const TASKBAR: usize = 7;
     const FIRST: usize = 100;
     let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
@@ -944,8 +1023,16 @@ fn menu(h: HWND, i: Option<usize>) {
             if !it.windows.is_empty() {
                 line();
             }
+            if it.target == track::TRASH {
+                add(EMPTY, "Empty Recycle Bin…");
+            } else if it.tail {
+                add(REVEAL, "Show in folder");
+            }
             add(NEW, if it.windows.is_empty() { "Open" } else { "New window" });
-            add(PIN, if it.pinned { "Remove from Dock" } else { "Keep in Dock" });
+            let keep = !(it.target == track::TRASH);
+            if keep {
+                add(PIN, if it.pinned || it.tail { "Remove from Dock" } else { "Keep in Dock" });
+            }
             if !it.windows.is_empty() {
                 add(CLOSE, if it.windows.len() == 1 { "Close window" } else { "Close all windows" });
             }
@@ -985,13 +1072,22 @@ fn menu(h: HWND, i: Option<usize>) {
         }
         // SAFETY: ends our loop.
         (QUIT, ..) => unsafe { PostQuitMessage(0) },
+        (EMPTY, ..) => {
+            // SAFETY: the shell asks for confirmation itself.
+            unsafe {
+                let _ = SHEmptyRecycleBinW(Some(h), PCWSTR::null(), 0);
+            }
+            with(|d| d.check_trash());
+        }
+        (REVEAL, Some(it), _) => shell::run(Action::Reveal, it.target),
+        (NEW, Some(it), _) if it.tail => shell::run(Action::Open, it.target),
         (NEW, Some(_), Some(i)) => {
             with(|d| d.click(i, true));
         }
         (PIN, Some(it), Some(i)) => {
             with(|d| {
-                if it.pinned {
-                    d.pins.remove(i);
+                if it.pinned || it.tail {
+                    return d.remove(i);
                 } else {
                     d.pins.push(Pin { name: it.name, target: it.target, id: it.id });
                 }
@@ -1182,8 +1278,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_LBUTTONUP => {
             let (x, y) = xy(l);
             with(|d| {
-                if d.dragging.take().is_some() {
+                if let Some(i) = d.dragging.take() {
                     d.save_pins();
+                    // Dropped well away from the dock: unpin.
+                    if d.axes(x, y).1 > d.thickness() + 2.0 * d.base() {
+                        d.remove(i);
+                    }
                 } else if let Some((.., i)) = d.press
                     && d.hover == Some(i)
                 {
@@ -1209,6 +1309,34 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(|d| {
                 if d.press.is_some() {
                     d.leave()
+                }
+            });
+        }
+        WM_MOUSEWHEEL => {
+            let up = (w.0 >> 16) as i16 > 0;
+            with(|d| {
+                let Some(it) = d.hover.and_then(|i| d.items.get(i)) else { return };
+                if it.windows.is_empty() {
+                    return;
+                }
+                // Stable order, so the wheel walks instead of toggling between the two newest.
+                let mut v = it.windows.clone();
+                v.sort_unstable();
+                let k = v.iter().position(|w| *w == d.foreground);
+                let n = v.len();
+                let to = k.map_or(0, |k| if up { (k + n - 1) % n } else { (k + 1) % n });
+                // SAFETY: foreign window, documented calls.
+                unsafe { activate(HWND(v[to] as _)) };
+            });
+        }
+        WM_TRASH => {
+            with(|d| {
+                let n = l.0 as i64;
+                let changed = (d.trash > 0) != (n > 0);
+                // The icon was loaded by the shell in its current state; drop it only on a change.
+                if std::mem::replace(&mut d.trash, n) >= 0 && changed {
+                    d.bitmaps.remove(track::TRASH);
+                    d.dirty();
                 }
             });
         }
@@ -1331,6 +1459,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     LRESULT(0)
 }
 
+struct Ole;
+impl Drop for Ole {
+    fn drop(&mut self) {
+        // SAFETY: balances OleInitialize on this thread.
+        unsafe { windows::Win32::System::Ole::OleUninitialize() }
+    }
+}
+
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -1356,13 +1492,16 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if exists {
             return Ok(());
         }
-        let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
+        // Drag and drop needs OLE on this thread.
+        OleInitialize(None)?;
+        let _ole = Ole;
         let dir = ui::appearance::data_dir();
         std::fs::create_dir_all(&dir)?;
         let cfg: Config =
             std::fs::read(dir.join("dock.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let first = cfg.pins.is_none();
         let pins = cfg.pins.unwrap_or_else(track::import_pins);
+        let folders = cfg.folders.unwrap_or_else(track::default_folders);
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
@@ -1397,6 +1536,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             text: Text::new()?,
             scale,
             pins,
+            folders,
+            trash: -1,
             items: vec![],
             tracker: Tracker::default(),
             icons,
@@ -1435,6 +1576,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.save_pins();
             }
         });
+        let _ = RegisterDragDrop(hwnd, &drop::target());
         // The first desktop frame arrives asynchronously; give it a moment before showing.
         pump_until(60.0, || false);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1461,6 +1603,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
+        let _ = RevokeDragDrop(hwnd);
+        stack::close();
         taskbar::restore();
         with(|d| {
             d.replaced = false;
@@ -1477,7 +1621,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     serde_json::to_string(&serde_json::json!({"intervals_ms": iv, "items": d.items.len()}))?,
                 )?;
             }
-            drop(d);
+            std::mem::drop(d);
         }
         let _ = DestroyWindow(hwnd);
         if msg.wParam.0 == 2 { Err("graphics device lost".into()) } else { Ok(()) }

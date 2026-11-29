@@ -14,3 +14,5 @@ theme.workspace = true
 glass-engine.workspace = true
 ui.workspace = true
 windows-numerics = "0.3"
+windows-core = "0.62"
+file-system.workspace = true
