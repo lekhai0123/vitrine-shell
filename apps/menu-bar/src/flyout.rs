@@ -29,6 +29,8 @@ pub const WM_AWAKE: u32 = WM_APP + 31;
 const T_TICK: usize = 1;
 const W: f32 = 340.0;
 const PAD: f32 = 14.0;
+/// Gap between the bar and the panel, physical.
+const TOP: i32 = 6;
 const IN: f32 = W - 2.0 * PAD;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -170,6 +172,7 @@ impl Flyout {
         // SAFETY: own window; a click on the bar grants foreground rights.
         unsafe {
             let _ = ShowWindow(self.0, SW_SHOW);
+            with(|s| s.panel.shown());
             let _ = SetForegroundWindow(self.0);
             let _ = SetTimer(Some(self.0), T_TICK, 1000, None);
         }
@@ -392,23 +395,24 @@ impl State {
     fn place(&mut self) {
         let m = metrics::SHADOW_MARGIN;
         let w = (W * self.scale) as i32 + 2 * m;
-        let h = (self.height() * self.scale) as i32 + 2 * m;
+        let (cw, ch) = (w - 2 * m, (self.height() * self.scale) as i32);
+        // No shadow margin at the top: it would cover the bar.
+        let h = ch + m + TOP;
+        self.panel.set_rect([m as f32, TOP as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
         if self.panel.size() != (w as u32, h as u32) {
             let _ = self.panel.resize(w as u32, h as u32);
         }
-        let (x, y) = (self.corner.0 - w + m - 8, self.corner.1 - m + 6);
+        let (x, y) = (self.corner.0 - w + m - 8, self.corner.1);
         // SAFETY: own window.
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-            // The shadow margin overlaps the bar, which must stay clickable.
-            SetWindowRgn(self.hwnd, Some(CreateRectRgn(0, self.corner.1 - y, w, h)), false);
         }
         let _ = self.panel.moved();
     }
     fn local(&self, l: LPARAM) -> (f32, f32) {
         let m = metrics::SHADOW_MARGIN as f32;
         let (x, y) = ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16 & 0xFFFF) as i16 as f32);
-        ((x - m) / self.scale, (y - m) / self.scale)
+        ((x - m) / self.scale, (y - TOP as f32) / self.scale)
     }
     fn at(&self, l: LPARAM) -> Option<usize> {
         let (x, y) = self.local(l);
@@ -455,7 +459,7 @@ impl State {
         let (usage, month, text) = (self.usage, self.month, &mut self.text);
         let mut hits = vec![];
         self.panel.render(|dc| {
-            let t = windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: m * s, M32: m * s };
+            let t = windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: m * s, M32: TOP as f32 };
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&t) };
             let mut f = Frame {

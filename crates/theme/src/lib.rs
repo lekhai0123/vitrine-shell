@@ -186,6 +186,10 @@ pub struct Appearance {
     pub dock_trash: bool,
     /// Icons bounce while an app starts.
     pub dock_bounce: bool,
+    /// Keep maximised windows off a dock that never hides.
+    pub dock_reserve: bool,
+    /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
+    pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
     /// Top left, top right, bottom left, bottom right.
@@ -212,10 +216,12 @@ impl Default for Appearance {
             dock_size: 52.0,
             dock_zoom: 1.6,
             dock_edge: Edge::Bottom,
-            dock_hide: Hide::Never,
+            dock_hide: Hide::Smart,
             dock_running: true,
             dock_trash: true,
             dock_bounce: true,
+            dock_reserve: false,
+            in_screenshots: false,
             replace_taskbar: false,
             corners: [Corner::None; 4],
             shortcuts: true,
@@ -250,6 +256,7 @@ impl Appearance {
         }
         let performance = self.preset == Preset::Performance;
         GlassParams {
+            backend: if self.in_screenshots && p.backend == Backend::Dda { Backend::Wallpaper } else { p.backend },
             // Linear-light mixing makes even 10 % white look milky, hence the square.
             tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
             frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },

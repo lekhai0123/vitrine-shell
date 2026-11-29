@@ -176,15 +176,22 @@ impl State {
     fn place(&mut self) {
         let m = metrics::SHADOW_MARGIN;
         let (w, h) = self.extent();
-        let (w, h) = ((w * self.scale) as i32 + 2 * m, (h * self.scale) as i32 + 2 * m);
+        let (cw, ch) = ((w * self.scale) as i32, (h * self.scale) as i32);
+        // The shadow margin facing the dock would cover its magnified icons.
+        let (w, h) = match self.edge {
+            Edge::Bottom => (cw + 2 * m, ch + m),
+            _ => (cw + m, ch + 2 * m),
+        };
+        let left = self.margin().0 as i32;
+        self.panel.set_rect([left as f32, m as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
         if self.panel.size() != (w as u32, h as u32) {
             let _ = self.panel.resize(w as u32, h as u32);
         }
         let a = self.anchor;
         let (x, y) = match self.edge {
-            Edge::Bottom => (a.x - w / 2, a.y - h + m),
-            Edge::Left => (a.x - m, a.y - h / 2),
-            Edge::Right => (a.x - w + m, a.y - h / 2),
+            Edge::Bottom => (a.x - w / 2, a.y - h),
+            Edge::Left => (a.x, a.y - h / 2),
+            Edge::Right => (a.x - w, a.y - h / 2),
         };
         // SAFETY: own window; sized struct.
         unsafe {
@@ -194,15 +201,13 @@ impl State {
             let x = x.clamp(r.left - m, (r.right - w + m).max(r.left - m));
             let y = y.clamp(r.top - m, (r.bottom - h + m).max(r.top - m));
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-            // The shadow margin facing the dock would cover its magnified icons.
-            let g = match self.edge {
-                Edge::Bottom => CreateRectRgn(0, 0, w, h - m),
-                Edge::Left => CreateRectRgn(m, 0, w, h),
-                Edge::Right => CreateRectRgn(0, 0, w - m, h),
-            };
-            SetWindowRgn(self.hwnd, Some(g), false);
         }
         let _ = self.panel.moved();
+    }
+    /// Distance from the window's top-left to the panel, physical.
+    fn margin(&self) -> (f32, f32) {
+        let m = metrics::SHADOW_MARGIN as f32;
+        (if self.edge == Edge::Left { 0.0 } else { m }, m)
     }
     fn dirty(&self) {
         // SAFETY: own window.
@@ -212,9 +217,9 @@ impl State {
     }
     /// Index of the item, or `count` for the footer.
     fn at(&self, l: LPARAM) -> Option<usize> {
-        let m = metrics::SHADOW_MARGIN as f32;
-        let x = ((l.0 & 0xFFFF) as i16 as f32 - m) / self.scale - PAD;
-        let y = ((l.0 >> 16 & 0xFFFF) as i16 as f32 - m) / self.scale - PAD;
+        let (mx, my) = self.margin();
+        let x = ((l.0 & 0xFFFF) as i16 as f32 - mx) / self.scale - PAD;
+        let y = ((l.0 >> 16 & 0xFFFF) as i16 as f32 - my) / self.scale - PAD;
         let h = self.extent().1 - 2.0 * PAD;
         if x < 0.0 || y < 0.0 || x >= COLS as f32 * CELL.0 || y >= h {
             return None;
@@ -242,7 +247,7 @@ impl State {
         let pal = self.look.on_glass(self.panel.backdrop_dark());
         self.panel.set_palette(pal);
         let (s, fg) = (self.scale, pal.text);
-        let m = metrics::SHADOW_MARGIN as f32;
+        let (mx, my) = self.margin();
         let (w, h) = self.extent();
         let mut cells = vec![];
         for e in self.items.iter().flatten() {
@@ -265,7 +270,7 @@ impl State {
         };
         let (hot, n, text) = (self.hot, cells.len(), &mut self.text);
         self.panel.render(|dc| {
-            let t = windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: m, M32: m };
+            let t = windows_numerics::Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: mx, M32: my };
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&t) };
             let mut c = Canvas { dc, text };

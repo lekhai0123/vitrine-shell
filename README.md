@@ -50,6 +50,9 @@ Bấm để mở, chuyển hoặc thu nhỏ; bấm lại để xoay vòng cửa 
 Thả file lên app để mở bằng app đó, lên thư mục để chuyển vào (Ctrl: sao chép), lên Thùng rác để xóa; thả exe, lnk hoặc thư mục
 vào khoảng trống giữa các nhóm icon để ghim.
 
+**Tự ẩn** (Settings > Dock > Auto-hide): *When covered* (mặc định) ẩn khi có cửa sổ che, *Always* luôn ẩn, *Never* không ẩn. Đưa chuột
+chạm mép màn hình để hiện lại. Dock nổi trên ứng dụng và không chiếm chỗ; muốn giữ chỗ thì bật *Reserve screen space* cùng *Never*.
+
 **Ẩn taskbar Windows** (mặc định tắt): Settings > Dock > Hide Windows taskbar, hoặc chuột phải trên Dock. Cách làm: bật auto-hide
 chính thức rồi ẩn cửa sổ taskbar. Explorer không bị sửa, Start menu vẫn mở bằng phím Win. Khi taskbar ẩn, **khay hệ thống không
 truy cập được**; chọn Show Windows taskbar để lấy lại.

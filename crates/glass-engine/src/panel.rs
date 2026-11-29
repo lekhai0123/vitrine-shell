@@ -222,6 +222,19 @@ impl Panel {
         self.start_backend();
     }
 
+    /// Call right after showing a window that had been hidden. Measured on build 19044: hiding drops the
+    /// capture exclusion, and the window comes back as a black area in every capture, including ours, until
+    /// the exclusion is set afresh.
+    pub fn shown(&self) {
+        if self.capture.is_some() {
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+                let _ = SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+    }
+
     pub fn set_paused(&self, on: bool) {
         if let Some(c) = &self.capture {
             c.shared.paused.store(on, Release);

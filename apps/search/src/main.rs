@@ -336,6 +336,7 @@ impl App {
             let _ = self.panel.moved();
             self.draw();
             let _ = ShowWindow(self.hwnd, SW_SHOW);
+            self.panel.shown();
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
         }

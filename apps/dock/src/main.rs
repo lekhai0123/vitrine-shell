@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const CLASS: PCWSTR = w!("VitrineDock");
+const SENSOR: PCWSTR = w!("VitrineDockInput");
 const WM_BG: u32 = WM_APP + 1;
 const WM_ICON: u32 = WM_APP + 2;
 const WM_EVENT: u32 = WM_APP + 3;
@@ -68,7 +69,13 @@ struct Config {
 }
 
 struct Dock {
+    /// Draws everything and lets input through.
     hwnd: HWND,
+    /// Receives the input: invisible, only as large as the dock currently is. A window region on the
+    /// drawing window would do the same, but Windows paints regions of capture-excluded windows black.
+    sensor: HWND,
+    /// All application windows, for "hide when covered".
+    wins: Vec<isize>,
     panel: Panel,
     look: Look,
     text: Text,
@@ -91,7 +98,7 @@ struct Dock {
     /// 0 = shown, 1 = hidden behind the screen edge.
     slide: Spring,
     last: f64,
-    /// The window accepts input in the whole magnified area.
+    /// Input is accepted in the whole magnified area.
     big: bool,
     region: Option<[i32; 4]>,
     /// A visibility check is already scheduled.
@@ -268,9 +275,9 @@ impl Dock {
         self.reserve();
     }
 
-    /// Without the taskbar an always visible dock must keep maximised windows off itself.
+    /// Optional: keeps maximised windows off a dock that never hides. Otherwise it floats above them.
     fn reserve(&mut self) {
-        let want = self.replaced && self.look.ap.dock_hide == Hide::Never;
+        let want = self.look.ap.dock_reserve && self.look.ap.dock_hide == Hide::Never;
         let edge = match self.edge() {
             Edge::Bottom => ABE_BOTTOM,
             Edge::Left => ABE_LEFT,
@@ -375,7 +382,7 @@ impl Dock {
         self.panel.moved()
     }
 
-    /// Gives everything outside the visible dock back to the windows below.
+    /// Input area: everything outside the visible dock belongs to the windows below.
     fn clip(&mut self) {
         let (main, cross) = self.extent(false);
         let r = if self.big {
@@ -388,9 +395,11 @@ impl Dock {
         };
         if self.region.replace(r) != Some(r) {
             let [x, y, w, h] = r;
-            // SAFETY: own window; the system owns the region afterwards.
+            let mut o = RECT::default();
+            // SAFETY: own windows.
             unsafe {
-                SetWindowRgn(self.hwnd, Some(CreateRectRgn(x, y, x + w, y + h)), false);
+                let _ = GetWindowRect(self.hwnd, &mut o);
+                let _ = SetWindowPos(self.sensor, Some(HWND_TOPMOST), o.left + x, o.top + y, w, h, SWP_NOACTIVATE);
             }
         }
     }
@@ -436,9 +445,9 @@ impl Dock {
     }
 
     fn dirty(&self) {
-        // SAFETY: own window.
+        // SAFETY: own window. The sensor paces painting: a WS_EX_TRANSPARENT window never counts as painted.
         unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
+            let _ = InvalidateRect(Some(self.sensor), None, false);
         }
     }
     fn animating(&self) -> bool {
@@ -614,6 +623,7 @@ impl Dock {
     /// Rebuilds items from pins and live windows.
     fn refresh(&mut self) {
         let wins = self.tracker.windows();
+        self.wins = wins.iter().map(|w| w.hwnd).collect();
         let mut new = track::items(&self.pins, &wins, self.look.ap.dock_running, &self.items);
         new.extend(track::tail(&self.folders, self.look.ap.dock_trash));
         let live: HashSet<isize> = wins.iter().map(|w| w.hwnd).collect();
@@ -670,7 +680,12 @@ impl Dock {
             self.panel.set_paused(full);
             // SAFETY: own window.
             unsafe {
-                let _ = ShowWindow(self.hwnd, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                for h in [self.hwnd, self.sensor] {
+                    let _ = ShowWindow(h, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                }
+            }
+            if !full {
+                self.panel.shown();
             }
         }
         let overlapped = || {
@@ -697,7 +712,16 @@ impl Dock {
                     bottom: (w.top + w.bottom + main) / 2,
                 },
             };
-            !shell && glass_engine::capture::intersects(&r, &d)
+            self.wins.iter().any(|w| {
+                let (h, mut r) = (HWND(*w as _), RECT::default());
+                // SAFETY: read-only queries; a dead window only fails.
+                unsafe {
+                    IsWindowVisible(h).as_bool()
+                        && !IsIconic(h).as_bool()
+                        && GetWindowRect(h, &mut r).is_ok()
+                        && glass_engine::capture::intersects(&r, &d)
+                }
+            })
         };
         let hide = !self.inside
             && match self.look.ap.dock_hide {
@@ -836,7 +860,7 @@ impl Dock {
         let mut t = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
             dwFlags: TME_LEAVE,
-            hwndTrack: self.hwnd,
+            hwndTrack: self.sensor,
             ..Default::default()
         };
         // SAFETY: own window.
@@ -1141,10 +1165,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     match m {
         WM_PAINT => {
             with(Dock::paint);
-            // SAFETY: own window.
-            unsafe {
-                let _ = ValidateRect(Some(h), None);
-            }
             with(|d| {
                 if d.animating() {
                     d.panel.wait_frame();
@@ -1242,7 +1262,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = GetCursorPos(&mut p);
                         WindowFromPoint(p)
                     };
-                    let kept = over == h || d.preview.as_ref().is_some_and(|v| v.visible() && v.hwnd() == over);
+                    let kept = over == d.sensor || d.preview.as_ref().is_some_and(|v| v.visible() && v.hwnd() == over);
                     if !kept && d.inside && d.press.is_none() {
                         d.leave();
                     }
@@ -1287,7 +1307,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 d.mouse(x, y);
                 d.press = d.hover.map(|i| (x, y, i));
                 // SAFETY: own window.
-                unsafe { SetCapture(h) };
+                unsafe { SetCapture(d.sensor) };
             });
         }
         WM_LBUTTONUP => {
@@ -1422,7 +1442,6 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
-        WM_DESTROY => uia::List::release(h),
         WM_BAR => {
             // ABN_POSCHANGED
             if w.0 == 1 {
@@ -1490,6 +1509,46 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     LRESULT(0)
 }
 
+/// Passes input on to the dock in its own coordinates.
+unsafe extern "system" fn viewproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: forwarding; painting is the sensor's business.
+    unsafe { if m == WM_PAINT { DefWindowProcW(h, m, w, l) } else { wndproc(h, m, w, l) } }
+}
+unsafe extern "system" fn sensorproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let dock = HWND(HWND_.with_borrow(|h| *h) as _);
+    match m {
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
+            let (x, y) = xy(l);
+            let mut p = [POINT { x, y }];
+            // SAFETY: own windows, same thread.
+            unsafe {
+                MapWindowPoints(Some(h), Some(dock), &mut p);
+                let l = (p[0].x as isize & 0xFFFF) | (p[0].y as isize & 0xFFFF) << 16;
+                wndproc(dock, m, w, LPARAM(l))
+            }
+        }
+        WM_PAINT => {
+            // SAFETY: validated first, so the next frame asked for while painting is not lost.
+            unsafe {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(h, &mut ps);
+                let _ = EndPaint(h, &ps);
+                wndproc(dock, m, w, l)
+            }
+        }
+        // 0x02A3 = WM_MOUSELEAVE
+        // SAFETY: same thread, same state.
+        WM_MOUSEWHEEL | WM_CAPTURECHANGED | 0x02A3 | WM_GETOBJECT => unsafe { wndproc(dock, m, w, l) },
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_DESTROY => {
+            uia::List::release(h);
+            LRESULT(0)
+        }
+        // SAFETY: forwarding.
+        _ => unsafe { DefWindowProcW(h, m, w, l) },
+    }
+}
+
 struct Ole;
 impl Drop for Ole {
     fn drop(&mut self) {
@@ -1535,17 +1594,25 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let folders = cfg.folders.unwrap_or_else(track::default_folders);
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
+            lpfnWndProc: Some(viewproc),
             hInstance: inst,
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let sc = WNDCLASSW { lpfnWndProc: Some(sensorproc), lpszClassName: SENSOR, ..wc };
+        RegisterClassW(&sc);
+        let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let ex = base | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT;
         let hwnd =
             CreateWindowExW(ex, CLASS, w!("Vitrine Dock"), WS_POPUP, 0, 0, 100, 100, None, None, Some(inst), None)?;
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
         HWND_.set(hwnd.0 as isize);
+        let sensor =
+            CreateWindowExW(base, SENSOR, w!("Dock"), WS_POPUP, 0, 0, 1, 1, Some(hwnd), None, Some(inst), None)?;
+        // Invisible, but alpha 0 would let the pointer through.
+        SetLayeredWindowAttributes(sensor, COLORREF(0), 1, LWA_ALPHA)?;
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
@@ -1562,6 +1629,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let hidden = look.ap.dock_hide == Hide::Always;
         DOCK.set(Some(Dock {
             hwnd,
+            sensor,
+            wins: vec![],
             panel,
             look,
             text: Text::new()?,
@@ -1597,7 +1666,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             shell_msg,
             launching: HashMap::new(),
             fg_hook: None,
-            access: uia::List::new(hwnd, Access(hwnd)),
+            access: uia::List::new(sensor, Access(hwnd)),
             corners: corners::Corners::default(),
         }));
         with(|d| {
@@ -1609,11 +1678,16 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.save_pins();
             }
         });
-        let _ = RegisterDragDrop(hwnd, &drop::target());
+        let _ = RegisterDragDrop(sensor, &drop::target());
         // The first desktop frame arrives asynchronously; give it a moment before showing.
         pump_until(60.0, || false);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        with(|d| d.dirty());
+        with(|d| {
+            if !d.fullscreen {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
+            }
+            d.dirty()
+        });
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         let hooks: Vec<HWINEVENTHOOK> = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -1636,7 +1710,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
-        let _ = RevokeDragDrop(hwnd);
+        let _ = RevokeDragDrop(sensor);
         stack::close();
         with(|d| d.corners.reset());
         taskbar::restore();
@@ -1657,6 +1731,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             std::mem::drop(d);
         }
+        let _ = DestroyWindow(sensor);
         let _ = DestroyWindow(hwnd);
         if msg.wParam.0 == 2 { Err("graphics device lost".into()) } else { Ok(()) }
     }

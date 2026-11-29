@@ -80,3 +80,10 @@ Tính năng không tương đương hoàn toàn; xem giới hạn trong README.
 - Đã viết nhưng chưa kiểm thử: khóa phiên, sleep/resume, tắt màn hình, đổi độ phân giải, UAC secure desktop, RDP, đa màn hình.
 - Thông báo shell (`SHChangeNotifyRegister`) không nhận được sự kiện trong probe: Explorer sẽ dùng `ReadDirectoryChangesW`.
 - ETW kernel, WPR, PresentMon cần quyền cao hơn nên dropped frame, DPC, bộ nhớ DWM là N/A.
+
+## Cửa sổ bị loại khỏi ảnh chụp: hai bẫy đã đo (build 19044)
+
+- `WDA_EXCLUDEFROMCAPTURE` + `SetWindowRgn`: vùng đó thành **đen** trong mọi ảnh chụp, kể cả Desktop Duplication của chính kính.
+  Dock vì vậy tách cửa sổ vẽ (cho chuột xuyên qua) và cửa sổ nhận chuột (`VitrineDockInput`, alpha 1/255).
+- Ẩn rồi hiện lại cửa sổ: affinity về 0 khi ẩn, và khi hiện lại vùng đó **đen 100%** cho tới khi đặt lại affinity. `Panel::shown` làm việc này.
+- Cửa sổ kính "live" không xuất hiện trong ảnh chụp màn hình. Settings > Colors > *Show in screenshots* đổi sang nền wallpaper để hiện.
