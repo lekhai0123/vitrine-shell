@@ -262,7 +262,7 @@ impl Appearance {
             backend: if self.in_screenshots && p.backend == Backend::Dda { Backend::Wallpaper } else { p.backend },
             // Linear-light mixing makes even 10 % white look milky, hence the square.
             // Wallpaper showing through on top of an application looks wrong, so it is mostly covered.
-            tint: if self.in_screenshots { 0.55 } else { 0.0 }.max(0.02 + 0.62 * (1.0 - self.clarity).powi(2)),
+            tint: (0.02 + 0.62 * (1.0 - self.clarity).powi(2)).max(if self.in_screenshots { 0.55 } else { 0.0 }),
             frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },
             blur_passes: 1 + (self.blur * 3.0).round() as usize,
             refraction_px: if performance { 0.0 } else { 80.0 * self.refraction },
