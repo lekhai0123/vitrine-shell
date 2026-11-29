@@ -76,7 +76,9 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row!("Dispersion", pct(), |a| a.dispersion, |a, v| a.dispersion = v),
                 row!("Highlights", pct(), |a| a.highlight, |a, v| a.highlight = v),
                 row!("Text readability", pct(), |a| a.legibility, |a, v| a.legibility = v),
-                row!("Corner radius", Kind::Slider { min: 0.0, max: 40.0, unit: "px" }, |a| a.radius, |a, v| a.radius = v),
+                row!("Corner radius", Kind::Slider { min: 0.0, max: 40.0, unit: "px" }, |a| a.radius, |a, v| a
+                    .radius =
+                    v),
                 row!(
                     "Quality",
                     Kind::Choice(&["Off", "Performance", "Balanced", "Quality", "Ultra"]),
@@ -89,12 +91,9 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
             "Colors",
             "\u{E771}",
             vec![
-                row!(
-                    "Appearance",
-                    Kind::Choice(&["Auto", "Light", "Dark"]),
-                    |a| a.mode as usize as f32,
-                    |a, v| a.mode = [ColorMode::Auto, ColorMode::Light, ColorMode::Dark][(v as usize).min(2)]
-                ),
+                row!("Appearance", Kind::Choice(&["Auto", "Light", "Dark"]), |a| a.mode as usize as f32, |a, v| a
+                    .mode =
+                    [ColorMode::Auto, ColorMode::Light, ColorMode::Dark][(v as usize).min(2)]),
                 row!(
                     "Accent",
                     Kind::Swatches,
@@ -107,28 +106,31 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
             "Dock",
             "\u{E90C}",
             vec![
-                row!("Icon size", Kind::Slider { min: 32.0, max: 96.0, unit: "px" }, |a| a.dock_size, |a, v| a.dock_size = v),
-                row!("Magnification", Kind::Slider { min: 1.0, max: 2.2, unit: "×" }, |a| a.dock_zoom, |a, v| a.dock_zoom = v),
+                row!("Icon size", Kind::Slider { min: 32.0, max: 96.0, unit: "px" }, |a| a.dock_size, |a, v| a
+                    .dock_size =
+                    v),
+                row!("Magnification", Kind::Slider { min: 1.0, max: 2.2, unit: "×" }, |a| a.dock_zoom, |a, v| a
+                    .dock_zoom =
+                    v),
                 row!(
                     "Position",
                     Kind::Choice(&["Bottom", "Left", "Right"]),
                     |a| a.dock_edge as usize as f32,
                     |a, v| a.dock_edge = [Edge::Bottom, Edge::Left, Edge::Right][(v as usize).min(2)]
                 ),
-                row!(
-                    "Hide",
-                    Kind::Choice(&["Never", "Smart", "Always"]),
-                    |a| a.dock_hide as usize as f32,
-                    |a, v| a.dock_hide = [Hide::Never, Hide::Smart, Hide::Always][(v as usize).min(2)]
-                ),
-                row!("Show running apps", Kind::Toggle, |a| a.dock_running as u8 as f32, |a, v| a.dock_running = v > 0.5),
+                row!("Hide", Kind::Choice(&["Never", "Smart", "Always"]), |a| a.dock_hide as usize as f32, |a, v| a
+                    .dock_hide =
+                    [Hide::Never, Hide::Smart, Hide::Always][(v as usize).min(2)]),
+                row!("Show running apps", Kind::Toggle, |a| a.dock_running as u8 as f32, |a, v| a.dock_running =
+                    v > 0.5),
             ],
         ),
         (
             "Menu bar",
             "\u{E8A7}",
             vec![
-                row!("Reserve screen space", Kind::Toggle, |a| a.bar_reserve as u8 as f32, |a, v| a.bar_reserve = v > 0.5),
+                row!("Reserve screen space", Kind::Toggle, |a| a.bar_reserve as u8 as f32, |a, v| a.bar_reserve =
+                    v > 0.5),
                 row!("Show seconds", Kind::Toggle, |a| a.bar_seconds as u8 as f32, |a, v| a.bar_seconds = v > 0.5),
                 row!("Show CPU and memory", Kind::Toggle, |a| a.bar_system as u8 as f32, |a, v| a.bar_system = v > 0.5),
             ],
@@ -342,7 +344,12 @@ impl App {
             c.label(31, Font::Title, "Preview", rect(SIDE + 134.0, 34.0, 200.0, 80.0), [1.0; 3])?;
             let (name, _, rows) = &all[section];
             c.label(32, Font::Search, name, rect(SIDE + 28.0, PREVIEW + 10.0, 300.0, 40.0), fg)?;
-            c.rrect(rect(SIDE + 20.0, App::top(0) - 4.0, W - SIDE - 40.0, rows.len() as f32 * ROW + 8.0), 14.0, card, 1.0)?;
+            c.rrect(
+                rect(SIDE + 20.0, App::top(0) - 4.0, W - SIDE - 40.0, rows.len() as f32 * ROW + 8.0),
+                14.0,
+                card,
+                1.0,
+            )?;
             let (cx, cw) = control();
             for (i, r) in rows.iter().enumerate() {
                 let y = App::top(i);
@@ -350,7 +357,13 @@ impl App {
                     c.rrect(rect(SIDE + 36.0, y, W - SIDE - 72.0, 1.0), 0.0, fg, 0.07)?;
                 }
                 let slot = 100 + (section * 100 + i * 10) as u64;
-                c.label(slot, if i == focus { Font::Title } else { Font::Body }, r.label, rect(SIDE + 36.0, y, 160.0, ROW), fg)?;
+                c.label(
+                    slot,
+                    if i == focus { Font::Title } else { Font::Body },
+                    r.label,
+                    rect(SIDE + 36.0, y, 160.0, ROW),
+                    fg,
+                )?;
                 let v = (r.get)(ap);
                 match r.kind {
                     Kind::Slider { min, max, unit } => {
@@ -374,7 +387,12 @@ impl App {
                         for (k, n) in o.iter().enumerate() {
                             let on = v as usize == k;
                             if on {
-                                c.rrect(rect(cx + k as f32 * w + 2.0, y + 10.0, w - 4.0, ROW - 20.0), 7.0, look.accent, 1.0)?;
+                                c.rrect(
+                                    rect(cx + k as f32 * w + 2.0, y + 10.0, w - 4.0, ROW - 20.0),
+                                    7.0,
+                                    look.accent,
+                                    1.0,
+                                )?;
                             }
                             let ink = if on { look.on_accent } else { fg };
                             let tw = c.measure(slot + 1 + k as u64, Font::Small, n)?;
@@ -517,7 +535,20 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         RegisterClassW(&wc);
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let ex = WS_EX_NOREDIRECTIONBITMAP;
-        let hwnd = CreateWindowExW(ex, CLASS, w!("Vitrine Settings"), style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(inst), None)?;
+        let hwnd = CreateWindowExW(
+            ex,
+            CLASS,
+            w!("Vitrine Settings"),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            100,
+            100,
+            None,
+            None,
+            Some(inst),
+            None,
+        )?;
         let dpi = GetDpiForWindow(hwnd);
         let scale = dpi as f32 / 96.0;
         let mut r = RECT { left: 0, top: 0, right: (W * scale) as i32, bottom: (H * scale) as i32 };

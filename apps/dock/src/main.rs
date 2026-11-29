@@ -281,7 +281,10 @@ impl Dock {
         self.panel.set_rect(shape, self.look.ap.radius.min(self.thickness() / 2.0) * s);
         // Request missing icons before drawing.
         for i in &self.items {
-            if !self.bitmaps.contains_key(&i.target) && self.icons.request(&i.target) {
+            if ui::own_icon(&i.target).is_none()
+                && !self.bitmaps.contains_key(&i.target)
+                && self.icons.request(&i.target)
+            {
                 self.bitmaps.insert(i.target.clone(), None);
             }
         }
@@ -312,6 +315,7 @@ impl Dock {
                 it.name.clone(),
                 self.hover == Some(i),
                 self.dragging == Some(i),
+                ui::own_icon(&it.target),
             ));
         }
         let (look_accent, edge) = (self.look.accent, self.edge());
@@ -327,18 +331,30 @@ impl Dock {
             if let Some(r) = sep {
                 c.rrect(r, 0.5, fg, 0.28)?;
             }
-            for (k, (r, bmp, dot, wins, active, attention, name, hover, drag)) in draws.iter().enumerate() {
-                match bmp {
-                    Some(b) => {
-                        let a = if *drag { 0.6 } else { 1.0 };
-                        // SAFETY: inside BeginDraw/EndDraw.
-                        unsafe { dc.DrawBitmap(b, Some(r), a, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
-                    }
-                    None => {
-                        let side = r.right - r.left;
-                        c.rrect(*r, side * 0.22, fg, 0.16)?;
-                        let first: String = name.chars().take(1).collect();
-                        c.label(50 + k as u64, Font::Search, &first, rect(r.left + side * 0.3, r.top, side, side), fg)?;
+            for (k, (r, bmp, dot, wins, active, attention, name, hover, drag, own)) in draws.iter().enumerate() {
+                if let Some((g, t, b)) = own {
+                    c.tile(300 + k as u64, *r, g, *t, *b)?;
+                } else {
+                    match bmp {
+                        Some(b) => {
+                            let a = if *drag { 0.6 } else { 1.0 };
+                            // SAFETY: inside BeginDraw/EndDraw.
+                            unsafe {
+                                dc.DrawBitmap(b, Some(r), a, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
+                            };
+                        }
+                        None => {
+                            let side = r.right - r.left;
+                            c.rrect(*r, side * 0.22, fg, 0.16)?;
+                            let first: String = name.chars().take(1).collect();
+                            c.label(
+                                50 + k as u64,
+                                Font::Search,
+                                &first,
+                                rect(r.left + side * 0.3, r.top, side, side),
+                                fg,
+                            )?;
+                        }
                     }
                 }
                 if *wins > 0 {

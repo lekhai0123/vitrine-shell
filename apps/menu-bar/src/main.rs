@@ -13,7 +13,7 @@ use sys::{Audio, Load, Net, NetWatch, Wake};
 use theme::{Backend, GlassParams, Role};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
-use windows::Win32::Globalization::*;
+use windows::Win32::Globalization::*; // a null locale name means the user default
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -93,9 +93,9 @@ fn clock(seconds: bool) -> String {
         let t = GetLocalTime();
         let (mut d, mut c) = ([0u16; 64], [0u16; 64]);
         let pat = w!("ddd d MMM");
-        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, ENUM_DATE_FORMATS_FLAGS(0), Some(&t), pat, Some(&mut d), None);
+        GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), pat, Some(&mut d), None);
         GetTimeFormatEx(
-            LOCALE_NAME_USER_DEFAULT,
+            PCWSTR::null(),
             if seconds { TIME_FORMAT_FLAGS(0) } else { TIME_NOSECONDS },
             Some(&t),
             None,
@@ -134,7 +134,13 @@ impl Bar {
         (HEIGHT * self.scale).round() as i32
     }
     fn bar_data(&self) -> APPBARDATA {
-        APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, uCallbackMessage: WM_BAR, uEdge: ABE_TOP, ..Default::default() }
+        APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uCallbackMessage: WM_BAR,
+            uEdge: ABE_TOP,
+            ..Default::default()
+        }
     }
 
     fn place(&mut self) -> Result<()> {
@@ -260,7 +266,9 @@ impl Bar {
             c.label(5, Font::Glyph, volume_glyph(vol), rect(x + 32.0, 0.0, 24.0, HEIGHT), fg)?;
             if let Some((p, charging)) = bat {
                 // Battery glyphs run E850..E85A by tenths; charging variants start at E85A.
-                let g = char::from_u32(if charging { 0xE85A } else { 0xE850 } + p as u32 / 10).unwrap_or('\u{E83F}').to_string();
+                let g = char::from_u32(if charging { 0xE85A } else { 0xE850 } + p as u32 / 10)
+                    .unwrap_or('\u{E83F}')
+                    .to_string();
                 c.label(6, Font::Glyph, &g, rect(x + 64.0, 0.0, 24.0, HEIGHT), fg)?;
                 c.label(7, Font::Small, &format!("{p}%"), rect(x + 90.0, 0.0, 40.0, HEIGHT), fg)?;
             }
@@ -357,7 +365,11 @@ fn app_name(h: HWND) -> String {
         if !VerQueryValueW(v.as_ptr().cast(), w!("\\VarFileInfo\\Translation"), &mut q, &mut len).as_bool() || len < 4 {
             return stem;
         }
-        let key = wide(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", *(q as *const u16), *(q as *const u16).add(1)));
+        let key = wide(&format!(
+            "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
+            *(q as *const u16),
+            *(q as *const u16).add(1)
+        ));
         if !VerQueryValueW(v.as_ptr().cast(), PCWSTR(key.as_ptr()), &mut q, &mut len).as_bool() || len == 0 {
             return stem;
         }
@@ -591,7 +603,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         };
         RegisterClassW(&wc);
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let hwnd = CreateWindowExW(ex, CLASS, w!("Vitrine Menu Bar"), WS_POPUP, 0, 0, 100, 30, None, None, Some(inst), None)?;
+        let hwnd =
+            CreateWindowExW(ex, CLASS, w!("Vitrine Menu Bar"), WS_POPUP, 0, 0, 100, 30, None, None, Some(inst), None)?;
         RAW.set(hwnd.0 as isize);
         let look = Look::current();
         let panel = Panel::new(hwnd, 100, 30, params(&look), look.palette, WM_BG)?;

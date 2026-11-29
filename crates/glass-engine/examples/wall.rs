@@ -63,7 +63,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         gl.accept_if_changed()?;
         gl.upsample(&p)?;
         let pl = Placement { rect, radius, shadow_sigma: 14.0, origin: (0.0, 0.0), region: (W as f32, H as f32) };
-        gl.composite(&dst.rtv, (W, H), &p, &pal, &pl)?;
+        gl.composite(&dst.rtv, (W, H), &p, &pal, &pl, false)?;
         for (b, o) in read(&g, &dst.tex)?.chunks(4).zip(img.chunks_mut(4)) {
             for k in 0..3 {
                 o[k] = (b[k] as u32 + o[k] as u32 * (255 - b[3] as u32) / 255).min(255) as u8;

@@ -120,11 +120,12 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         ResetEvent(quit.0)?;
         let safe = has("--safe");
-        let mut parts: Vec<Part> = [("menu-bar.exe", "--no-menu-bar"), ("dock.exe", "--no-dock"), ("search.exe", "--no-search")]
-            .into_iter()
-            .filter(|(_, off)| !has(off))
-            .map(|(exe, _)| Part { exe, child: None, policy: Policy::default() })
-            .collect();
+        let mut parts: Vec<Part> =
+            [("menu-bar.exe", "--no-menu-bar"), ("dock.exe", "--no-dock"), ("search.exe", "--no-search")]
+                .into_iter()
+                .filter(|(_, off)| !has(off))
+                .map(|(exe, _)| Part { exe, child: None, policy: Policy::default() })
+                .collect();
         for p in &mut parts {
             p.start(safe);
         }
@@ -198,8 +199,14 @@ mod tests {
         let t = Instant::now();
         let s = |n| t + Duration::from_secs(n);
         let mut p = Policy::default();
-        assert_eq!([p.crashed(s(0)), p.crashed(s(1)), p.crashed(s(2))], [Verdict::Restart, Verdict::Restart, Verdict::RestartSafe]);
-        assert_eq!([p.crashed(s(3)), p.crashed(s(4)), p.crashed(s(5))], [Verdict::RestartSafe, Verdict::RestartSafe, Verdict::GiveUp]);
+        assert_eq!(
+            [p.crashed(s(0)), p.crashed(s(1)), p.crashed(s(2))],
+            [Verdict::Restart, Verdict::Restart, Verdict::RestartSafe]
+        );
+        assert_eq!(
+            [p.crashed(s(3)), p.crashed(s(4)), p.crashed(s(5))],
+            [Verdict::RestartSafe, Verdict::RestartSafe, Verdict::GiveUp]
+        );
         let mut p = Policy::default();
         for n in 0..10 {
             assert_eq!(p.crashed(s(n * 61)), Verdict::Restart);

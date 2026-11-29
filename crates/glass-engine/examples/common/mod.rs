@@ -62,7 +62,7 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
             gl.downsample(&src, 0.0, 0.0, &p)?;
             gl.accept_if_changed()?;
             gl.upsample(&p)?;
-            gl.composite(&dst.rtv, (w, h), &p, pal, &pl)?;
+            gl.composite(&dst.rtv, (w, h), &p, pal, &pl, false)?;
         }
         let mut d = D3D11_TEXTURE2D_DESC::default();
         dst.tex.GetDesc(&mut d);

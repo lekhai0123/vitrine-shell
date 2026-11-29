@@ -64,7 +64,20 @@ impl Popover {
             let m = 2 * metrics::SHADOW_MARGIN;
             let (w, h) = ((W * scale) as i32 + m, (H * scale) as i32 + m);
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-            let hwnd = CreateWindowExW(ex, CLASS, w!("Quick Settings"), WS_POPUP, 0, 0, w, h, Some(owner), None, Some(inst), None)?;
+            let hwnd = CreateWindowExW(
+                ex,
+                CLASS,
+                w!("Quick Settings"),
+                WS_POPUP,
+                0,
+                0,
+                w,
+                h,
+                Some(owner),
+                None,
+                Some(inst),
+                None,
+            )?;
             let mut panel = Panel::new(hwnd, w as u32, h as u32, look.params(Role::Text), look.palette, WM_BG)?;
             panel.set_shape(look.ap.radius * scale, metrics::SHADOW_SIGMA);
             panel.set_paused(true);
@@ -183,7 +196,8 @@ impl State {
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(s, s)) };
             let mut c = Canvas { dc, text };
             c.label(1, Font::Title, "Sound", rect(m + 20.0, m + 12.0, 200.0, 22.0), fg)?;
-            let pct = vol.map_or("No device".into(), |v| if v.1 { "Muted".into() } else { format!("{:.0}%", v.0 * 100.0) });
+            let pct =
+                vol.map_or("No device".into(), |v| if v.1 { "Muted".into() } else { format!("{:.0}%", v.0 * 100.0) });
             c.label(2, Font::Small, &pct, rect(m + W - 84.0, m + 12.0, 64.0, 22.0), fg)?;
             c.label(3, Font::Glyph, crate::volume_glyph(vol), rect(m + 20.0, m + 42.0, 28.0, 32.0), fg)?;
             let (x, w) = (m + 56.0, W - 56.0 - 24.0);
@@ -194,7 +208,8 @@ impl State {
             for (i, (name, glyph, _)) in TILES.iter().enumerate() {
                 let (tx, ty, w, h) = tile(i);
                 let active = i == 0 && net != Net::Offline;
-                let (bg, a, ink) = if active { (accent, 1.0, on) } else { (fg, if hot == Some(i) { 0.2 } else { 0.1 }, fg) };
+                let (bg, a, ink) =
+                    if active { (accent, 1.0, on) } else { (fg, if hot == Some(i) { 0.2 } else { 0.1 }, fg) };
                 c.rrect(rect(m + tx, m + ty, w, h), 14.0, bg, a)?;
                 let g = if i == 0 { crate::net_glyph(net) } else { glyph };
                 c.label(10 + i as u64, Font::Glyph, g, rect(m + tx + 12.0, m + ty + 6.0, 30.0, 26.0), ink)?;

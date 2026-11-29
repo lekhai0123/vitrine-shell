@@ -392,13 +392,16 @@ impl Glass {
         p: &GlassParams,
         pal: &Palette,
         pl: &Placement,
+        backdrop: bool,
     ) -> Result<()> {
         let ps = if p.chroma_px > 0.0 { &self.glass_chroma } else { &self.glass };
         let src = &self.chain.first().ok_or_else(missing)?.srv;
         let sharp = &self.prev.as_ref().ok_or_else(missing)?.0.srv;
         // SAFETY: plain state setting; `pass` only touches slot 0.
         unsafe { self.ctx.PSSetShaderResources(1, Some(std::slice::from_ref(sharp))) };
-        let r = self.pass(ps, src, dst, size, &Self::constants(p, pal, pl, p.tint));
+        let mut k = Self::constants(p, pal, pl, p.tint);
+        k.texel[2] = f32::from(u8::from(backdrop));
+        let r = self.pass(ps, src, dst, size, &k);
         // SAFETY: as above; `prev` becomes a copy target on the next refresh.
         unsafe { self.ctx.PSSetShaderResources(1, Some(&[None])) };
         r

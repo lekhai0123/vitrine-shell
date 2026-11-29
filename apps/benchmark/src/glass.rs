@@ -104,10 +104,10 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
             out.push(m(config(p), &case, "gpu_downsample", "us", v, note));
             let v = run(&|| gl.upsample(&prm))?;
             out.push(m(config(p), &case, "gpu_upsample", "us", v, note));
-            let v = run(&|| gl.composite(&dst.rtv, (w, h), &prm, &LIGHT, &pl))?;
+            let v = run(&|| gl.composite(&dst.rtv, (w, h), &prm, &LIGHT, &pl, false))?;
             out.push(m(config(p), &case, "gpu_composite", "us", v, "refraction + lighting + tint (+ chroma on Ultra)"));
             let flat = theme::GlassParams { refraction_px: 0.0, chroma_px: 0.0, ..prm };
-            let v = run(&|| gl.composite(&dst.rtv, (w, h), &flat, &LIGHT, &pl))?;
+            let v = run(&|| gl.composite(&dst.rtv, (w, h), &flat, &LIGHT, &pl, false))?;
             out.push(m(
                 config(p),
                 &case,
@@ -119,7 +119,7 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
             let v = run(&|| {
                 gl.downsample(&src, 0.0, 0.0, &prm)?;
                 gl.upsample(&prm)?;
-                gl.composite(&dst.rtv, (w, h), &prm, &LIGHT, &pl)
+                gl.composite(&dst.rtv, (w, h), &prm, &LIGHT, &pl, false)
             })?;
             out.push(m(config(p), &case, "gpu_total", "us", v, note));
         }

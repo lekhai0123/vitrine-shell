@@ -86,7 +86,9 @@ float4 ps_glass(float4 pos : SV_Position) : SV_Target
     float ds = max(sd(q - float2(0, look.z * 0.35), h, r), 0);
     float sig = max(look.z, 0.5);
     float shadow = look.y * (0.85 * exp(-ds * ds / (2 * sig * sig)) + 0.15 * exp(-max(d, 0) * 0.6)) * (1 - cover);
-    if (cover <= 0) return float4(0, 0, 0, shadow);
+    float3 back = 0;
+    if (texel.z > 0) back = encode(prev.Sample(smp, p * map.xy + map.zw).rgb) * (1 - shadow) * (1 - cover);
+    if (cover <= 0) return float4(back, max(shadow, texel.z));
 
     float depth = max(-d, 0);
     float t = saturate(1 - depth / max(lens.y, 1));
@@ -123,7 +125,7 @@ float4 ps_glass(float4 pos : SV_Position) : SV_Target
     float inner = 0.16 * t * t * (1 - abs(facing));
     c = c * (1 - inner * look.x) + look.x * (rim + glow + sheen);
     c = encode(c) + (hash(p) - 0.5) * look.w;
-    return float4(saturate(c) * cover, cover + shadow);
+    return float4(saturate(c) * cover + back, max(cover + shadow, texel.z));
 }
 
 // Mean luminance of the region in one texel; drives light/dark foreground selection.

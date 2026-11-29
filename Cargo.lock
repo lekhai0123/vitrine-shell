@@ -108,6 +108,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "menu-bar"
+version = "0.1.0"
+dependencies = [
+ "glass-engine",
+ "platform-windows",
+ "theme",
+ "ui",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "platform-windows"
 version = "0.1.0"
 dependencies = [
@@ -205,6 +218,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "glass-engine",
+ "platform-windows",
+ "theme",
+ "ui",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -250,6 +275,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "vitrine"
+version = "0.1.0"
+dependencies = [
+ "platform-windows",
+ "ui",
+ "windows",
+]
 
 [[package]]
 name = "vitrine-explorer"

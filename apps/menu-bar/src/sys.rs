@@ -160,7 +160,11 @@ pub fn network() -> Net {
     if r.Type == IF_TYPE_IEEE80211 { Net::Wireless } else { Net::Wired }
 }
 
-unsafe extern "system" fn on_net(ctx: *const core::ffi::c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
+unsafe extern "system" fn on_net(
+    ctx: *const core::ffi::c_void,
+    _: *const MIB_IPINTERFACE_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
     // SAFETY: context is the leaked box below, valid until the subscription ends.
     unsafe { (*(ctx as *const Wake)).post(NETWORK) };
 }

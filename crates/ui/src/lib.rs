@@ -17,7 +17,7 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{Interface, PCWSTR, Result, w};
 
 pub type Rgb = [f32; 3];
 
@@ -190,6 +190,64 @@ impl Canvas<'_> {
         unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) };
         Ok(())
     }
+    pub fn measure(&mut self, slot: u64, font: Font, s: &str) -> Result<f32> {
+        let l = self.text.layout(slot, font, s, 2000.0, 30.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out param.
+        unsafe { l.GetMetrics(&mut m)? };
+        Ok(m.width)
+    }
+    /// App icon tile: vertical gradient, soft top light and a white glyph.
+    pub fn tile(&mut self, slot: u64, r: D2D_RECT_F, glyph: &str, top: Rgb, bottom: Rgb) -> Result<()> {
+        let side = r.right - r.left;
+        let stop = |p: f32, c: Rgb| D2D1_GRADIENT_STOP {
+            position: p,
+            color: D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: 1.0 },
+        };
+        // SAFETY: inside BeginDraw/EndDraw.
+        unsafe {
+            // The device context overloads this method; the render-target version is the simple one.
+            let rt: ID2D1RenderTarget = self.dc.cast()?;
+            let g = rt.CreateGradientStopCollection(
+                &[stop(0.0, top), stop(1.0, bottom)],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: point(r.left, r.top),
+                endPoint: point(r.left, r.bottom),
+            };
+            let b = self.dc.CreateLinearGradientBrush(&p, None, &g)?;
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: side * 0.23, radiusY: side * 0.23 };
+            self.dc.FillRoundedRectangle(&rr, &b);
+            let edge = self.brush([1.0; 3], 0.35)?;
+            self.dc.DrawRoundedRectangle(&rr, &edge, (side * 0.012).max(0.6), None);
+        }
+        // Glyphs are laid out once at a fixed size and scaled, so magnification does not reshape text.
+        let l = self.text.layout(slot, Font::Glyph, glyph, 100.0, 24.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: inside BeginDraw/EndDraw; transform restored.
+        unsafe {
+            l.GetMetrics(&mut m)?;
+            let k = side * 0.52 / 18.0;
+            let mut old = windows_numerics::Matrix3x2::identity();
+            self.dc.GetTransform(&mut old);
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            let t = windows_numerics::Matrix3x2 {
+                M11: k,
+                M12: 0.0,
+                M21: 0.0,
+                M22: k,
+                M31: cx - m.width * k / 2.0,
+                M32: cy - 12.0 * k,
+            };
+            self.dc.SetTransform(&(t * old));
+            let w = self.brush([1.0; 3], 1.0)?;
+            self.dc.DrawTextLayout(point(0.0, 0.0), &l, &w, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            self.dc.SetTransform(&old);
+        }
+        Ok(())
+    }
     pub fn label(&mut self, slot: u64, font: Font, s: &str, r: D2D_RECT_F, c: Rgb) -> Result<IDWriteTextLayout> {
         let l = self.text.layout(slot, font, s, r.right - r.left, r.bottom - r.top)?;
         let b = self.brush(c, 1.0)?;
@@ -279,4 +337,16 @@ pub fn field_box(
     c.rrect(rect(r.left - 5.0, r.top + 1.0, r.right - r.left + 8.0, r.bottom - r.top - 2.0), 4.0, accent, 1.0)?;
     c.rrect(rect(r.left - 3.5, r.top + 2.5, r.right - r.left + 5.0, r.bottom - r.top - 5.0), 3.0, bg, 1.0)?;
     field(c, slot, e, r, fg, accent)
+}
+
+/// Glyph and gradient for our own executables.
+pub fn own_icon(target: &str) -> Option<(&'static str, Rgb, Rgb)> {
+    let t = target.to_lowercase();
+    let name = t.rsplit('\\').next()?;
+    Some(match name {
+        "vitrine-explorer.exe" => ("\u{EC50}", [0.36, 0.78, 1.0], [0.0, 0.42, 0.95]),
+        "search.exe" => ("\u{E721}", [0.62, 0.64, 0.70], [0.30, 0.31, 0.36]),
+        "settings.exe" => ("\u{E713}", [0.72, 0.74, 0.78], [0.40, 0.41, 0.45]),
+        _ => return None,
+    })
 }

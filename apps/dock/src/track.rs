@@ -248,7 +248,7 @@ pub fn resolve(link: &Path) -> Option<AppId> {
 pub fn import_pins() -> Vec<Pin> {
     let mut out = vec![];
     if let Ok(me) = std::env::current_exe() {
-        for (name, exe) in [("Files", "vitrine-explorer.exe"), ("Search", "search.exe")] {
+        for (name, exe) in [("Files", "vitrine-explorer.exe"), ("Search", "search.exe"), ("Settings", "settings.exe")] {
             let p = me.with_file_name(exe);
             if p.exists() {
                 let t = p.to_string_lossy().into_owned();
