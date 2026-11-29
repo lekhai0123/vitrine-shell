@@ -19,6 +19,7 @@ use std::sync::mpsc::{Receiver, channel};
 use theme::{Edge, Hide, Role, Spring};
 use track::{Item, Pin, Tracker};
 use ui::shell::{self, Action, Icons};
+use ui::uia::{self, Act, Info};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -39,6 +40,8 @@ const WM_BG: u32 = WM_APP + 1;
 const WM_ICON: u32 = WM_APP + 2;
 const WM_EVENT: u32 = WM_APP + 3;
 const WM_BAR: u32 = WM_APP + 4;
+/// Activate an item by id (UI Automation).
+const WM_INVOKE: u32 = WM_APP + 5;
 /// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
 const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
@@ -100,6 +103,7 @@ struct Dock {
     shell_msg: u32,
     launching: HashMap<usize, f64>,
     fg_hook: Option<HWINEVENTHOOK>,
+    access: uia::List,
 }
 
 thread_local!(static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) });
@@ -107,6 +111,75 @@ thread_local!(static HWND_: RefCell<isize> = const { RefCell::new(0) });
 
 fn with<T>(f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
     DOCK.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn item_id(i: &Item) -> u64 {
+    uia::id_of(&format!("{}|{}", i.target, i.pinned))
+}
+
+/// What screen readers see: a toolbar of application buttons.
+struct Access(HWND);
+impl uia::Source for Access {
+    fn name(&self) -> String {
+        "Dock".into()
+    }
+    fn is_list(&self) -> bool {
+        false
+    }
+    fn ids(&self) -> Vec<u64> {
+        with(|d| d.items.iter().map(item_id).collect()).unwrap_or_default()
+    }
+    fn info(&self, id: u64) -> Option<Info> {
+        with(|d| {
+            let k = d.items.iter().position(|i| item_id(i) == id)?;
+            let it = &d.items[k];
+            let c = d.cells().0[d.cell_of(k)];
+            let r = d.to_rect(c.at, EDGE_GAP + PAD + 2.0, c.size, c.size);
+            let mut p = POINT { x: (r.left * d.scale) as i32, y: (r.top * d.scale) as i32 };
+            // SAFETY: own window.
+            unsafe {
+                let _ = ClientToScreen(d.hwnd, &mut p);
+            }
+            let side = (c.size * d.scale) as i32;
+            let help = match it.windows.len() {
+                0 => "Not running".into(),
+                1 => "1 window".into(),
+                n => format!("{n} windows"),
+            };
+            Some(Info {
+                name: it.name.clone(),
+                rect: RECT { left: p.x, top: p.y, right: p.x + side, bottom: p.y + side },
+                selected: false,
+                focused: false,
+                offscreen: d.slide.x >= 1.0 || d.fullscreen,
+                place: (k + 1, d.items.len()),
+                help,
+            })
+        })
+        .flatten()
+    }
+    fn at(&self, x: i32, y: i32) -> Option<u64> {
+        with(|d| {
+            let mut p = POINT { x, y };
+            // SAFETY: own window.
+            unsafe {
+                let _ = ScreenToClient(d.hwnd, &mut p);
+            }
+            let (m, _) = d.axes(p.x, p.y);
+            let k = layout::hit(&d.cells().0, m).and_then(|k| d.item_of(k))?;
+            d.items.get(k).map(item_id)
+        })
+        .flatten()
+    }
+    fn focus(&self) -> Option<u64> {
+        None
+    }
+    fn act(&self, id: u64, _: Act) {
+        // SAFETY: own window.
+        unsafe {
+            let _ = PostMessageW(Some(self.0), WM_INVOKE, WPARAM(0), LPARAM(id as isize));
+        }
+    }
 }
 
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
@@ -1025,8 +1098,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             unsafe {
                 let _ = KillTimer(Some(h), w.0);
             }
+            let mut changed = false;
             with(|d| match w.0 {
-                T_REFRESH => d.refresh(),
+                T_REFRESH => {
+                    let n = d.items.len();
+                    d.refresh();
+                    changed = n != d.items.len();
+                }
                 T_VISIBLE => {
                     d.checking = false;
                     d.update_visibility();
@@ -1060,6 +1138,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 _ => {}
             });
+            // Outside the borrow: UI Automation may call straight back.
+            if changed && let Some(a) = with(|d| d.access.clone()) {
+                a.changed();
+            }
         }
         WM_MOUSEMOVE => {
             let (x, y) = xy(l);
@@ -1166,6 +1248,22 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 d.restyle();
             });
         }
+        WM_GETOBJECT => {
+            let a = with(|d| d.access.clone());
+            match a.and_then(|a| a.get_object(w, l)) {
+                Some(r) => return r,
+                // SAFETY: forwarding.
+                None => return unsafe { DefWindowProcW(h, m, w, l) },
+            }
+        }
+        WM_INVOKE => {
+            with(|d| {
+                if let Some(i) = d.items.iter().position(|i| item_id(i) == l.0 as u64) {
+                    d.click(i, false);
+                }
+            });
+        }
+        WM_DESTROY => uia::List::release(h),
         WM_BAR => {
             // ABN_POSCHANGED
             if w.0 == 1 {
@@ -1327,6 +1425,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             shell_msg,
             launching: HashMap::new(),
             fg_hook: None,
+            access: uia::List::new(hwnd, Access(hwnd)),
         }));
         with(|d| {
             d.refresh();

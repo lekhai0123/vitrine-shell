@@ -11,3 +11,4 @@ serde_json.workspace = true
 platform-windows.workspace = true
 theme.workspace = true
 windows-numerics = "0.3"
+windows-core = "0.62"

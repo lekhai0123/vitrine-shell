@@ -267,6 +267,7 @@ dependencies = [
  "serde_json",
  "theme",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

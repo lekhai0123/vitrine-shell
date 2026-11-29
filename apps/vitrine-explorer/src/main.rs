@@ -2,6 +2,7 @@
 //! Finder-inspired file explorer. One process hosts all windows; a second launch opens a new window
 //! in the running process.
 //! vitrine-explorer [PATH] [--safe] [--exit-with-last]
+mod access;
 mod drop;
 mod model;
 mod view;
@@ -18,6 +19,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use ui::edit::{Edit, Utf16};
 use ui::shell::{self, Action};
+use ui::uia;
 use view::{Field, Hot, Ui};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -76,6 +78,9 @@ pub struct Win {
     press: Option<(i32, i32, usize, bool)>,
     typed: (String, std::time::Instant),
     target: Option<IDropTarget>,
+    access: uia::List,
+    /// Last state told to screen readers: focused item and number of items.
+    told: (Option<u64>, usize),
     /// Ancestor listings for column view.
     columns: HashMap<PathBuf, (Vec<file_system::Entry>, Vec<u32>)>,
 }
@@ -832,6 +837,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     x.dirty();
                 }
             });
+            access::tell(h);
+        }
+        WM_GETOBJECT => {
+            let a = with(h, |x| x.access.clone());
+            return a.and_then(|a| a.get_object(w, l)).unwrap_or_else(def);
+        }
+        access::WM_ACT => {
+            with(h, |x| access::act(x, w.0, l.0 as u64));
         }
         WM_ERASEBKGND => return LRESULT(1),
         // The client area covers the caption; resize borders stay native so snapping keeps working.
@@ -1096,6 +1109,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_DESTROY => {
+            uia::List::release(h);
             let last = WINS.with_borrow_mut(|w| {
                 w.remove(&(h.0 as isize));
                 w.is_empty()
@@ -1188,6 +1202,8 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             press: None,
             typed: (String::new(), std::time::Instant::now()),
             target: None,
+            access: uia::List::new(hwnd, access::Access(hwnd)),
+            told: (None, 0),
             columns: HashMap::new(),
         };
         WINS.with_borrow_mut(|m| m.insert(hwnd.0 as isize, Rc::new(RefCell::new(w))));

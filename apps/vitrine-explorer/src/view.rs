@@ -210,6 +210,18 @@ impl Ui {
         let lw = (w - left - if preview { PREVIEW } else { 0.0 }).max(80.0);
         (left, top, Geo::new(mode, lw, (h - top - STATUS).max(20.0)))
     }
+    /// Client rectangle of a list position, physical pixels.
+    pub fn item_rect(&self, s: &Win, pos: usize) -> windows::Win32::Foundation::RECT {
+        let (left, top, g) = self.area(s.mode, s.preview, s.tabs.len());
+        let (x, y) = g.cell(pos, s.tab().scroll);
+        let k = |v: f32| (v * self.scale) as i32;
+        windows::Win32::Foundation::RECT {
+            left: k(left + x),
+            top: k(top + y),
+            right: k(left + x + g.cell_w),
+            bottom: k(top + y + g.cell_h),
+        }
+    }
     pub fn geo(&self, mode: Mode, preview: bool, tabs: usize) -> Geo {
         self.area(mode, preview, tabs).2
     }
@@ -391,7 +403,7 @@ fn column_first(p: &std::path::Path, s: &Win, e: &[Entry], o: &[u32], g: &Geo) -
     (at + 1).saturating_sub(rows)
 }
 
-fn kind(e: &Entry) -> String {
+pub fn kind(e: &Entry) -> String {
     match (e.is_dir(), e.is_link()) {
         (true, true) => "Link".into(),
         (true, false) => "Folder".into(),
