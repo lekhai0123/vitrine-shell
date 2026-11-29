@@ -1,0 +1,200 @@
+//! Small drawing and theming helpers shared by the apps.
+use platform_windows::registry::{self, HKCU};
+use platform_windows::wide;
+use std::collections::HashMap;
+use theme::{Backend, DARK, GlassParams, LIGHT, Palette, Preset, metrics};
+use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
+use windows::core::{PCWSTR, Result, w};
+
+pub type Rgb = [f32; 3];
+
+#[derive(Debug, Clone, Copy)]
+pub struct Look {
+    pub palette: Palette,
+    pub accent: Rgb,
+    pub on_accent: Rgb,
+    /// User disabled transparency or turned on high contrast.
+    pub plain: bool,
+}
+
+impl Look {
+    pub fn current() -> Self {
+        const P: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+        let light = registry::dword(HKCU, P, "AppsUseLightTheme") != Some(0);
+        let transparent = registry::dword(HKCU, P, "EnableTransparency") != Some(0);
+        // ABGR.
+        let a = registry::dword(HKCU, "Software\\Microsoft\\Windows\\DWM", "AccentColor").unwrap_or(0xFFD4_7800);
+        let accent = [a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF].map(|c| c as f32 / 255.0);
+        let (w, k) = ([1.0; 3], [0.0; 3]);
+        let on_accent = if theme::contrast(accent, w) >= theme::contrast(accent, k) { w } else { k };
+        Self {
+            palette: if light { LIGHT } else { DARK },
+            accent,
+            on_accent,
+            plain: !transparent || high_contrast(),
+        }
+    }
+    pub fn params(&self, p: Preset) -> GlassParams {
+        let g = if self.plain { Preset::NoEffects.params() } else { p.params() };
+        debug_assert!(!self.plain || g.backend == Backend::Flat);
+        g
+    }
+}
+
+fn high_contrast() -> bool {
+    let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    // SAFETY: sized struct.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            h.cbSize,
+            Some((&raw mut h).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && h.dwFlags & HCF_HIGHCONTRASTON == HCF_HIGHCONTRASTON
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Font {
+    Body,
+    Small,
+    Title,
+    Search,
+    Glyph,
+}
+
+/// Text formats, created once and reused.
+pub struct Text {
+    f: IDWriteFactory,
+    formats: HashMap<Font, IDWriteTextFormat>,
+    /// Last layout per slot: shaping is the expensive part of a text frame.
+    cache: HashMap<u64, (String, f32, f32, IDWriteTextLayout)>,
+}
+
+impl Text {
+    pub fn new() -> Result<Self> {
+        // SAFETY: plain COM creation.
+        let f: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Ok(Self { f, formats: HashMap::new(), cache: HashMap::new() })
+    }
+    fn format(&mut self, k: Font) -> Result<IDWriteTextFormat> {
+        if let Some(f) = self.formats.get(&k) {
+            return Ok(f.clone());
+        }
+        let (name, size, weight) = match k {
+            Font::Body => (metrics::FONT, 14.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Small => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Title => (metrics::FONT, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+            Font::Search => (metrics::FONT, 22.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Glyph => ("Segoe MDL2 Assets", 18.0, DWRITE_FONT_WEIGHT_NORMAL),
+        };
+        let n = wide(name);
+        // SAFETY: strings outlive the calls.
+        unsafe {
+            let f = self.f.CreateTextFormat(
+                PCWSTR(n.as_ptr()),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("vi-VN"),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let sign = self.f.CreateEllipsisTrimmingSign(&f)?;
+            let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+            if k != Font::Search {
+                f.SetTrimming(&trim, &sign)?;
+            }
+            self.formats.insert(k, f.clone());
+            Ok(f)
+        }
+    }
+    /// `slot` identifies a place on screen; the layout is rebuilt only when its content changes.
+    pub fn layout(&mut self, slot: u64, font: Font, s: &str, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+        if let Some((t, cw, ch, l)) = self.cache.get(&slot)
+            && (t.as_str(), *cw, *ch) == (s, w, h)
+        {
+            return Ok(l.clone());
+        }
+        let f = self.format(font)?;
+        let t: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: slice carries its length.
+        let l = unsafe { self.f.CreateTextLayout(&t, &f, w.max(1.0), h.max(1.0))? };
+        if self.cache.len() > 512 {
+            self.cache.clear();
+        }
+        self.cache.insert(slot, (s.into(), w, h, l.clone()));
+        Ok(l)
+    }
+}
+
+/// Drawing surface for one frame, in logical pixels.
+pub struct Canvas<'a> {
+    pub dc: &'a ID2D1DeviceContext,
+    pub text: &'a mut Text,
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+impl Canvas<'_> {
+    pub fn brush(&self, c: Rgb, a: f32) -> Result<ID2D1SolidColorBrush> {
+        // SAFETY: called inside BeginDraw/EndDraw.
+        unsafe { self.dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a }, None) }
+    }
+    pub fn rrect(&self, r: D2D_RECT_F, radius: f32, c: Rgb, a: f32) -> Result<()> {
+        let b = self.brush(c, a)?;
+        // SAFETY: as above.
+        unsafe { self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) };
+        Ok(())
+    }
+    pub fn label(&mut self, slot: u64, font: Font, s: &str, r: D2D_RECT_F, c: Rgb) -> Result<IDWriteTextLayout> {
+        let l = self.text.layout(slot, font, s, r.right - r.left, r.bottom - r.top)?;
+        let b = self.brush(c, 1.0)?;
+        // SAFETY: as above.
+        unsafe {
+            self.dc.DrawTextLayout(point(r.left, r.top), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        }
+        Ok(l)
+    }
+}
+
+pub fn point(x: f32, y: f32) -> windows_numerics::Vector2 {
+    windows_numerics::Vector2 { X: x, Y: y }
+}
+
+/// Creates a BGRA premultiplied bitmap usable by `dc`.
+pub fn bitmap(dc: &ID2D1DeviceContext, px: &[u8], w: u32, h: u32) -> Result<ID2D1Bitmap1> {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    assert!(px.len() >= (w * h * 4) as usize);
+    let p = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    // SAFETY: length checked above.
+    unsafe { dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &p) }
+}
+
+/// Virtual key and modifier state of a key message.
+pub fn key(w: WPARAM) -> (u16, bool, bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    // SAFETY: no preconditions.
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+    (w.0 as u16, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
+}

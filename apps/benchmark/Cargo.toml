@@ -13,3 +13,4 @@ platform-windows.workspace = true
 compatibility.workspace = true
 theme.workspace = true
 glass-engine.workspace = true
+search-engine.workspace = true

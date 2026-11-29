@@ -58,6 +58,31 @@ impl Panel {
         Ok(p)
     }
 
+    pub fn size(&self) -> (u32, u32) {
+        self.surface.size
+    }
+    pub fn d2d(&self) -> &ID2D1DeviceContext {
+        &self.surface.d2d
+    }
+    /// New window size; call `moved` once the window itself has been resized.
+    pub fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+        self.blurred = false;
+        self.surface.resize(&self.gpu, w, h)
+    }
+    /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
+    pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
+        *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
+        Ok(())
+    }
+    /// Applies a theme or preset change.
+    pub fn restyle(&mut self, params: GlassParams, palette: Palette) {
+        let restart = params.backend != self.params.backend || params.background_fps != self.params.background_fps;
+        (self.params, self.palette) = (params, palette);
+        self.blurred = false;
+        if restart {
+            self.reset_background();
+        }
+    }
     pub fn backend(&self) -> Backend {
         self.active
     }

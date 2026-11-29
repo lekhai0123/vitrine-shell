@@ -1,4 +1,5 @@
 //! Benchmark CLI. Run `benchmark help`.
+mod custom;
 mod dataset;
 mod glass;
 mod native;
@@ -32,6 +33,7 @@ commands:
   generate-dataset  create the seeded datasets
   baseline          native explorer + search + dock + idle, then report
   explorer | search | dock | idle     one native suite
+  custom-search     index, engine and search.exe on the native search dataset
   glass             glass-demo desktop cost + offscreen stage cost
   report            rebuild summary/comparison/report from raw data
   clean             delete generated datasets (marker-protected)
@@ -160,6 +162,7 @@ fn suite(o: &Opts, name: &str) -> Res<()> {
         "search" => native::search(o)?,
         "dock" => native::taskbar(o)?,
         "glass" => glass::run(o)?,
+        "custom-search" => custom::search(o)?,
         _ => native::idle(o)?,
     };
     let after = background()?;
@@ -197,7 +200,7 @@ fn run() -> Res<()> {
             }
             Ok(())
         }
-        "explorer" | "search" | "dock" | "idle" | "glass" => {
+        "explorer" | "search" | "dock" | "idle" | "glass" | "custom-search" => {
             environment(&o)?;
             suite(&o, cmd)?;
             report::write(&o.out)

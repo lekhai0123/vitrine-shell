@@ -46,7 +46,19 @@ impl Surface {
             dc.Commit()?;
             let df: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d = df.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let buf: ID3D11Texture2D = sc.GetBuffer(0)?;
+            // ClearType needs an opaque target; grayscale is correct over glass.
+            d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let mut me = Self { sc, rtv: None, d2d, size: (w, h), occluded: 0, _comp: (dc, target, v) };
+            me.bind(g)?;
+            Ok(me)
+        }
+    }
+
+    /// Binds D3D and D2D to the current back buffer.
+    fn bind(&mut self, g: &Gpu) -> Result<()> {
+        // SAFETY: single-threaded use.
+        unsafe {
+            let buf: ID3D11Texture2D = self.sc.GetBuffer(0)?;
             let mut rtv = None;
             g.dev.CreateRenderTargetView(&buf, None, Some(&mut rtv))?;
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -59,15 +71,25 @@ impl Surface {
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                 ..Default::default()
             };
-            let bmp = d2d.CreateBitmapFromDxgiSurface(&buf.cast::<IDXGISurface>()?, Some(&props))?;
-            d2d.SetTarget(&bmp);
-            // ClearType needs an opaque target; grayscale is correct over glass.
-            d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            if rtv.is_none() {
-                return Err(missing());
-            }
-            Ok(Self { sc, rtv, d2d, size: (w, h), occluded: 0, _comp: (dc, target, v) })
+            let bmp = self.d2d.CreateBitmapFromDxgiSurface(&buf.cast::<IDXGISurface>()?, Some(&props))?;
+            self.d2d.SetTarget(&bmp);
+            self.rtv = Some(rtv.ok_or_else(missing)?);
         }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, g: &Gpu, w: u32, h: u32) -> Result<()> {
+        // SAFETY: every back-buffer reference is released before ResizeBuffers.
+        unsafe {
+            self.d2d.SetTarget(None);
+            self.rtv = None;
+            g.ctx.OMSetRenderTargets(Some(&[None]), None);
+            g.ctx.ClearState();
+            g.ctx.Flush();
+            self.sc.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        self.size = (w, h);
+        self.bind(g)
     }
 
     /// Blocks until the next DWM composition. Measured on build 19044 + GTX 1080 Ti: neither

@@ -263,9 +263,9 @@ fn file_ops(o: &Opts, out: &mut Out) -> Res<()> {
 // ---------------------------------------------------------------- Search
 
 /// (case, SQL predicate on System.FileName, ground truth)
-type Query = (&'static str, String, fn(&str) -> bool);
+pub type Query = (&'static str, String, fn(&str) -> bool);
 
-fn queries() -> Vec<Query> {
+pub fn queries() -> Vec<Query> {
     vec![
         (
             "exact",
