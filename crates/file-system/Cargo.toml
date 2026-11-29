@@ -1,0 +1,12 @@
+[package]
+name = "file-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+windows.workspace = true
+platform-windows.workspace = true
+search-engine.workspace = true
+windows-core = "0.62"

@@ -1,4 +1,9 @@
 //! Small drawing and theming helpers shared by the apps.
+pub mod clip;
+pub mod edit;
+pub mod ime;
+pub mod shell;
+
 use platform_windows::registry::{self, HKCU};
 use platform_windows::wide;
 use std::collections::HashMap;
@@ -198,4 +203,58 @@ pub fn key(w: WPARAM) -> (u16, bool, bool, bool) {
     // SAFETY: no preconditions.
     let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
     (w.0 as u16, down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU))
+}
+
+/// X offset of byte position `at` inside a layout of `t`.
+pub fn hit_x(l: &IDWriteTextLayout, t: &str, at: usize) -> Result<f32> {
+    let pos = t[..at].encode_utf16().count() as u32;
+    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+    // SAFETY: out params.
+    unsafe { l.HitTestTextPosition(pos, false, &mut x, &mut y, &mut m)? };
+    Ok(x)
+}
+
+/// Single-line text field: selection, composition underline, caret, horizontal scroll.
+pub fn field(c: &mut Canvas, slot: u64, e: &edit::Edit, r: D2D_RECT_F, fg: Rgb, accent: Rgb) -> Result<()> {
+    let h = r.bottom - r.top;
+    let l = c.text.layout(slot, Font::Body, &e.text, 10_000.0, h)?;
+    let caret = hit_x(&l, &e.text, e.caret)?;
+    let scroll = (caret - (r.right - r.left - 4.0)).max(0.0);
+    let x0 = r.left - scroll;
+    // SAFETY: inside BeginDraw/EndDraw; balanced clip.
+    unsafe { c.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) };
+    let draw = || -> Result<()> {
+        let (a, b) = e.selection();
+        if a != b {
+            let (xa, xb) = (hit_x(&l, &e.text, a)?, hit_x(&l, &e.text, b)?);
+            c.rrect(rect(x0 + xa, r.top + 4.0, xb - xa, h - 8.0), 2.0, accent, 0.35)?;
+        }
+        if let Some((a, b)) = e.composing() {
+            let (xa, xb) = (hit_x(&l, &e.text, a)?, hit_x(&l, &e.text, b)?);
+            c.rrect(rect(x0 + xa, r.bottom - 6.0, xb - xa, 1.0), 0.0, fg, 1.0)?;
+        }
+        let br = c.brush(fg, 1.0)?;
+        // SAFETY: inside BeginDraw/EndDraw.
+        unsafe { c.dc.DrawTextLayout(point(x0, r.top), &l, &br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+        c.rrect(rect(x0 + caret, r.top + 5.0, 1.5, h - 10.0), 0.0, accent, 1.0)
+    };
+    let out = draw();
+    // SAFETY: balanced even after an error.
+    unsafe { c.dc.PopAxisAlignedClip() };
+    out
+}
+
+/// `field` with an opaque background, for editing over other content.
+pub fn field_box(
+    c: &mut Canvas,
+    slot: u64,
+    e: &edit::Edit,
+    r: D2D_RECT_F,
+    bg: Rgb,
+    fg: Rgb,
+    accent: Rgb,
+) -> Result<()> {
+    c.rrect(rect(r.left - 5.0, r.top + 1.0, r.right - r.left + 8.0, r.bottom - r.top - 2.0), 4.0, accent, 1.0)?;
+    c.rrect(rect(r.left - 3.5, r.top + 2.5, r.right - r.left + 5.0, r.bottom - r.top - 5.0), 3.0, bg, 1.0)?;
+    field(c, slot, e, r, fg, accent)
 }

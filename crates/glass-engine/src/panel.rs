@@ -31,6 +31,8 @@ pub struct Panel {
     /// Background updates rejected because nothing visible changed.
     pub unchanged: u64,
     blurred: bool,
+    /// Panel rectangle inside the window; default is the window minus the shadow margin.
+    rect: Option<([f32; 4], f32)>,
 }
 
 impl Panel {
@@ -53,6 +55,7 @@ impl Panel {
             renders: 0,
             unchanged: 0,
             blurred: false,
+            rect: None,
         };
         p.start_backend();
         Ok(p)
@@ -71,8 +74,14 @@ impl Panel {
     }
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
+        let rect = self.rect;
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
+        self.rect = rect;
         Ok(())
+    }
+    /// Places the glass on a part of the window (a sidebar) instead of all of it.
+    pub fn set_rect(&mut self, r: [f32; 4], radius: f32) {
+        self.rect = Some((r, radius));
     }
     /// Applies a theme or preset change.
     pub fn restyle(&mut self, params: GlassParams, palette: Palette) {
@@ -209,11 +218,12 @@ impl Panel {
     pub fn render(&mut self, overlay: impl FnOnce(&ID2D1DeviceContext) -> Result<()>) -> Result<()> {
         let (w, h) = self.surface.size;
         let m = metrics::SHADOW_MARGIN as f32;
-        let rect = [m, m, w as f32 - 2.0 * m, h as f32 - 2.0 * m];
+        let rect = self.rect.map_or([m, m, w as f32 - 2.0 * m, h as f32 - 2.0 * m], |r| r.0);
         let r = self.region()?;
         let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         let k = (metrics::SHADOW_MARGIN - BLEED) as f32;
-        let pl = Placement { rect, origin: (-k, -k), region: (rw, rh) };
+        let radius = self.rect.map_or(metrics::RADIUS_PANEL, |r| r.1);
+        let pl = Placement { rect, radius, origin: (-k, -k), region: (rw, rh) };
         // UI-only frames reuse the cached blur.
         if !self.blurred {
             self.refresh()?;

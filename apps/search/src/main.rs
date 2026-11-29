@@ -2,34 +2,28 @@
 //! Spotlight-inspired search. Runs hidden and is toggled by a global hotkey.
 //! search [--safe] [--show] [--quit] [--stats FILE] [--data DIR]
 mod a11y;
-mod edit;
-mod shell;
 
-use edit::{Edit, Utf16};
 use glass_engine::panel::Panel;
 use platform_windows::{ComApartment, Handle, ms_since, qpc};
 use search_engine::{Config, Engine, Hit, Kind, Part, Reply};
 use serde::{Deserialize, Serialize};
-use shell::Action;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use theme::{Preset, metrics};
+use ui::clip::{copy, paste};
+use ui::edit::{Edit, Utf16};
+use ui::shell::{self, Action};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
-use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -191,15 +185,15 @@ impl App {
             // SAFETY: balanced clip.
             unsafe { dc.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED) };
             let l = c.text.layout(2, Font::Search, &edit.text, 10_000.0, FIELD)?;
-            let caret = hit_x(&l, &edit.text, edit.caret)?;
+            let caret = ui::hit_x(&l, &edit.text, edit.caret)?;
             let scroll = (caret - (WIDTH - 90.0)).max(0.0);
             let (a, b) = edit.selection();
             if a != b {
-                let (xa, xb) = (hit_x(&l, &edit.text, a)?, hit_x(&l, &edit.text, b)?);
+                let (xa, xb) = (ui::hit_x(&l, &edit.text, a)?, ui::hit_x(&l, &edit.text, b)?);
                 c.rrect(rect(area.left + xa - scroll, m + 16.0, xb - xa, 32.0), 3.0, look.accent, 0.35)?;
             }
             if let Some((a, b)) = edit.composing() {
-                let (xa, xb) = (hit_x(&l, &edit.text, a)?, hit_x(&l, &edit.text, b)?);
+                let (xa, xb) = (ui::hit_x(&l, &edit.text, a)?, ui::hit_x(&l, &edit.text, b)?);
                 c.rrect(rect(area.left + xa - scroll, m + 46.0, xb - xa, 1.0), 0.0, pal.text, 1.0)?;
             }
             if edit.text.is_empty() {
@@ -452,14 +446,6 @@ fn footer(h: Option<&Hit>, e: &Engine, hotkey: &str) -> String {
     s
 }
 
-fn hit_x(l: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout, t: &str, at: usize) -> Result<f32> {
-    let pos = t[..at].encode_utf16().count() as u32;
-    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-    // SAFETY: out params.
-    unsafe { l.HitTestTextPosition(pos, false, &mut x, &mut y, &mut m)? };
-    Ok(x)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn icon(
     c: &mut Canvas,
@@ -493,66 +479,6 @@ fn icon(
     }
     c.label(200 + i as u64, Font::Glyph, glyph, rect(r.left + 7.0, r.top, 30.0, 32.0), fg)?;
     Ok(())
-}
-
-fn ime(h: HWND, what: IME_COMPOSITION_STRING) -> String {
-    // SAFETY: two-call sizing; context released.
-    unsafe {
-        let c = ImmGetContext(h);
-        let n = ImmGetCompositionStringW(c, what, None, 0).max(0) as usize;
-        let mut b = vec![0u16; n / 2];
-        if n > 0 {
-            ImmGetCompositionStringW(c, what, Some(b.as_mut_ptr().cast()), n as u32);
-        }
-        let _ = ImmReleaseContext(h, c);
-        String::from_utf16_lossy(&b)
-    }
-}
-
-fn copy(h: HWND, s: &str) {
-    if s.is_empty() {
-        return;
-    }
-    let w = platform_windows::wide(s);
-    // SAFETY: ownership of the global block passes to the clipboard on success.
-    unsafe {
-        if OpenClipboard(Some(h)).is_err() {
-            return;
-        }
-        let _ = EmptyClipboard();
-        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
-            let p = GlobalLock(g) as *mut u16;
-            if !p.is_null() {
-                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-                let _ = GlobalUnlock(g);
-                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(g.0))).is_err() {
-                    let _ = GlobalFree(Some(g));
-                }
-            }
-        }
-        let _ = CloseClipboard();
-    }
-}
-
-fn paste(h: HWND) -> Option<String> {
-    // SAFETY: clipboard memory is locked while read and bounded by GlobalSize.
-    unsafe {
-        OpenClipboard(Some(h)).ok()?;
-        let r = (|| {
-            let d = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
-            let g = HGLOBAL(d.0);
-            let p = GlobalLock(g) as *const u16;
-            if p.is_null() {
-                return None;
-            }
-            let n = (GlobalSize(g) / 2).min(1000);
-            let s = platform_windows::from_wide(std::slice::from_raw_parts(p, n));
-            let _ = GlobalUnlock(g);
-            Some(s)
-        })();
-        let _ = CloseClipboard();
-        r
-    }
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -591,24 +517,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             return unsafe { DefWindowProcW(h, m, w, LPARAM(l.0 & !0x8000_0000)) };
         }
         WM_IME_STARTCOMPOSITION => {}
-        WM_IME_COMPOSITION => {
-            with(|a| {
-                let before = a.edit.text.clone();
-                if l.0 as u32 & GCS_RESULTSTR.0 != 0 {
-                    a.edit.commit(&ime(h, GCS_RESULTSTR));
-                }
-                if l.0 as u32 & GCS_COMPSTR.0 != 0 {
-                    a.edit.compose(&ime(h, GCS_COMPSTR));
-                }
-                if a.edit.text != before { a.changed() } else { a.draw() }
-            });
-        }
-        WM_IME_ENDCOMPOSITION => {
-            with(|a| {
-                let before = a.edit.text.clone();
-                a.edit.compose("");
-                if a.edit.text != before { a.changed() } else { a.draw() }
-            });
+        WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+            with(|a| if ui::ime::apply(h, m, l, &mut a.edit) { a.changed() } else { a.draw() });
         }
         WM_CHAR => {
             with(|a| {

@@ -53,7 +53,12 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
         // SAFETY: pixel buffer covers the box.
         unsafe { g.ctx.UpdateSubresource(&src.tex, 0, Some(&b), px.as_ptr().cast(), w * 4, 0) };
         let dst = Tex::target(&g.dev, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let pl = Placement { rect: [0.0, 0.0, w as f32, h as f32], origin: (0.0, 0.0), region: (w as f32, h as f32) };
+        let pl = Placement {
+            rect: [0.0, 0.0, w as f32, h as f32],
+            radius: 24.0,
+            origin: (0.0, 0.0),
+            region: (w as f32, h as f32),
+        };
         let case = format!("offscreen-{w}x{h}");
         for p in [Preset::NoEffects, Preset::Balanced, Preset::Quality, Preset::Ultra] {
             let prm = p.params();

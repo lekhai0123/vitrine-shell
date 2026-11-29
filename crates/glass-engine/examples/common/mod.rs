@@ -45,7 +45,12 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
     let b = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
     let dst = Tex::target(&g.dev, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
     let mf = m as f32;
-    let pl = Placement { rect: [mf, mf, 640.0, 132.0], origin: (0.0, 0.0), region: (w as f32, h as f32) };
+    let pl = Placement {
+        rect: [mf, mf, 640.0, 132.0],
+        radius: metrics::RADIUS_PANEL,
+        origin: (0.0, 0.0),
+        region: (w as f32, h as f32),
+    };
     // SAFETY: buffers match the texture sizes; staging texture mapped and unmapped.
     unsafe {
         g.ctx.UpdateSubresource(&src.tex, 0, Some(&b), px.as_ptr().cast(), w * 4, 0);

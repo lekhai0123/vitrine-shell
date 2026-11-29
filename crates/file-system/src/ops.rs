@@ -1,0 +1,449 @@
+//! Shell file operations (IFileOperation: native progress, conflict and elevation dialogs) with an
+//! undo journal built from what the shell reports it actually did.
+use crate::fail;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::*;
+use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR, Ref, Result, implement};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Copy {
+        items: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    Move {
+        items: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    Rename {
+        item: PathBuf,
+        name: String,
+    },
+    /// To the Recycle Bin when `recycle`, otherwise permanently.
+    Delete {
+        items: Vec<PathBuf>,
+        recycle: bool,
+    },
+    NewFolder {
+        dir: PathBuf,
+        name: String,
+    },
+    /// Recycle-bin file back to its original location.
+    Restore {
+        from: PathBuf,
+        to: PathBuf,
+    },
+}
+
+/// What really happened to one item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Done {
+    Created(PathBuf),
+    Moved { from: PathBuf, to: PathBuf },
+    Recycled { original: PathBuf, bin: PathBuf },
+    Gone,
+}
+
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub done: Vec<Done>,
+    pub aborted: bool,
+    /// Items that failed although the operation as a whole continued.
+    pub failed: usize,
+}
+
+impl Outcome {
+    /// Operations that revert this outcome, or `None` when something cannot be reverted.
+    pub fn inverse(&self) -> Option<Vec<Op>> {
+        let mut out = vec![];
+        let mut created = vec![];
+        for d in self.done.iter().rev() {
+            match d {
+                Done::Created(p) => created.push(p.clone()),
+                Done::Moved { from, to } if from.parent() == to.parent() => {
+                    out.push(Op::Rename { item: to.clone(), name: from.file_name()?.to_string_lossy().into_owned() })
+                }
+                Done::Moved { from, to } if from.file_name() == to.file_name() => {
+                    out.push(Op::Move { items: vec![to.clone()], to: from.parent()?.into() })
+                }
+                Done::Moved { from, to } => out.push(Op::Restore { from: to.clone(), to: from.clone() }),
+                Done::Recycled { original, bin } => out.push(Op::Restore { from: bin.clone(), to: original.clone() }),
+                Done::Gone => return None,
+            }
+        }
+        if !created.is_empty() {
+            // Undoing a copy goes to the Recycle Bin, never permanent.
+            out.push(Op::Delete { items: created, recycle: true });
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+fn path_of(i: Ref<IShellItem>) -> Option<PathBuf> {
+    let i = i.ok().ok()?;
+    // SAFETY: shell string freed once.
+    unsafe {
+        let p: PWSTR = i.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s.map(Into::into)
+    }
+}
+
+fn join(dir: Ref<IShellItem>, name: &PCWSTR) -> Option<PathBuf> {
+    // SAFETY: shell-provided NUL-terminated name.
+    let n = if name.is_null() { String::new() } else { unsafe { name.to_string().ok()? } };
+    (!n.is_empty()).then_some(path_of(dir)?.join(n))
+}
+
+#[implement(IFileOperationProgressSink)]
+struct Sink(Arc<Mutex<Outcome>>);
+
+impl Sink_Impl {
+    fn note(&self, hr: HRESULT, d: Option<Done>) -> Result<()> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match (hr.is_ok(), d) {
+            (true, Some(d)) => g.done.push(d),
+            (true, None) => g.done.push(Done::Gone),
+            (false, _) => g.failed += 1,
+        }
+        Ok(())
+    }
+}
+
+#[allow(non_snake_case, clippy::too_many_arguments)]
+impl IFileOperationProgressSink_Impl for Sink_Impl {
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
+        let d = path_of(item).zip(path_of(new)).map(|(from, to)| Done::Moved { from, to });
+        self.note(hr, d)
+    }
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        dir: Ref<IShellItem>,
+        name: &PCWSTR,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
+        let to = path_of(new).or_else(|| join(dir, name));
+        self.note(hr, path_of(item).zip(to).map(|(from, to)| Done::Moved { from, to }))
+    }
+    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        dir: Ref<IShellItem>,
+        name: &PCWSTR,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
+        // A "replace" also reports here: undo would recycle the replacement, the old file is gone.
+        self.note(hr, path_of(new).or_else(|| join(dir, name)).map(Done::Created))
+    }
+    fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+        let d = path_of(item).zip(path_of(new)).map(|(original, bin)| Done::Recycled { original, bin });
+        self.note(hr, d)
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        dir: Ref<IShellItem>,
+        name: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
+        self.note(hr, path_of(new).or_else(|| join(dir, name)).map(Done::Created))
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub fn item(p: &Path) -> Result<IShellItem> {
+    // The shell parser rejects forward slashes.
+    let s = p.to_string_lossy().replace('/', "\\");
+    // SAFETY: NUL-terminated string.
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(s), None) }
+}
+
+/// Performs `ops` as one shell operation. STA thread required. `quiet` suppresses all dialogs and is
+/// meant for tests and undo of already confirmed work.
+pub fn perform(ops: &[Op], owner: Option<HWND>, quiet: bool) -> Result<Outcome> {
+    let state = Arc::new(Mutex::new(Outcome::default()));
+    // SAFETY: COM calls on the creating apartment.
+    let aborted = unsafe {
+        let f: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        let recycle = ops.iter().any(|o| matches!(o, Op::Delete { recycle: true, .. }));
+        let permanent = ops.iter().any(|o| matches!(o, Op::Delete { recycle: false, .. }));
+        if recycle && permanent {
+            // The flag is per operation set; mixing would silently change one of them.
+            return Err(fail());
+        }
+        let mut flags = FOF_NOCONFIRMMKDIR;
+        if quiet {
+            flags |= FOF_NO_UI;
+        } else if permanent {
+            flags |= FOF_WANTNUKEWARNING;
+        }
+        if recycle {
+            // RECYCLEONDELETE fails instead of deleting when the volume has no Recycle Bin.
+            flags |= FOFX_RECYCLEONDELETE;
+            if !quiet {
+                flags |= FOF_WANTNUKEWARNING;
+            }
+        }
+        f.SetOperationFlags(flags)?;
+        if let Some(h) = owner {
+            f.SetOwnerWindow(h)?;
+        }
+        let sink: IFileOperationProgressSink = Sink(state.clone()).into();
+        f.Advise(&sink)?;
+        for o in ops {
+            match o {
+                Op::Copy { items, to } => {
+                    let t = item(to)?;
+                    for p in items {
+                        // Copy next to itself: let the shell pick "name - Copy".
+                        let same = p.parent() == Some(to.as_path());
+                        let name = same.then(|| HSTRING::from(copy_name(p)));
+                        match &name {
+                            Some(n) => f.CopyItem(&item(p)?, &t, n, None)?,
+                            None => f.CopyItem(&item(p)?, &t, None, None)?,
+                        }
+                    }
+                }
+                Op::Move { items, to } => {
+                    let t = item(to)?;
+                    for p in items {
+                        f.MoveItem(&item(p)?, &t, None, None)?;
+                    }
+                }
+                Op::Rename { item: p, name } => f.RenameItem(&item(p)?, &HSTRING::from(name.as_str()), None)?,
+                Op::Delete { items, .. } => {
+                    for p in items {
+                        f.DeleteItem(&item(p)?, None)?;
+                    }
+                }
+                Op::NewFolder { dir, name } => {
+                    f.NewItem(&item(dir)?, 0x10, &HSTRING::from(name.as_str()), None, None)?
+                }
+                Op::Restore { from, to } => {
+                    let (Some(d), Some(n)) = (to.parent(), to.file_name()) else { return Err(fail()) };
+                    f.MoveItem(&item(from)?, &item(d)?, &HSTRING::from(n), None)?;
+                }
+            }
+        }
+        // E_ABORT-style failures still leave a partial, recorded outcome.
+        let r = f.PerformOperations();
+        let aborted = f.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool());
+        if let Err(e) = r
+            && !aborted
+            && state.lock().is_ok_and(|s| s.done.is_empty() && s.failed == 0)
+        {
+            return Err(e);
+        }
+        aborted
+    };
+    let mut out = std::mem::take(&mut *state.lock().unwrap_or_else(|e| e.into_inner()));
+    out.aborted = aborted;
+    Ok(out)
+}
+
+fn copy_name(p: &Path) -> String {
+    let dir = p.parent().unwrap_or(Path::new(""));
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !p.is_dir() => (s.to_string(), format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (1..)
+        .map(|i| if i == 1 { format!("{stem} - Copy{ext}") } else { format!("{stem} - Copy ({i}){ext}") })
+        .find(|n| std::fs::symlink_metadata(dir.join(n)).is_err())
+        .unwrap_or(stem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_windows::ComApartment;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("vitrine-ops-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            for s in ["a", "b"] {
+                std::fs::create_dir_all(d.join(s)).unwrap();
+            }
+            for f in ["một.txt", "hai 二.bin"] {
+                std::fs::write(d.join("a").join(f), f).unwrap();
+            }
+            Self(d)
+        }
+        fn tree(&self) -> Vec<(String, String)> {
+            let mut v = vec![];
+            let mut todo = vec![self.0.clone()];
+            while let Some(d) = todo.pop() {
+                for e in std::fs::read_dir(d).unwrap().flatten() {
+                    let p = e.path();
+                    let rel = p.strip_prefix(&self.0).unwrap().to_string_lossy().into_owned();
+                    if p.is_dir() {
+                        v.push((rel, "<dir>".into()));
+                        todo.push(p);
+                    } else {
+                        v.push((rel, std::fs::read_to_string(&p).unwrap()));
+                    }
+                }
+            }
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn com() -> ComApartment {
+        ComApartment::new(COINIT_APARTMENTTHREADED).unwrap()
+    }
+    fn items(d: &Dir) -> Vec<PathBuf> {
+        ["một.txt", "hai 二.bin"].map(|f| d.0.join("a").join(f)).to_vec()
+    }
+    fn round_trip(tag: &str, op: impl Fn(&Dir) -> Op, check: impl Fn(&Dir)) {
+        let _c = com();
+        let d = Dir::new(tag);
+        let before = d.tree();
+        let o = perform(&[op(&d)], None, true).unwrap();
+        assert!(!o.aborted && o.failed == 0, "{o:?}");
+        check(&d);
+        let undo = o.inverse().expect("invertible");
+        let u = perform(&undo, None, true).unwrap();
+        assert!(!u.aborted && u.failed == 0, "{u:?}");
+        assert_eq!(d.tree(), before);
+    }
+
+    #[test]
+    fn move_and_undo() {
+        round_trip(
+            "mv",
+            |d| Op::Move { items: items(d), to: d.0.join("b") },
+            |d| {
+                assert_eq!(std::fs::read_to_string(d.0.join("b/hai 二.bin")).unwrap(), "hai 二.bin");
+                assert_eq!(std::fs::read_dir(d.0.join("a")).unwrap().count(), 0);
+            },
+        );
+    }
+    #[test]
+    fn copy_and_undo() {
+        round_trip(
+            "cp",
+            |d| Op::Copy { items: items(d), to: d.0.join("b") },
+            |d| {
+                assert_eq!(std::fs::read_to_string(d.0.join("b/một.txt")).unwrap(), "một.txt");
+                assert_eq!(std::fs::read_dir(d.0.join("a")).unwrap().count(), 2);
+            },
+        );
+    }
+    #[test]
+    fn copy_beside_itself() {
+        round_trip(
+            "dup",
+            |d| Op::Copy { items: vec![d.0.join("a/một.txt")], to: d.0.join("a") },
+            |d| {
+                assert_eq!(std::fs::read_to_string(d.0.join("a/một - Copy.txt")).unwrap(), "một.txt");
+            },
+        );
+    }
+    #[test]
+    fn rename_and_undo() {
+        round_trip(
+            "rn",
+            |d| Op::Rename { item: d.0.join("a/một.txt"), name: "đổi.txt".into() },
+            |d| {
+                assert!(d.0.join("a/đổi.txt").exists() && !d.0.join("a/một.txt").exists());
+            },
+        );
+    }
+    #[test]
+    fn new_folder_and_undo() {
+        round_trip(
+            "new",
+            |d| Op::NewFolder { dir: d.0.clone(), name: "Thư mục".into() },
+            |d| {
+                assert!(d.0.join("Thư mục").is_dir());
+            },
+        );
+    }
+    /// Uses the real Recycle Bin, then restores, so nothing is left behind.
+    #[test]
+    fn recycle_and_undo() {
+        round_trip(
+            "del",
+            |d| Op::Delete { items: items(d), recycle: true },
+            |d| {
+                assert_eq!(std::fs::read_dir(d.0.join("a")).unwrap().count(), 0);
+            },
+        );
+    }
+    #[test]
+    fn permanent_delete_is_not_undoable() {
+        let _c = com();
+        let d = Dir::new("perm");
+        let o = perform(&[Op::Delete { items: items(&d), recycle: false }], None, true).unwrap();
+        assert_eq!(std::fs::read_dir(d.0.join("a")).unwrap().count(), 0);
+        assert!(o.inverse().is_none(), "{o:?}");
+    }
+    #[test]
+    fn missing_source_is_an_error() {
+        let _c = com();
+        let d = Dir::new("miss");
+        assert!(perform(&[Op::Move { items: vec![d.0.join("nope")], to: d.0.join("b") }], None, true).is_err());
+        let mixed = [Op::Delete { items: items(&d), recycle: true }, Op::Delete { items: items(&d), recycle: false }];
+        assert!(perform(&mixed, None, true).is_err());
+        assert_eq!(std::fs::read_dir(d.0.join("a")).unwrap().count(), 2);
+    }
+}

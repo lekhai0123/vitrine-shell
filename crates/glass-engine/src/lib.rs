@@ -162,6 +162,7 @@ pub struct Glass {
 pub struct Placement {
     /// x, y, w, h inside the target.
     pub rect: [f32; 4],
+    pub radius: f32,
     /// Target origin relative to the region origin, and region size.
     pub origin: (f32, f32),
     pub region: (f32, f32),
@@ -346,7 +347,7 @@ impl Glass {
             rect: pl.rect,
             map: [1.0 / pl.region.0, 1.0 / pl.region.1, pl.origin.0 / pl.region.0, pl.origin.1 / pl.region.1],
             tint: [t[0], t[1], t[2], strength],
-            lens: [metrics::RADIUS_PANEL, p.edge_px, p.refraction_px, p.chroma_px],
+            lens: [pl.radius, p.edge_px, p.refraction_px, p.chroma_px],
             look: [p.highlight, pal.shadow, metrics::SHADOW_SIGMA, p.noise],
             misc: [-0.6, -0.8, p.saturation, pal.luminance_limit()],
             texel: [0.0; 4],
