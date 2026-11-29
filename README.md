@@ -1,7 +1,7 @@
 # Vitrine
 
 Bộ giao diện Windows native bằng Rust, lấy cảm hứng từ macOS, chạy song song với shell gốc.
-Không thay thế shell, không sửa Registry, không cần quyền Administrator.
+Không thay thế shell, không cần quyền Administrator. Tùy chọn ẩn taskbar (mặc định tắt) dùng trạng thái auto-hide của Windows và hoàn tác được.
 
 ## Trạng thái
 
@@ -33,9 +33,9 @@ cargo test --release --workspace
 .\target\release\vitrine.exe --safe     # không kính, không capture
 ```
 
-**Ctrl+Alt+Shift+Q**: phím khẩn cấp, tắt toàn bộ Vitrine. Taskbar và Explorer gốc luôn còn nguyên.
+**Ctrl+Alt+Shift+Q**: phím khẩn cấp, tắt toàn bộ Vitrine. Explorer gốc luôn còn nguyên; taskbar nếu đang bị ẩn sẽ hiện lại.
 Component crash 3 lần trong một phút thì chuyển sang safe mode, thêm 3 lần nữa thì dừng. Nhật ký: `%LOCALAPPDATA%\Vitrine\vitrine.log`.
-Không có gì tự chạy cùng Windows.
+Không có gì tự chạy cùng Windows, trừ khi bật Settings > General > Start with Windows (một shortcut trong thư mục Startup).
 
 ### Tùy chỉnh giao diện
 
@@ -45,8 +45,38 @@ bo góc, chất lượng, sáng/tối, màu nhấn, kích thước/phóng to/v�
 
 ### Dock
 
-Bấm để mở, chuyển hoặc thu nhỏ; bấm lại để xoay vòng cửa sổ; Shift+bấm hoặc chuột giữa mở cửa sổ mới; giữ chuột để xem trước;
-kéo để sắp xếp; chuột phải để ghim. Lần đầu chạy, Dock đọc danh sách đã ghim trên taskbar (chỉ đọc).
+Bấm để mở, chuyển hoặc thu nhỏ; bấm lại để xoay vòng cửa sổ; Shift+bấm hoặc chuột giữa mở cửa sổ mới; cuộn chuột trên icon để
+đi qua các cửa sổ; dừng chuột để xem trước; kéo để sắp xếp, kéo ra ngoài để bỏ ghim. Thư mục ghim mở dạng stack (16 mục mới nhất).
+Thả file lên app để mở bằng app đó, lên thư mục để chuyển vào (Ctrl: sao chép), lên Thùng rác để xóa; thả exe, lnk hoặc thư mục
+vào khoảng trống giữa các nhóm icon để ghim.
+
+**Ẩn taskbar Windows** (mặc định tắt): Settings > Dock > Hide Windows taskbar, hoặc chuột phải trên Dock. Cách làm: bật auto-hide
+chính thức rồi ẩn cửa sổ taskbar. Explorer không bị sửa, Start menu vẫn mở bằng phím Win. Khi taskbar ẩn, **khay hệ thống không
+truy cập được**; chọn Show Windows taskbar để lấy lại.
+Trạng thái cũ được ghi trước khi đổi; tiến trình canh trả taskbar về khi Dock thoát, crash hoặc bị kill. Nếu cả hai cùng bị kill:
+`dock.exe --restore-taskbar`, hoặc mở lại Dock khi đã tắt tùy chọn. Màn hình phụ giữ taskbar riêng.
+
+### Menu Bar
+
+Vùng trạng thái mở **Control Center**: mạng, giữ máy thức, micro, sáng/tối, âm lượng chung và từng app, media đang phát, chụp màn hình,
+khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút mở thông báo Windows. Menu góc trái có ngủ, đăng xuất, khởi động lại, tắt máy.
+
+### Overview, Launchpad, góc nóng
+
+| Phím | Việc |
+|---|---|
+| Ctrl+Alt+Up / Down | Mọi cửa sổ / cửa sổ của app hiện tại |
+| Ctrl+Alt+A | Launchpad (gõ để lọc, chuột phải để ghim vào Dock) |
+| Ctrl+Alt+D | Hiện desktop |
+
+Góc nóng đặt trong Settings > Corners, mặc định tắt. Phím tắt và góc nóng chỉ hoạt động khi Dock đang chạy.
+
+### Explorer: tính năng thêm
+
+Space: Quick Look. F2 khi chọn nhiều mục: đổi tên hàng loạt, xem trước ngay trong danh sách, Ctrl+Z hoàn tác. Ctrl+Alt+1..7: thẻ màu
+(0 để bỏ); lưu ở `tags.json`, không sửa file được gắn thẻ. Kéo ở vùng trống hoặc cột ngoài tên: chọn bằng khung. Ctrl+Shift+T: mở lại tab.
+Ctrl+Shift+C: chép đường dẫn. F4: terminal. Bảng thông tin và Quick Look đếm dung lượng thư mục.
+
 
 ```powershell
 .\target\release\inspector.exe --out reports
@@ -75,10 +105,10 @@ thuộc tính dùng hộp thoại của Windows; chọn bằng cách quét chu�
 ### Giới hạn của Dock và Menu Bar
 
 - Chỉ màn hình chính. System tray và thông báo vẫn ở taskbar gốc; Dock chỉ báo cửa sổ nhấp nháy.
-- Dock chưa có UI Automation: screen reader chưa đọc được icon.
+- Đã có UI Automation cho icon Dock và mục Explorer; Control Center, Launchpad, Overview chưa có. Chưa thử với Narrator/NVDA.
 - Menu Bar giữ chỗ ở đỉnh màn hình bằng AppBar (tắt được). Không tái tạo menu của từng ứng dụng.
-- Nhịp khung khi phóng to: trung vị 16,6 ms nhưng P99 khoảng 48 ms, do cửa sổ đổi kích thước khi con trỏ vào.
-- Chưa thử: kéo sắp xếp, xem trước cửa sổ, Dock ở cạnh trái/phải, ẩn thông minh, fullscreen, pin laptop, đổi thiết bị âm thanh.
+- Nhịp khung khi rê chuột: P50 16,6, P99 18–20 ms (n ≈ 645). Khi vừa rê vừa đổi cửa sổ: P99 42 ms (n = 96).
+- Chưa thử: đa màn hình, sleep/resume, RDP, DPI khác 100%, explorer.exe khởi động lại khi taskbar đang ẩn, tắt/khởi động lại máy từ menu, media đang phát, mixer (máy không có thiết bị ra âm thanh), pin laptop.
 
 ## Baseline gốc
 

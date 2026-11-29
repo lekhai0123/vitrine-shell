@@ -30,10 +30,16 @@ type Set = fn(&mut Appearance, f32);
 
 /// One control. Choices and toggles use the index as their value.
 enum Kind {
-    Slider { min: f32, max: f32, unit: &'static str },
+    Slider {
+        min: f32,
+        max: f32,
+        unit: &'static str,
+    },
     Choice(&'static [&'static str]),
     Toggle,
     Swatches,
+    /// Does something; has no value.
+    Button(&'static str),
 }
 
 struct Row {
@@ -50,6 +56,34 @@ fn corner(a: &Appearance, i: usize) -> f32 {
 }
 fn set_corner(a: &mut Appearance, i: usize, v: f32) {
     a.corners[i] = Corner::ALL[(v as usize).min(Corner::ALL.len() - 1)];
+}
+
+/// Our shortcut in the user's Startup folder; no registry entry is made.
+fn startup_link() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
+        .join("Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Vitrine.lnk")
+}
+fn set_startup(on: bool) {
+    let link = startup_link();
+    if !on {
+        let _ = std::fs::remove_file(link);
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    let exe = me.with_file_name("vitrine.exe");
+    // SAFETY: COM on the UI thread; strings live for the calls.
+    unsafe {
+        use windows::Win32::System::Com::*;
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        let _ = (|| -> Result<()> {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            l.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            if let Some(d) = exe.parent() {
+                l.SetWorkingDirectory(&HSTRING::from(d.as_os_str()))?;
+            }
+            l.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+        })();
+    }
 }
 
 const fn pct() -> Kind {
@@ -159,6 +193,31 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                     v > 0.5),
                 row!("Show seconds", Kind::Toggle, |a| a.bar_seconds as u8 as f32, |a, v| a.bar_seconds = v > 0.5),
                 row!("Show CPU and memory", Kind::Toggle, |a| a.bar_system as u8 as f32, |a, v| a.bar_system = v > 0.5),
+            ],
+        ),
+        (
+            "General",
+            "\u{E713}",
+            vec![
+                row!("Start with Windows", Kind::Toggle, |_| startup_link().exists() as u8 as f32, |_, v| set_startup(
+                    v > 0.5
+                )),
+                row!("Start Vitrine now", Kind::Button("Start"), |_| 0.0, |_, _| ui::appearance::launch(
+                    "vitrine.exe",
+                    &[]
+                )),
+                row!("Quit Vitrine", Kind::Button("Quit"), |_| 0.0, |_, _| ui::appearance::launch(
+                    "vitrine.exe",
+                    &["--quit"]
+                )),
+                row!("Windows taskbar", Kind::Button("Bring it back"), |_| 0.0, |a, _| {
+                    a.replace_taskbar = false;
+                    ui::appearance::launch("dock.exe", &["--restore-taskbar"]);
+                }),
+                row!("Log and settings files", Kind::Button("Open folder"), |_| 0.0, |_, _| ui::appearance::launch(
+                    "vitrine-explorer.exe",
+                    &[&ui::appearance::data_dir().to_string_lossy()]
+                )),
             ],
         ),
     ]
@@ -279,6 +338,7 @@ impl App {
                 let v = (r.get)(&self.ap);
                 self.change(i, 1.0 - v, true);
             }
+            Kind::Button(_) if (cx..cx + 150.0).contains(&x) => self.change(i, 1.0, true),
             Kind::Swatches if x >= cx => {
                 let k = ((x - cx) / 38.0) as usize;
                 if k < SWATCHES.len() {
@@ -318,6 +378,10 @@ impl App {
                 self.dirty();
                 return true;
             }
+            VK_SPACE | VK_RETURN if matches!(r.kind, Kind::Button(_)) => {
+                self.change(self.focus, 1.0, true);
+                return true;
+            }
             VK_SPACE if matches!(r.kind, Kind::Toggle) => {
                 self.change(self.focus, 1.0 - v, true);
                 return true;
@@ -328,6 +392,7 @@ impl App {
         match r.kind {
             Kind::Slider { min, max, .. } => self.change(i, (v + d * (max - min) / 20.0).clamp(min, max), true),
             Kind::Choice(o) => self.change(i, (v + d).clamp(0.0, o.len() as f32 - 1.0), true),
+            Kind::Button(_) => {}
             Kind::Toggle => self.change(i, if d > 0.0 { 1.0 } else { 0.0 }, true),
             Kind::Swatches => {
                 self.change(i, (v + d).clamp(0.0, SWATCHES.len() as f32 - 1.0), true);
@@ -432,6 +497,17 @@ impl App {
                         c.rrect(rect(cx, y + 11.0, 42.0, 24.0), 12.0, col, a)?;
                         c.rrect(rect(cx + if on { 20.0 } else { 2.0 }, y + 13.0, 20.0, 20.0), 10.0, [1.0; 3], 1.0)?;
                     }
+                    Kind::Button(n) => {
+                        c.rrect(rect(cx, y + 8.0, 150.0, ROW - 16.0), 9.0, fg, 0.10)?;
+                        let tw = c.measure(slot + 1, Font::Body, n)?;
+                        c.label(
+                            slot + 1,
+                            Font::Body,
+                            n,
+                            rect(cx + (150.0 - tw) / 2.0, y + 8.0, 140.0, ROW - 16.0),
+                            fg,
+                        )?;
+                    }
                     Kind::Swatches => {
                         for (k, sw) in SWATCHES.iter().enumerate() {
                             let x = cx + k as f32 * 38.0;
@@ -445,6 +521,19 @@ impl App {
                             }
                         }
                     }
+                }
+            }
+            if *name == "Corners" {
+                for (k, t) in [
+                    "All: every window   App: windows of the current app   Pad: Launchpad",
+                    "Find: Search   Desk: show desktop   Lock: lock the screen",
+                    "Shortcuts: Ctrl+Alt with Up (all), Down (app), A (Launchpad), D (desktop)",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = App::top(rows.len()) + 14.0 + k as f32 * 22.0;
+                    c.label(60 + k as u64, Font::Small, t, rect(SIDE + 36.0, y, W - SIDE - 60.0, 22.0), dim)?;
                 }
             }
             if !error.is_empty() {
@@ -516,6 +605,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_KEYDOWN => {
             with(|a| a.key(VIRTUAL_KEY(w.0 as u16)));
+        }
+        // The dock menu or Control Center changed something: keep it when we save next.
+        _ if m == ui::appearance::changed() => {
+            with(|a| {
+                if a.drag.is_none() && !a.unsaved {
+                    a.ap = ui::appearance::load();
+                    a.look = Look::current();
+                    a.dirty();
+                }
+            });
         }
         WM_SETTINGCHANGE => {
             with(|a| {
@@ -629,13 +728,22 @@ fn main() {
 mod tests {
     use super::*;
     #[test]
-    fn every_control_round_trips() {
+    fn every_section_fits() {
         for (name, _, rows) in sections() {
+            assert!(App::top(rows.len()) + 8.0 < H, "{name}");
+        }
+        assert!(56.0 + sections().len() as f32 * 38.0 < H - 52.0);
+    }
+    #[test]
+    fn every_control_round_trips() {
+        // "General" acts on the system instead of the settings file.
+        for (name, _, rows) in sections().into_iter().filter(|s| s.0 != "General") {
             for r in rows {
                 let values: Vec<f32> = match r.kind {
                     Kind::Slider { min, max, .. } => vec![min, (min + max) / 2.0, max],
                     Kind::Choice(o) => (0..o.len()).map(|i| i as f32).collect(),
                     Kind::Toggle => vec![0.0, 1.0],
+                    Kind::Button(_) => vec![],
                     Kind::Swatches => (0..SWATCHES.len()).map(|i| i as f32).collect(),
                 };
                 for v in values {
