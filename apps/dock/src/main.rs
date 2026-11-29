@@ -40,6 +40,9 @@ const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
 const T_HOVER: usize = 2;
 const T_LEAVE: usize = 3;
+const T_VISIBLE: usize = 4;
+/// Thickness of the strip that reveals a hidden dock, physical pixels.
+const STRIP: i32 = 3;
 /// Transparent border for the shadow.
 const M: f32 = 18.0;
 const EDGE_GAP: f32 = 6.0;
@@ -72,8 +75,11 @@ struct Dock {
     /// 0 = shown, 1 = hidden behind the screen edge.
     slide: Spring,
     last: f64,
-    /// Window is in its enlarged (magnified) geometry.
+    /// The window accepts input in the whole magnified area.
     big: bool,
+    region: Option<[i32; 4]>,
+    /// A visibility check is already scheduled.
+    checking: bool,
     fullscreen: bool,
     foreground: isize,
     attention: HashSet<isize>,
@@ -104,6 +110,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, 
     // SAFETY: own window; read-only query.
     unsafe {
         let structural = (EVENT_OBJECT_CREATE..=EVENT_OBJECT_HIDE).contains(&e) || e == EVENT_OBJECT_NAMECHANGE;
+        if e == EVENT_OBJECT_LOCATIONCHANGE && GetForegroundWindow() != h {
+            return;
+        }
         if structural && e != EVENT_OBJECT_DESTROY && GetAncestor(h, GA_ROOT) != h {
             return;
         }
@@ -161,7 +170,7 @@ impl Dock {
         self.base() * (self.look.ap.dock_zoom - 1.0) + LABEL
     }
 
-    /// Window size along (main, cross), logical.
+    /// Size along (main, cross), logical: at rest, or the fixed window size.
     fn extent(&self, big: bool) -> (f32, f32) {
         let k = self.kinds();
         let len = if big {
@@ -171,31 +180,71 @@ impl Dock {
         };
         (len + 2.0 * M, self.thickness() + M + EDGE_GAP + if big { self.overflow() } else { M })
     }
+    /// Physical (x, y, w, h) inside the window, `main` centred, starting at the screen edge.
+    fn strip(&self, main: f32, cross: f32) -> [i32; 4] {
+        let (w, h) = self.panel.size();
+        let (w, h) = (w as i32, h as i32);
+        let (main, cross) = ((main * self.scale).round() as i32, (cross * self.scale).round() as i32);
+        match self.edge() {
+            Edge::Bottom => [(w - main) / 2, h - cross, main, cross],
+            Edge::Left => [0, (h - main) / 2, cross, main],
+            Edge::Right => [w - cross, (h - main) / 2, cross, main],
+        }
+    }
 
-    /// Applies the geometry for the current state, including the slide offset.
+    /// Places the window. Its size does not depend on the state: resizing the swap chain in the middle
+    /// of an animation drops frames. What the state changes is the window region.
     fn place(&mut self) -> Result<()> {
-        let (main, cross) = self.extent(self.big);
+        let (main, cross) = self.extent(true);
         let (main, cross) = ((main * self.scale).round() as i32, (cross * self.scale).round() as i32);
         let r = self.work();
-        let off = (self.slide.x * (cross as f32 - 3.0)).round() as i32;
         let (w, h) = if self.edge() == Edge::Bottom { (main, cross) } else { (cross, main) };
         let (x, y) = match self.edge() {
-            Edge::Bottom => ((r.left + r.right - w) / 2, r.bottom - h + off),
-            Edge::Left => (r.left - off, (r.top + r.bottom - h) / 2),
-            Edge::Right => (r.right - w + off, (r.top + r.bottom - h) / 2),
+            Edge::Bottom => ((r.left + r.right - w) / 2, r.bottom - h),
+            Edge::Left => (r.left, (r.top + r.bottom - h) / 2),
+            Edge::Right => (r.right - w, (r.top + r.bottom - h) / 2),
         };
         if self.panel.size() != (w as u32, h as u32) {
             self.panel.resize(w as u32, h as u32)?;
         }
         // SAFETY: own window.
         unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)? };
+        // The glass never leaves this band, only icons and labels do.
+        let band = self.strip(main as f32 / self.scale, self.extent(false).1);
+        self.panel.set_band(Some(band));
+        self.region = None;
+        self.clip();
         self.panel.moved()
+    }
+
+    /// Gives everything outside the visible dock back to the windows below.
+    fn clip(&mut self) {
+        let (main, cross) = self.extent(false);
+        let r = if self.big {
+            let (w, h) = self.panel.size();
+            [0, 0, w as i32, h as i32]
+        } else if self.slide.x >= 1.0 {
+            self.strip(main, STRIP as f32 / self.scale)
+        } else {
+            self.strip(main, cross)
+        };
+        if self.region.replace(r) != Some(r) {
+            let [x, y, w, h] = r;
+            // SAFETY: own window; the system owns the region afterwards.
+            unsafe {
+                SetWindowRgn(self.hwnd, Some(CreateRectRgn(x, y, x + w, y + h)), false);
+            }
+        }
+    }
+    /// How far the panel has slid out, logical.
+    fn slid(&self) -> f32 {
+        self.slide.x.max(0.0) * (self.thickness() + EDGE_GAP + M)
     }
 
     /// Logical main-axis offset of the resting panel start inside the window.
     fn origin(&self) -> f32 {
         let rl = layout::rest_length(&self.kinds(), self.base());
-        (self.extent(self.big).0 - rl) / 2.0
+        (self.extent(true).0 - rl) / 2.0
     }
     /// Main-axis coordinate and distance from the screen edge of a client point.
     fn axes(&self, x: i32, y: i32) -> (f32, f32) {
@@ -250,7 +299,7 @@ impl Dock {
             if settled(&self.slide) {
                 self.slide.x = self.slide.target;
             }
-            let _ = self.place();
+            self.clip();
         }
         if !settled(&self.zoom) {
             self.zoom.step(dt);
@@ -259,7 +308,7 @@ impl Dock {
                 // Fully relaxed: give the area above the dock back to other windows.
                 if self.zoom.target == 0.0 && self.big && !self.inside {
                     self.big = false;
-                    let _ = self.place();
+                    self.clip();
                 }
             }
         }
@@ -282,7 +331,7 @@ impl Dock {
 
     fn draw(&mut self, now: f64) -> Result<()> {
         let (cells, start, len) = self.cells();
-        let near = EDGE_GAP;
+        let near = EDGE_GAP - self.slid();
         let pr = self.to_rect(start + len / 2.0, near, len, self.thickness());
         let s = self.scale;
         let shape = [pr.left * s, pr.top * s, (pr.right - pr.left) * s, (pr.bottom - pr.top) * s];
@@ -431,7 +480,7 @@ impl Dock {
     /// Fullscreen and hide rules, evaluated on window events only.
     fn update_visibility(&mut self) {
         // SAFETY: read-only queries.
-        let (fg, r, mon, shell) = unsafe {
+        let (fg, r, mon, shell, zoomed) = unsafe {
             let f = GetForegroundWindow();
             let mut r = RECT::default();
             let _ = GetWindowRect(f, &mut r);
@@ -445,6 +494,8 @@ impl Dock {
                 r,
                 mi.rcMonitor,
                 matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "VitrineDock" | "VitrineMenuBar" | ""),
+                // A maximised window covers the screen too when the taskbar hides itself.
+                IsZoomed(f).as_bool() && GetWindowLongW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0,
             )
         };
         let full = !shell
@@ -452,7 +503,8 @@ impl Dock {
             && r.left <= mon.left
             && r.top <= mon.top
             && r.right >= mon.right
-            && r.bottom >= mon.bottom;
+            && r.bottom >= mon.bottom
+            && !zoomed;
         if full != self.fullscreen {
             self.fullscreen = full;
             self.panel.set_paused(full);
@@ -501,16 +553,13 @@ impl Dock {
         }
     }
 
-    /// Follows move/resize of the foreground window only (needed for smart hide).
+    /// Follows move/resize of the foreground window only: smart hide, and entering fullscreen without a focus change.
     fn follow(&mut self, h: HWND) {
         if let Some(k) = self.fg_hook.take() {
             // SAFETY: our hook.
             unsafe {
                 let _ = UnhookWinEvent(k);
             }
-        }
-        if self.look.ap.dock_hide != Hide::Smart {
-            return;
         }
         // SAFETY: out-of-context hook limited to one thread.
         unsafe {
@@ -537,19 +586,12 @@ impl Dock {
         // SAFETY: own window.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_LEAVE);
-            let mut t = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd,
-                ..Default::default()
-            };
-            let _ = TrackMouseEvent(&mut t);
         }
         self.slide.target = 0.0;
         self.last = qpc();
         if !self.big {
             self.big = true;
-            let _ = self.place();
+            self.clip();
         }
         self.zoom.target = 1.0;
         self.dirty();
@@ -558,7 +600,9 @@ impl Dock {
         self.inside = false;
         self.hover = None;
         self.press = None;
-        self.dragging = None;
+        if self.dragging.take().is_some() {
+            self.save_pins();
+        }
         self.zoom.target = 0.0;
         self.last = qpc();
         if let Some(p) = &self.preview {
@@ -576,12 +620,20 @@ impl Dock {
         // The area above the panel belongs to the dock only where an enlarged icon really is.
         if !on || (d > EDGE_GAP + self.thickness() && !over_icon) {
             if self.inside && self.press.is_none() {
-                self.leave();
+                if self.preview.as_ref().is_some_and(Preview::visible) {
+                    // Probably on the way to the preview.
+                    // SAFETY: own window.
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), T_LEAVE, 250, None);
+                    }
+                } else {
+                    self.leave();
+                }
             }
             return;
         }
         self.enter();
-        let (m, _) = self.axes_now(m);
+        self.track();
         // The cursor is measured in resting coordinates, so scale through the current panel.
         let rl = layout::rest_length(&self.kinds(), self.base());
         let (_, start, len) = self.cells();
@@ -598,8 +650,10 @@ impl Dock {
             && from != to
             && self.items.get(to).is_some_and(|i| i.pinned)
         {
-            self.items.swap(from, to);
-            self.pins.swap(from, to);
+            let i = self.items.remove(from);
+            self.items.insert(to, i);
+            let p = self.pins.remove(from);
+            self.pins.insert(to, p);
             self.dragging = Some(to);
         }
         if hit != self.hover {
@@ -614,16 +668,19 @@ impl Dock {
         }
         self.dirty();
     }
-    /// Re-evaluates the main coordinate after the window may have been resized by `enter`.
-    fn axes_now(&self, fallback: f32) -> (f32, f32) {
-        let mut p = POINT::default();
+    /// Asks for WM_MOUSELEAVE; one-shot, so every move inside re-arms it.
+    fn track(&self) {
+        let mut t = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd,
+            ..Default::default()
+        };
         // SAFETY: own window.
         unsafe {
-            if GetCursorPos(&mut p).is_err() || !ScreenToClient(self.hwnd, &mut p).as_bool() {
-                return (fallback, 0.0);
-            }
+            let _ = KillTimer(Some(self.hwnd), T_LEAVE);
+            let _ = TrackMouseEvent(&mut t);
         }
-        self.axes(p.x, p.y)
     }
 
     fn anchor(&self, i: usize, above: f32) -> POINT {
@@ -829,6 +886,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_EVENT => {
             let (e, src) = (w.0 as u32, HWND(l.0 as _));
             with(|d| {
+                if e == EVENT_OBJECT_LOCATIONCHANGE {
+                    // Throttled, not debounced: a long drag must not starve the check.
+                    if !std::mem::replace(&mut d.checking, true) {
+                        // SAFETY: own window.
+                        unsafe {
+                            let _ = SetTimer(Some(h), T_VISIBLE, 100, None);
+                        }
+                    }
+                    return;
+                }
                 if e == EVENT_SYSTEM_FOREGROUND {
                     d.foreground = l.0;
                     d.attention.remove(&l.0);
@@ -848,6 +915,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             with(|d| match w.0 {
                 T_REFRESH => d.refresh(),
+                T_VISIBLE => {
+                    d.checking = false;
+                    d.update_visibility();
+                }
                 T_HOVER => {
                     if let (Some(i), true, None, None) = (d.hover, d.inside, d.dragging, d.press)
                         && let Some(it) = d.items.get(i)
@@ -871,7 +942,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         WindowFromPoint(p)
                     };
                     let kept = over == h || d.preview.as_ref().is_some_and(|v| v.visible() && v.hwnd() == over);
-                    if !kept && d.inside {
+                    if !kept && d.inside && d.press.is_none() {
                         d.leave();
                     }
                 }
@@ -915,10 +986,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         WM_LBUTTONUP => {
-            // SAFETY: own window.
-            unsafe {
-                let _ = ReleaseCapture();
-            }
+            let (x, y) = xy(l);
             with(|d| {
                 if d.dragging.take().is_some() {
                     d.save_pins();
@@ -933,7 +1001,21 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 if let Some(p) = &d.preview {
                     p.hide();
                 }
+                // Released outside: capture kept the dock enlarged until now.
+                d.mouse(x, y);
                 d.dirty();
+            });
+            // SAFETY: own window.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        // Capture lost without a button-up (another window took it).
+        WM_CAPTURECHANGED => {
+            with(|d| {
+                if d.press.is_some() {
+                    d.leave()
+                }
             });
         }
         WM_MBUTTONUP => {
@@ -1084,6 +1166,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             slide: Spring::new(if hidden { 1.0 } else { 0.0 }, 14.0),
             last: qpc(),
             big: false,
+            region: None,
+            checking: false,
             fullscreen: false,
             foreground: GetForegroundWindow().0 as isize,
             attention: HashSet::new(),

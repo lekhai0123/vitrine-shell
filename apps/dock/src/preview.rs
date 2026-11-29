@@ -93,6 +93,7 @@ impl Preview {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTOPRIMARY), &mut mi);
             let x = x.clamp(mi.rcWork.left + 4, (mi.rcWork.right - w - 4).max(mi.rcWork.left + 4));
+            let y = y.clamp(mi.rcWork.top + 4, (mi.rcWork.bottom - h - 4).max(mi.rcWork.top + 4));
             let _ = SetWindowPos(self.0, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
             let _ = SetWindowRgn(self.0, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, 24, 24)), false);
             for (i, src) in wins.iter().enumerate() {

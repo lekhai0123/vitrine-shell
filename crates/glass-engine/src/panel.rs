@@ -39,6 +39,8 @@ pub struct Panel {
     /// Fill the window with the sharp background behind the glass (preview surfaces).
     backdrop: bool,
     solid: Option<[f32; 3]>,
+    /// Part of the window (x, y, w, h) the background is captured for; default is all of it.
+    band: Option<[i32; 4]>,
     /// Mean luminance of the background, with hysteresis on the light/dark decision.
     luminance: Option<f32>,
     dark: Option<bool>,
@@ -71,6 +73,7 @@ impl Panel {
             dark: None,
             backdrop: false,
             solid: None,
+            band: None,
         };
         p.start_backend();
         Ok(p)
@@ -90,13 +93,19 @@ impl Panel {
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
         let (rect, radius, shadow, backdrop, solid) = (self.rect, self.radius, self.shadow, self.backdrop, self.solid);
+        let band = self.band;
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
         (self.rect, self.radius, self.shadow, self.backdrop, self.solid) = (rect, radius, shadow, backdrop, solid);
-        Ok(())
+        self.band = band;
+        self.moved()
     }
     /// Places the glass on a part of the window (a sidebar) instead of all of it.
     pub fn set_rect(&mut self, r: [f32; 4], radius: f32) {
         self.rect = Some((r, radius));
+    }
+    /// Limits background capture to a part of the window; takes effect with `moved`.
+    pub fn set_band(&mut self, b: Option<[i32; 4]>) {
+        self.band = b;
     }
     /// Applies a theme or preset change.
     pub fn restyle(&mut self, params: GlassParams, palette: Palette) {
@@ -225,6 +234,9 @@ impl Panel {
         // SAFETY: own window.
         unsafe { GetWindowRect(self.hwnd, &mut r)? };
         let m = self.monitor;
+        if let Some([x, y, w, h]) = self.band {
+            r = RECT { left: r.left + x, top: r.top + y, right: r.left + x + w, bottom: r.top + y + h };
+        }
         Ok(RECT {
             left: r.left - m.left - BLEED,
             top: r.top - m.top - BLEED,
@@ -267,9 +279,9 @@ impl Panel {
         let r = self.region()?;
         let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         let radius = self.rect.map_or(self.radius, |r| r.1);
-        let b = BLEED as f32;
-        let pl =
-            Placement { rect, radius, shadow_sigma: self.shadow, solid: self.solid, origin: (b, b), region: (rw, rh) };
+        let [bx, by] = self.band.map_or([0, 0], |b| [b[0], b[1]]);
+        let origin = ((BLEED - bx) as f32, (BLEED - by) as f32);
+        let pl = Placement { rect, radius, shadow_sigma: self.shadow, solid: self.solid, origin, region: (rw, rh) };
         // UI-only frames reuse the cached blur.
         if !self.blurred {
             self.refresh()?;
