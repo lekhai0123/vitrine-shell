@@ -1,0 +1,336 @@
+{
+  "build": 19044,
+  "features": [
+    {
+      "build_meets_minimum": true,
+      "evidence": "NVIDIA GeForce GTX 1080 Ti; feature level 0xC100; shader draw pixel [64, 127, 191, 255]",
+      "fallback": "WARP only for static opaque UI; glass off",
+      "hresult": null,
+      "id": "d3d11",
+      "min_build_documented": 0,
+      "name": "Direct3D 11 hardware device + shader draw",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "feature level 0xB100; pixel [64, 128, 191, 255]; compile+draw 10.5 ms. Never auto-selected for glass",
+      "fallback": "None needed",
+      "hresult": null,
+      "id": "warp",
+      "min_build_documented": 0,
+      "name": "WARP software adapter",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "frequency 1000000000 Hz, disjoint=false, sample draw 147.6 us",
+      "fallback": "CPU-side timing only; GPU time N/A",
+      "hresult": null,
+      "id": "d3d11_timestamp",
+      "min_build_documented": 0,
+      "name": "D3D11 GPU timestamp queries",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "ID2D1DeviceContext on hardware DXGI device; rounded rect drawn, EndDraw S_OK",
+      "fallback": "GDI text",
+      "hresult": null,
+      "id": "d2d",
+      "min_build_documented": 0,
+      "name": "Direct2D device context on D3D11",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "Vietnamese layout 120.0x18.6; Segoe UI=yes, Segoe UI Variable Display=no, Inter=no, Segoe MDL2 Assets=yes, Segoe Fluent Icons=no",
+      "fallback": "GDI text",
+      "hresult": null,
+      "id": "dwrite",
+      "min_build_documented": 0,
+      "name": "DirectWrite layout",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "premultiplied flip swap chain committed; composition rate 60/1 Hz",
+      "fallback": "UpdateLayeredWindow",
+      "hresult": null,
+      "id": "dcomp",
+      "min_build_documented": 0,
+      "name": "DirectComposition + premultiplied flip swap chain",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "desktop window target + backdrop brush created; CreateHostBackdropBrush ok=true (object creation only: blur of windows behind is not implied on Windows 10 desktop windows)",
+      "fallback": "DirectComposition",
+      "hresult": null,
+      "id": "wuc",
+      "min_build_documented": 17763,
+      "name": "Windows.UI.Composition desktop target",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "desktop frame acquired as GPU texture in 10.5 ms (includes waiting for a desktop update)",
+      "fallback": "Wallpaper texture (Glass Lite)",
+      "hresult": null,
+      "id": "dda",
+      "min_build_documented": 0,
+      "name": "DXGI Desktop Duplication frame",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "monitor frame in 38.9 ms after StartCapture",
+      "fallback": "Desktop Duplication",
+      "hresult": null,
+      "id": "wgc",
+      "min_build_documented": 18362,
+      "name": "Windows Graphics Capture monitor frame (interop)",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": false,
+      "evidence": "IsBorderRequired absent: the system's yellow capture border cannot be turned off here, and we do not bypass it",
+      "fallback": "Desktop Duplication (draws no border)",
+      "hresult": null,
+      "id": "wgc_border",
+      "min_build_documented": 20348,
+      "name": "WGC borderless capture (IsBorderRequired)",
+      "status": "UNSUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "control pixel [255, 0, 255, 255] (magenta expected), excluded pixel [0, 255, 0, 255] (green from the window behind expected)",
+      "fallback": "Glass Lite; never capture own windows",
+      "hresult": null,
+      "id": "wda_dda",
+      "min_build_documented": 19041,
+      "name": "WDA_EXCLUDEFROMCAPTURE honoured by Desktop Duplication",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "control pixel [255, 0, 255, 255] (magenta expected), excluded pixel [0, 255, 0, 255] (green from the window behind expected)",
+      "fallback": "Desktop Duplication or Glass Lite",
+      "hresult": null,
+      "id": "wda_wgc",
+      "min_build_documented": 19041,
+      "name": "WDA_EXCLUDEFROMCAPTURE honoured by WGC",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "composition=true, immersive dark title=true, native rounded corners=false (Windows 11 only), refresh 60/1",
+      "fallback": "Opaque frames",
+      "hresult": null,
+      "id": "dwm",
+      "min_build_documented": 0,
+      "name": "DWM composition and window attributes",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": false,
+      "evidence": "The parameter is incorrect.",
+      "fallback": "Own glass engine",
+      "hresult": "0x80070057",
+      "id": "mica",
+      "min_build_documented": 22621,
+      "name": "Native Mica / system backdrop",
+      "status": "UNSUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "budget 10338 MiB, this process 10 MiB",
+      "fallback": "PDH GPU counters",
+      "hresult": null,
+      "id": "gpu_memory",
+      "min_build_documented": 10240,
+      "name": "DXGI video memory budget",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "color space id 0, 8 bpc, HDR active=false",
+      "fallback": "SDR sRGB pipeline",
+      "hresult": null,
+      "id": "hdr",
+      "min_build_documented": 16299,
+      "name": "HDR output (advanced color)",
+      "status": "FALLBACK"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "per-pixel alpha update accepted",
+      "fallback": "DirectComposition",
+      "hresult": null,
+      "id": "layered",
+      "min_build_documented": 0,
+      "name": "Layered windows (UpdateLayeredWindow)",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "PMv2 set; window DPI 96",
+      "fallback": "System DPI awareness",
+      "hresult": null,
+      "id": "dpi",
+      "min_build_documented": 15063,
+      "name": "Per-monitor DPI awareness v2",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "Alt+Space=free, Ctrl+Space=free, Win+Space=taken (0x80070581), Ctrl+Alt+Space=free",
+      "fallback": "Choose another combination in Settings",
+      "hresult": null,
+      "id": "hotkey",
+      "min_build_documented": 0,
+      "name": "Global hotkeys (Alt+Space and alternatives)",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "event delivered in 31.58 ms",
+      "fallback": "RegisterShellHookWindow",
+      "hresult": null,
+      "id": "winevent",
+      "min_build_documented": 0,
+      "name": "WinEvent hooks (out of context)",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "registered, but no notification within 3 s",
+      "fallback": "ReadDirectoryChangesW",
+      "hresult": null,
+      "id": "shnotify",
+      "min_build_documented": 0,
+      "name": "Shell change notifications",
+      "status": "LIMITED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "register/remove ok; taskbar query=true rect (0, 1040, 1920, 1080) edge 3 auto-hide=false",
+      "fallback": "Floating dock without reserved work area",
+      "hresult": null,
+      "id": "appbar",
+      "min_build_documented": 0,
+      "name": "SHAppBarMessage",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "Unicode file copied, content identical=true, aborted=false",
+      "fallback": "None: write features disabled",
+      "hresult": null,
+      "id": "fileop",
+      "min_build_documented": 0,
+      "name": "IFileOperation copy, verified by content",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "virtual folder resolved: Recycle Bin",
+      "fallback": "Win32 paths only",
+      "hresult": null,
+      "id": "shellitem",
+      "min_build_documented": 0,
+      "name": "IShellItem parsing",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "thumbnail 256x160 in 27.8 ms",
+      "fallback": "SHGetFileInfo icons",
+      "hresult": null,
+      "id": "imagefactory",
+      "min_build_documented": 0,
+      "name": "IShellItemImageFactory thumbnail",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "430863 indexed items, status 1 (0 = idle), first connect+query 363.3 ms, 5 rows",
+      "fallback": "Own lightweight filename index",
+      "hresult": null,
+      "id": "wsearch",
+      "min_build_documented": 0,
+      "name": "Windows Search index query",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "not running (optional, not installed by us)",
+      "fallback": "Own index or Windows Search",
+      "hresult": null,
+      "id": "everything",
+      "min_build_documented": 0,
+      "name": "Everything SDK service",
+      "status": "FALLBACK"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "21 taskbar elements enumerated in 87 ms",
+      "fallback": "Benchmarks restricted to window messages",
+      "hresult": null,
+      "id": "uia",
+      "min_build_documented": 0,
+      "name": "UI Automation client",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "user-mode provider registered",
+      "fallback": "File tracing",
+      "hresult": null,
+      "id": "etw_provider",
+      "min_build_documented": 0,
+      "name": "ETW provider registration",
+      "status": "SUPPORTED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "ERROR_ACCESS_DENIED: needs elevation or the Performance Log Users group; we do not self-elevate",
+      "fallback": "QPC instrumentation + PDH; kernel traces need elevation",
+      "hresult": null,
+      "id": "etw_session",
+      "min_build_documented": 0,
+      "name": "ETW real-time session control",
+      "status": "LIMITED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "294 engine instances; self-generated GPU load read back as 1.0%",
+      "fallback": "DXGI budget + timestamp queries",
+      "hresult": null,
+      "id": "gpu_counters",
+      "min_build_documented": 16299,
+      "name": "GPU performance counters (PDH)",
+      "status": "LIMITED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "exit Some(0): Microsoft Windows Performance Recorder Version 10.0.19041 (CoreSystem)  Copyright (c) 2019 Microsoft Corporation. All rights reserved.    WPR is not recording | present, but recording kernel profiles needs elevation",
+      "fallback": "PDH sampling",
+      "hresult": null,
+      "id": "wpr",
+      "min_build_documented": 0,
+      "name": "Windows Performance Recorder",
+      "status": "LIMITED"
+    },
+    {
+      "build_meets_minimum": true,
+      "evidence": "not on PATH; not installed by us. Also needs ETW rights",
+      "fallback": "IDXGISwapChain::GetFrameStatistics / DComp statistics",
+      "hresult": null,
+      "id": "presentmon",
+      "min_build_documented": 0,
+      "name": "Intel PresentMon",
+      "status": "UNVERIFIED"
+    }
+  ],
+  "tool_version": "0.1.0"
+}
