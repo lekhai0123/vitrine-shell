@@ -278,7 +278,12 @@ impl Frame<'_> {
         Ok(())
     }
     fn card(&self, r: D2D_RECT_F) -> Result<()> {
-        self.c.rrect(r, 16.0, self.fg, 0.08)
+        self.lift(r, 16.0, 0.0)
+    }
+    /// Brightens the glass: white under dark text raises contrast, black would lower it.
+    fn lift(&self, r: D2D_RECT_F, radius: f32, more: f32) -> Result<()> {
+        let light = self.fg[0] < 0.5;
+        self.c.rrect(r, radius, [1.0; 3], if light { 0.34 } else { 0.10 } + more)
     }
     fn hit(&mut self, r: D2D_RECT_F, a: Act) -> bool {
         self.hits.push((r, a));
@@ -303,8 +308,12 @@ impl Frame<'_> {
     }
     fn small(&mut self, r: D2D_RECT_F, glyph: &str, name: &str, on: bool, a: Act) -> Result<()> {
         let hot = self.hit(r, a);
-        let (bg, alpha, ink) = if on { (self.accent, 1.0, self.on) } else { (self.fg, 0.08, self.fg) };
-        self.c.rrect(r, 16.0, bg, if hot && !on { 0.16 } else { alpha })?;
+        let ink = if on { self.on } else { self.fg };
+        if on {
+            self.c.rrect(r, 16.0, self.accent, 1.0)?;
+        } else {
+            self.lift(r, 16.0, if hot { 0.14 } else { 0.0 })?;
+        }
         self.center(Font::Glyph, glyph, rect(r.left, r.top + 8.0, r.right - r.left, 26.0), ink)?;
         self.center(Font::Small, name, rect(r.left + 2.0, r.top + 36.0, r.right - r.left - 4.0, 18.0), ink)
     }
@@ -677,7 +686,7 @@ fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Opt
     y += 130.0;
     let r = rect(PAD, y, IN, 44.0);
     let hot = f.hit(r, Act::Open("ms-actioncenter:"));
-    f.c.rrect(r, 16.0, f.fg, if hot { 0.16 } else { 0.08 })?;
+    f.lift(r, 16.0, if hot { 0.14 } else { 0.0 })?;
     f.center(Font::SmallBold, "Open Windows notifications", r, f.fg)
 }
 
