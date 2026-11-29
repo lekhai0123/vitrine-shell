@@ -3,8 +3,11 @@
 //! in the running process.
 //! vitrine-explorer [PATH] [--safe] [--exit-with-last]
 mod access;
+mod batch;
 mod drop;
 mod model;
+mod peek;
+mod tags;
 mod view;
 mod work;
 
@@ -42,12 +45,33 @@ const WM_OPDONE: u32 = WM_APP + 5;
 const WM_MODAL: u32 = WM_APP + 6;
 const WM_PLACES: u32 = WM_APP + 7;
 const WM_COLUMN: u32 = WM_APP + 8;
+const WM_PEEK: u32 = WM_APP + 9;
+// Own context menu commands.
+const M_TAB: u32 = transfer::OWN;
+const M_PATH: u32 = transfer::OWN + 1;
+const M_TERMINAL: u32 = transfer::OWN + 2;
+const M_BATCH: u32 = transfer::OWN + 3;
+const M_QUICK: u32 = transfer::OWN + 4;
+const M_UNTAG: u32 = transfer::OWN + 10;
+const M_TAG: u32 = transfer::OWN + 11;
 const COPYDATA_OPEN: usize = 0x5654_5831;
 
 /// Work that runs a nested message loop; executed with no borrow held.
 enum Modal {
-    Menu { x: i32, y: i32, items: Vec<PathBuf>, dir: PathBuf, extended: bool },
+    Menu {
+        x: i32,
+        y: i32,
+        items: Vec<PathBuf>,
+        dir: PathBuf,
+        extended: bool,
+    },
     Drag(Vec<PathBuf>),
+    /// Tagged items of one colour, to jump to.
+    Tagged {
+        x: i32,
+        y: i32,
+        items: Vec<PathBuf>,
+    },
 }
 
 pub struct Win {
@@ -78,11 +102,28 @@ pub struct Win {
     press: Option<(i32, i32, usize, bool)>,
     typed: (String, std::time::Instant),
     target: Option<IDropTarget>,
+    tags: tags::Tags,
+    /// Recently closed tabs, newest last.
+    closed: Vec<PathBuf>,
+    /// Rubber band: start and end in list content coordinates, and the selection it extends.
+    band: Option<Band>,
+    quick: bool,
+    peek: Option<peek::Peek>,
+    job: Option<(PathBuf, peek::Job)>,
+    peek_tx: Sender<peek::Peek>,
+    peek_rx: Receiver<peek::Peek>,
     access: uia::List,
     /// Last state told to screen readers: focused item and number of items.
     told: (Option<u64>, usize),
     /// Ancestor listings for column view.
     columns: HashMap<PathBuf, (Vec<file_system::Entry>, Vec<u32>)>,
+}
+
+#[derive(Clone)]
+struct Band {
+    from: (f32, f32),
+    to: (f32, f32),
+    base: std::collections::HashSet<usize>,
 }
 
 type Shared = Rc<RefCell<Win>>;
@@ -214,6 +255,142 @@ impl Win {
         t.scroll = t.scroll.clamp(0.0, g.max_scroll(t.len()));
     }
 
+    /// Keeps the Quick Look / info content in step with the focused item.
+    fn look(&mut self) {
+        let want = if self.quick || self.preview {
+            let t = self.tab();
+            t.focus.and_then(|f| Some((t.path_at(f)?, t.at(f)?.is_dir())))
+        } else {
+            None
+        };
+        let Some((p, dir)) = want else {
+            (self.job, self.peek) = (None, None);
+            return;
+        };
+        if self.job.as_ref().is_some_and(|j| j.0 == p) {
+            return;
+        }
+        self.peek = None;
+        let job = peek::start(p.clone(), dir, self.peek_tx.clone(), self.wake(WM_PEEK));
+        self.job = Some((p, job));
+    }
+    fn on_peek(&mut self) {
+        while let Ok(p) = self.peek_rx.try_recv() {
+            if self.job.as_ref().is_some_and(|j| j.0 == p.path) {
+                self.peek = Some(p);
+            }
+        }
+        self.dirty();
+    }
+    /// Selected positions in display order.
+    fn picked(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.tab().selected.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
+    /// Names a batch rename would give, for the live preview.
+    pub fn batch_names(&self) -> Vec<(usize, String)> {
+        if self.field != Field::Batch {
+            return vec![];
+        }
+        let v = self.picked();
+        let t = self.tab();
+        let items: Vec<(String, bool)> =
+            v.iter().filter_map(|i| t.at(*i)).map(|e| (e.name.clone(), e.is_dir())).collect();
+        v.into_iter().zip(batch::names(&items, &self.edit.text)).collect()
+    }
+    fn commit_batch(&mut self) {
+        let new = self.batch_names();
+        let t = self.tab();
+        let old: std::collections::HashSet<String> =
+            new.iter().filter_map(|x| t.at(x.0)).map(|e| e.name.to_lowercase()).collect();
+        // Every entry of the folder, shown or not.
+        let others = t.entries.iter().map(|e| e.name.to_lowercase()).filter(|n| !old.contains(n)).collect();
+        let names: Vec<String> = new.iter().map(|x| x.1.clone()).collect();
+        if let Some(e) = batch::problem(&names, &others) {
+            self.status = e;
+            return self.dirty();
+        }
+        let mut ops = vec![];
+        let mut clash = false;
+        for (i, n) in &new {
+            let (Some(e), Some(p)) = (t.at(*i), t.path_at(*i)) else { continue };
+            if e.name != *n {
+                // Taking a name another item of the batch still holds needs an intermediate step.
+                clash |= !e.name.eq_ignore_ascii_case(n) && old.contains(&n.to_lowercase());
+                ops.push((p, n.clone()));
+            }
+        }
+        if clash {
+            self.status = "A new name is still used by another selected item. Try another pattern.".into();
+            return self.dirty();
+        }
+        self.close_field();
+        self.run_ops(ops.into_iter().map(|(item, name)| Op::Rename { item, name }).collect(), false);
+    }
+    fn tag(&mut self, c: Option<usize>) {
+        // Another window may have changed the file.
+        self.tags = tags::Tags::load();
+        for p in self.tab().selection() {
+            self.tags.set(&p, c);
+        }
+        self.tags.save();
+        self.dirty();
+    }
+    fn terminal(&self) {
+        let d = self.tab().path.clone();
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let ps = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_CONSOLE: this process has none to share.
+        let _ = std::process::Command::new(ps).arg("-NoExit").current_dir(d).creation_flags(0x10).spawn();
+    }
+    fn copy_paths(&self) {
+        let mut v = self.tab().selection();
+        if v.is_empty() {
+            v.push(self.tab().path.clone());
+        }
+        let s: Vec<String> = v.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        ui::clip::copy(self.hwnd, &s.join("\r\n"));
+    }
+    fn reopen(&mut self) {
+        match self.closed.pop() {
+            Some(p) => self.open_tab(&p),
+            None => self.status = "No closed tab".into(),
+        }
+    }
+    /// Pointer position in list content coordinates.
+    fn content(&self, x: i32, y: i32) -> (f32, f32) {
+        let (l, t) = self.ui.list_origin(self);
+        let s = self.ui.scale;
+        (x as f32 / s - l, y as f32 / s - t + self.tab().scroll)
+    }
+    fn sweep(&mut self, x: i32, y: i32) {
+        let to = self.content(x, y);
+        let g = self.ui.geo(self.mode, self.preview, self.tabs.len());
+        let Some(b) = &mut self.band else { return };
+        b.to = to;
+        let mut sel = b.base.clone();
+        let n = self.tabs[self.cur].len();
+        sel.extend(g.within(n, b.from, b.to));
+        self.tabs[self.cur].selected = sel;
+        // Near an edge the list follows.
+        let h = g.h;
+        let v = to.1 - self.tabs[self.cur].scroll;
+        let d = if v < 12.0 {
+            -30.0
+        } else if v > h - 12.0 {
+            30.0
+        } else {
+            0.0
+        };
+        if d != 0.0 {
+            let max = g.max_scroll(n);
+            self.ui.scroll_by(&mut self.tabs[self.cur], d, max);
+        }
+        self.dirty();
+    }
+
     fn open_pos(&mut self, pos: usize) {
         let Some(p) = self.tab().path_at(pos) else { return };
         let dir = self.tab().at(pos).is_some_and(|e| e.is_dir());
@@ -246,6 +423,15 @@ impl Win {
                     } else {
                         String::new()
                     };
+                    let mut moved = false;
+                    for d in &o.done {
+                        if let file_system::ops::Done::Moved { from, to } = d {
+                            moved |= self.tags.moved(from, to);
+                        }
+                    }
+                    if moved {
+                        self.tags.save();
+                    }
                     if !undoing {
                         match o.inverse() {
                             Some(i) => {
@@ -325,6 +511,9 @@ impl Win {
         self.dirty();
     }
     fn rename(&mut self) {
+        if self.tab().selected.len() > 1 {
+            return self.start_field(Field::Batch, "", 0);
+        }
         let Some(pos) = self.tab().focus else { return };
         let Some(e) = self.tab().at(pos).cloned() else { return };
         let stem = if e.is_dir() { e.name.len() } else { e.name.rfind('.').filter(|i| *i > 0).unwrap_or(e.name.len()) };
@@ -363,6 +552,7 @@ impl Win {
                 self.set_field(Field::None);
                 self.dirty();
             }
+            Field::Batch => self.commit_batch(),
             Field::None => {}
         }
     }
@@ -399,7 +589,11 @@ impl Win {
             }
             return;
         }
-        self.tabs.remove(i);
+        let t = self.tabs.remove(i);
+        self.closed.push(t.path);
+        if self.closed.len() > 20 {
+            self.closed.remove(0);
+        }
         let was = self.cur;
         if self.cur > i || self.cur == self.tabs.len() {
             self.cur -= 1;
@@ -538,6 +732,7 @@ impl Win {
                     }
                 }
             }
+            VK_ESCAPE if self.quick => self.quick = false,
             VK_ESCAPE => {
                 self.tab_mut().clear();
                 self.close_filter();
@@ -559,6 +754,7 @@ impl Win {
                 self.reveal();
             }
             VK_A if ctrl => self.tab_mut().select_all(),
+            VK_C if ctrl && shift => self.copy_paths(),
             VK_C | VK_X if ctrl => {
                 let s = self.tab().selection();
                 if !s.is_empty()
@@ -581,6 +777,11 @@ impl Win {
                 }
                 drop(p);
             }
+            VK_SPACE if !ctrl && !alt => self.quick = !self.quick && self.tab().focus.is_some(),
+            VK_T if ctrl && shift => self.reopen(),
+            VK_F4 if !alt => self.terminal(),
+            VK_0 if ctrl && alt => self.tag(None),
+            _ if ctrl && alt && (VK_1.0..=VK_7.0).contains(&k.0) => self.tag(Some((k.0 - VK_1.0) as usize)),
             VK_T if ctrl => {
                 let p = self.tab().path.clone();
                 self.open_tab(&p);
@@ -598,7 +799,7 @@ impl Win {
                 self.rearrange();
             }
             VK_E if ctrl => shell::run(Action::Reveal, self.tab().path.to_string_lossy().into_owned()),
-            VK_1 if ctrl => self.set_mode(Mode::List),
+            VK_1 if ctrl && !alt => self.set_mode(Mode::List),
             VK_2 if ctrl => self.set_mode(Mode::Grid),
             VK_3 if ctrl => self.set_mode(Mode::Columns),
             _ => return false,
@@ -625,6 +826,9 @@ impl Win {
         if self.field != Field::None {
             self.edit.insert(c.encode_utf8(&mut [0; 4]));
             self.field_changed();
+            return;
+        }
+        if c == ' ' {
             return;
         }
         // Type-ahead selection; a pause starts a new prefix.
@@ -659,14 +863,36 @@ impl Win {
                     self.tab_mut().click(i, ctrl, shift);
                 }
                 if !right {
-                    self.press = Some((x, y, i, was && !ctrl && !shift));
+                    // Beside the name, dragging an unselected row sweeps instead of moving the file.
+                    let name = self.mode != Mode::List || was || self.ui.on_name(self, x);
+                    if name {
+                        self.press = Some((x, y, i, was && !ctrl && !shift));
+                    } else {
+                        self.start_band(x, y, ctrl);
+                    }
                 }
             }
             Hot::Blank => {
                 if !ctrl && !shift {
                     self.tab_mut().clear();
                 }
+                if !right {
+                    self.start_band(x, y, ctrl || shift);
+                }
             }
+            Hot::Tag(c) => {
+                let mut pt = POINT { x, y };
+                // SAFETY: own window.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.modal = Some(Modal::Tagged { x: pt.x, y: pt.y, items: self.tags.with(c) });
+                // SAFETY: own window; run after this borrow ends.
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_MODAL, WPARAM(0), LPARAM(0));
+                }
+            }
+            Hot::Quick => self.quick = false,
             _ if right => {}
             Hot::Close | Hot::Minimize | Hot::Maximize => {
                 let c = match hot {
@@ -716,6 +942,14 @@ impl Win {
         self.dirty();
     }
 
+    fn start_band(&mut self, x: i32, y: i32, keep: bool) {
+        let at = self.content(x, y);
+        let base = if keep { self.tab().selected.clone() } else { Default::default() };
+        self.band = Some(Band { from: at, to: at, base });
+        // SAFETY: own window; released on button up.
+        unsafe { SetCapture(self.hwnd) };
+    }
+
     fn context_menu(&mut self, pt: POINT, extended: bool) {
         self.modal = Some(Modal::Menu {
             x: pt.x,
@@ -731,6 +965,19 @@ impl Win {
     }
 
     fn moved(&mut self, x: i32, y: i32, held: bool) {
+        if self.band.is_some() {
+            if held {
+                let far = self.band.as_ref().is_some_and(|b| {
+                    let c = self.content(x, y);
+                    (c.0 - b.from.0).abs() + (c.1 - b.from.1).abs() > 5.0 || b.to != b.from
+                });
+                if far {
+                    self.sweep(x, y);
+                }
+                return;
+            }
+            self.band = None;
+        }
         if let Some((px, py, _, _)) = self.press
             && held
         {
@@ -753,6 +1000,14 @@ impl Win {
     }
 
     fn release(&mut self) {
+        if self.band.take().is_some() {
+            // SAFETY: capture taken in start_band.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.dirty();
+            return;
+        }
         if let Some((_, _, i, collapse)) = self.press.take() {
             if collapse {
                 self.tab_mut().click(i, false, false);
@@ -788,9 +1043,33 @@ impl Win {
     }
 }
 
+/// Jumps to one of the tagged items.
+fn tagged(h: HWND, x: i32, y: i32, items: &[PathBuf]) {
+    // SAFETY: menu destroyed; owner is ours.
+    let id = unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        for (i, p) in items.iter().take(40).enumerate() {
+            let w = wide(&p.to_string_lossy().replace('&', "&&"));
+            let _ = AppendMenuW(m, MF_STRING, i + 1, PCWSTR(w.as_ptr()));
+        }
+        let r = TrackPopupMenuEx(m, TPM_RETURNCMD.0, x, y, h, None);
+        let _ = DestroyMenu(m);
+        r.0 as usize
+    };
+    if let Some(p) = id.checked_sub(1).and_then(|i| items.get(i)) {
+        with(h, |w| {
+            if let Some(d) = p.parent() {
+                w.navigate(d);
+                w.tab_mut().pending = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            }
+        });
+    }
+}
+
 fn run_modal(h: HWND) {
     let Some(Some(m)) = with(h, |w| w.modal.take()) else { return };
     match m {
+        Modal::Tagged { x, y, items } => tagged(h, x, y, &items),
         Modal::Drag(items) => {
             if !items.is_empty() {
                 let _ = transfer::drag(h, &items);
@@ -798,11 +1077,51 @@ fn run_modal(h: HWND) {
         }
         Modal::Menu { x, y, items, dir, extended } => {
             let Ok(menu) = transfer::Menu::new(h, &dir, &items, extended) else { return };
+            let n = items.len();
+            let tag = with(h, |w| (n == 1).then(|| w.tags.get(&items[0])).flatten()).flatten();
+            if n > 0 {
+                let mut own: Vec<(u32, &str)> =
+                    tags::COLORS.iter().enumerate().map(|(i, c)| (M_TAG + i as u32, c.0)).collect();
+                own.push((M_UNTAG, "None"));
+                menu.submenu("Tag", &own, tag.map(|t| M_TAG + t as u32));
+            }
+            let mut own = vec![];
+            if n == 1 {
+                own.push((M_QUICK, "Quick Look\tSpace"));
+                if items[0].is_dir() {
+                    own.push((M_TAB, "Open in new tab"));
+                }
+            }
+            if n > 1 {
+                own.push((M_BATCH, "Rename items…\tF2"));
+            }
+            own.push((M_PATH, "Copy path\tCtrl+Shift+C"));
+            own.push((M_TERMINAL, "Open terminal here\tF4"));
+            menu.prepend(&own);
             let menu = Rc::new(menu);
             MENU.set(Some(menu.clone()));
             let id = menu.track(h, x, y);
             MENU.set(None);
             let Some(id) = id else { return };
+            if id >= transfer::OWN {
+                with(h, |w| {
+                    match id {
+                        M_TAB => {
+                            if let Some(p) = items.first() {
+                                w.open_tab(p)
+                            }
+                        }
+                        M_PATH => w.copy_paths(),
+                        M_TERMINAL => w.terminal(),
+                        M_BATCH => w.rename(),
+                        M_QUICK => w.quick = true,
+                        M_UNTAG => w.tag(None),
+                        _ => w.tag(Some((id - M_TAG) as usize)),
+                    }
+                    w.dirty();
+                });
+                return;
+            }
             let verb = menu.verb(id).unwrap_or_default();
             if with(h, |w| w.menu_verb(&verb)) == Some(true) {
                 return;
@@ -825,7 +1144,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     let def = || unsafe { DefWindowProcW(h, m, w, l) };
     match m {
         WM_PAINT => {
-            with(h, view::paint);
+            with(h, |x| {
+                x.look();
+                view::paint(x)
+            });
             // SAFETY: own window; validated after painting so a failed borrow cannot spin.
             unsafe {
                 let _ = ValidateRect(Some(h), None);
@@ -926,6 +1248,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 x.dirty();
             });
+        }
+        WM_PEEK => {
+            with(h, Win::on_peek);
         }
         WM_OPDONE => {
             with(h, Win::on_op_done);
@@ -1174,6 +1499,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
         let (list_tx, list_rx) = channel();
         let (op_tx, op_rx) = channel();
         let (col_tx, col_rx) = channel();
+        let (peek_tx, peek_rx) = channel();
         let w = Win {
             hwnd,
             ui,
@@ -1202,6 +1528,14 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             press: None,
             typed: (String::new(), std::time::Instant::now()),
             target: None,
+            tags: tags::Tags::load(),
+            closed: vec![],
+            band: None,
+            quick: false,
+            peek: None,
+            job: None,
+            peek_tx,
+            peek_rx,
             access: uia::List::new(hwnd, access::Access(hwnd)),
             told: (None, 0),
             columns: HashMap::new(),

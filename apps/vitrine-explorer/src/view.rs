@@ -1,5 +1,6 @@
 //! Layout, hit testing and painting. Everything is in logical pixels; only visible rows are touched.
 use crate::model::{Geo, Mode, Tab};
+use crate::tags;
 use crate::work::{self, Image, ImageKey, Images, Place, Wake};
 use crate::{WM_BG, Win};
 use file_system::{Entry, SortBy, human_size, local_time};
@@ -34,6 +35,8 @@ pub enum Field {
     Filter,
     Address,
     Rename(usize),
+    /// New names for several items.
+    Batch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +57,10 @@ pub enum Hot {
     CloseTab(usize),
     NewTab,
     Place(usize),
+    /// Colour in the sidebar.
+    Tag(usize),
+    /// Quick Look overlay.
+    Quick,
     Column(PathBuf),
     Close,
     Minimize,
@@ -222,6 +229,15 @@ impl Ui {
             bottom: k(top + y + g.cell_h),
         }
     }
+    pub fn list_origin(&self, s: &Win) -> (f32, f32) {
+        let (l, t, _) = self.area(s.mode, s.preview, s.tabs.len());
+        (l, t)
+    }
+    /// Whether a client x lies in the name column of the list.
+    pub fn on_name(&self, s: &Win, x: i32) -> bool {
+        let (left, _, g) = self.area(s.mode, s.preview, s.tabs.len());
+        x as f32 / self.scale < left + columns(g.w)[1]
+    }
     pub fn geo(&self, mode: Mode, preview: bool, tabs: usize) -> Geo {
         self.area(mode, preview, tabs).2
     }
@@ -238,11 +254,20 @@ impl Ui {
     pub fn hit(&self, s: &Win, x: i32, y: i32) -> Hot {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
         let (w, h) = self.size();
+        if s.quick {
+            return Hot::Quick;
+        }
         if x < SIDE {
             for (i, hot) in [Hot::Close, Hot::Minimize, Hot::Maximize].into_iter().enumerate() {
                 let cx = INSET + 18.0 + i as f32 * 20.0;
                 if (x - cx).abs() < 9.0 && (y - LIGHTS).abs() < 9.0 {
                     return hot;
+                }
+            }
+            for (k, c) in s.tags.used().into_iter().enumerate() {
+                let (tx, ty) = tag_dot(k, h);
+                if (x - tx).abs() < 11.0 && (y - ty).abs() < 11.0 {
+                    return Hot::Tag(c);
                 }
             }
             let i = ((y - PLACES) / PLACE).floor();
@@ -318,6 +343,7 @@ impl Ui {
         }
         let t = s.tab();
         match g.hit(t.len(), t.scroll, x - left, y - top) {
+            Some(_) if s.field == Field::Batch && y > self.size().1 - STATUS - 46.0 => Hot::Field,
             Some(i) if s.field == Field::Rename(i) => Hot::Field,
             Some(i) => Hot::Item(i),
             None => Hot::Blank,
@@ -369,6 +395,11 @@ fn sidebar(l: &Look) -> GlassParams {
         highlight: p.highlight * 0.6,
         ..p
     }
+}
+
+/// Centre of the k-th colour at the bottom of the sidebar.
+fn tag_dot(k: usize, h: f32) -> (f32, f32) {
+    (INSET + 22.0 + k as f32 * 24.0, h - INSET - 20.0)
 }
 
 fn tab_width(n: usize, w: f32) -> f32 {
@@ -458,6 +489,13 @@ fn draw(s: &mut Win) -> Result<()> {
         }
         _ => None,
     };
+    let large = match (&focus, s.quick) {
+        (Some(e), true) if !e.is_dir() => {
+            let k = ImageKey::File(s.tab().path.join(&e.name), (640.0 * s.ui.scale) as u32);
+            s.ui.lookup(k)
+        }
+        _ => None,
+    };
     let mut crumbs = vec![];
     let (scale, look, hot) = (s.ui.scale, s.ui.look.clone(), s.ui.hot.clone());
     let dark = look.dark;
@@ -478,6 +516,8 @@ fn draw(s: &mut Win) -> Result<()> {
         let t = &tabs[cur];
         let places = &s.ui.places;
         let win = &*s;
+        let used = s.tags.used();
+        let renamed: HashMap<usize, String> = s.batch_names().into_iter().collect();
         panel_result = panel.render(|dc| {
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(scale, scale)) };
@@ -511,7 +551,7 @@ fn draw(s: &mut Win) -> Result<()> {
             // Sidebar
             for (i, p) in places.iter().enumerate() {
                 let y = PLACES + i as f32 * PLACE;
-                if y + PLACE > lh - INSET {
+                if y + PLACE > lh - INSET - if used.is_empty() { 0.0 } else { 34.0 } {
                     break;
                 }
                 if p.header {
@@ -538,6 +578,13 @@ fn draw(s: &mut Win) -> Result<()> {
                 }
                 let f = if here { Font::Title } else { Font::Body };
                 c.label(1000 + i as u64, f, &p.label, rect(INSET + 46.0, y, SIDE - INSET - 72.0, PLACE), sfg)?;
+            }
+            for (k, col) in used.iter().enumerate() {
+                let (tx, ty) = tag_dot(k, lh);
+                if hot == Hot::Tag(*col) {
+                    c.rrect(rect(tx - 10.0, ty - 10.0, 20.0, 20.0), 10.0, sfg, 0.18)?;
+                }
+                c.rrect(rect(tx - 6.0, ty - 6.0, 12.0, 12.0), 6.0, tags::COLORS[*col].1, 1.0)?;
             }
             // Toolbar: grouped controls in soft capsules
             let cy = (BAR - 32.0) / 2.0;
@@ -702,7 +749,8 @@ fn draw(s: &mut Win) -> Result<()> {
                             return ui::field_box(&mut c, 1650, edit, nr, bg, fg, look.accent);
                         }
                         let room = nr.right - nr.left;
-                        let l = c.text.layout(slot, Font::Small, &e.name, room - 12.0, 22.0)?;
+                        let shown = renamed.get(&i).unwrap_or(&e.name);
+                        let l = c.text.layout(slot, Font::Small, shown, room - 12.0, 22.0)?;
                         let mut m = Default::default();
                         // SAFETY: out param.
                         unsafe { l.GetMetrics(&mut m)? };
@@ -711,7 +759,11 @@ fn draw(s: &mut Win) -> Result<()> {
                             c.rrect(rect(x0 - 6.0, nr.top + 1.0, m.width + 12.0, 20.0), 6.0, look.accent, 1.0)?;
                         }
                         let ink = if on { look.on_accent } else { fg };
-                        c.label(slot, Font::Small, &e.name, rect(x0, nr.top, room - 12.0, 22.0), ink)?;
+                        c.label(slot, Font::Small, shown, rect(x0, nr.top, room - 12.0, 22.0), ink)?;
+                        if let Some(k) = win.tags.get(&t.path.join(&e.name)) {
+                            c.rrect(rect(ix + side - 4.0, y + 12.0, 11.0, 11.0), 5.5, [1.0; 3], 1.0)?;
+                            c.rrect(rect(ix + side - 3.0, y + 13.0, 9.0, 9.0), 4.5, tags::COLORS[k].1, 1.0)?;
+                        }
                         return Ok(());
                     }
                     let row = rect(x + 10.0, y, g.cell_w - 20.0, g.cell_h);
@@ -746,7 +798,12 @@ fn draw(s: &mut Win) -> Result<()> {
                     if field == Field::Rename(i) {
                         return ui::field_box(&mut c, 1650, edit, nr, bg, fg, look.accent);
                     }
-                    c.label(slot, Font::Body, &e.name, nr, ink)?;
+                    c.label(slot, Font::Body, renamed.get(&i).unwrap_or(&e.name), nr, ink)?;
+                    if let Some(k) = win.tags.get(&t.path.join(&e.name)) {
+                        let dx = x + 11.5;
+                        let dy = y + g.cell_h / 2.0;
+                        c.rrect(rect(dx, dy - 4.0, 8.0, 8.0), 4.0, tags::COLORS[k].1, 1.0)?;
+                    }
                     if mode == Mode::List {
                         let sub = if on { look.on_accent } else { dim };
                         let cell = |a: usize, w: f32| rect(x + cols[a] + 4.0, y, w, g.cell_h);
@@ -757,6 +814,14 @@ fn draw(s: &mut Win) -> Result<()> {
                     }
                     Ok(())
                 });
+            }
+            if let Some(b) = &win.band
+                && b.from != b.to
+            {
+                let (x0, x1) = (b.from.0.min(b.to.0), b.from.0.max(b.to.0));
+                let (y0, y1) = (b.from.1.min(b.to.1) - t.scroll, b.from.1.max(b.to.1) - t.scroll);
+                let q = rect(left + x0, top + y0, x1 - x0, y1 - y0);
+                r = r.and_then(|()| c.rrect(q, 4.0, look.accent, 0.18));
             }
             // SAFETY: balanced clip, popped even after an error.
             unsafe { dc.PopAxisAlignedClip() };
@@ -789,7 +854,11 @@ fn draw(s: &mut Win) -> Result<()> {
                     }
                     let y = BAR + 222.0;
                     c.label(1910, Font::Title, &e.name, rect(x + 20.0, y, 220.0, 24.0), fg)?;
-                    let size = if e.is_dir() { "--".into() } else { human_size(e.size) };
+                    let size = match (e.is_dir(), win.peek.as_ref().and_then(|p| p.folder)) {
+                        (false, _) => human_size(e.size),
+                        (true, Some(f)) => folder_size(f),
+                        (true, None) => "--".into(),
+                    };
                     for (i, (k, v)) in [("Kind", kind(e)), ("Size", size), ("Modified", local_time(e.modified))]
                         .into_iter()
                         .enumerate()
@@ -799,6 +868,15 @@ fn draw(s: &mut Win) -> Result<()> {
                         c.label(1921 + i as u64, Font::Small, &v, rect(x + 92.0, yy, 150.0, 22.0), fg)?;
                     }
                 }
+            }
+            if field == Field::Batch {
+                let y = lh - STATUS - 46.0;
+                c.rrect(rect(left, y, g.w, 46.0), 0.0, control, 1.0)?;
+                let hint = "New name   # number   * old name   old=>new replaces";
+                let hw = c.measure(1960, Font::Small, hint)?;
+                c.label(1961, Font::Small, hint, rect(left + g.w - hw - 18.0, y, hw + 4.0, 46.0), dim)?;
+                let fw = (g.w - hw - 60.0).max(120.0);
+                ui::field_box(&mut c, 1962, edit, rect(left + 20.0, y + 9.0, fw, 28.0), bg, fg, look.accent)?;
             }
             // Path bar and status
             let sy = lh - STATUS;
@@ -853,6 +931,12 @@ fn draw(s: &mut Win) -> Result<()> {
                 crumbs.push((x - 6.0, x + w + 28.0, p.1.clone()));
                 x += w + 42.0;
             }
+            if win.quick
+                && let Some(e) = &focus
+            {
+                let look_at = Overlay { win, e, big: large.as_ref(), bg, fg, dim, control, size: (lw, lh) };
+                look_at.draw(&mut c)?;
+            }
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
             Ok(())
@@ -862,6 +946,67 @@ fn draw(s: &mut Win) -> Result<()> {
     s.ui.text = text;
     s.ui.crumbs = crumbs;
     panel_result
+}
+
+fn folder_size((bytes, files, dirs, done): (u64, u64, u64, bool)) -> String {
+    let more = if done { "" } else { "…" };
+    format!("{}, {} items{more}", human_size(bytes), files + dirs)
+}
+
+/// Quick Look: the focused item, large, over the dimmed window.
+struct Overlay<'a> {
+    win: &'a Win,
+    e: &'a Entry,
+    big: Option<&'a ID2D1Bitmap1>,
+    bg: ui::Rgb,
+    fg: ui::Rgb,
+    dim: ui::Rgb,
+    control: ui::Rgb,
+    size: (f32, f32),
+}
+
+impl Overlay<'_> {
+    fn draw(&self, c: &mut Canvas) -> Result<()> {
+        let (w, h) = self.size;
+        c.rrect(rect(0.0, 0.0, w, h), 0.0, [0.0; 3], 0.45)?;
+        let (bw, bh) = ((w - 120.0).min(900.0), h - 90.0);
+        let (x, y) = ((w - bw) / 2.0, (h - bh) / 2.0);
+        c.rrect(rect(x, y, bw, bh), 16.0, self.bg, 1.0)?;
+        c.rrect(rect(x, y, bw, 46.0), 16.0, self.control, 1.0)?;
+        c.rrect(rect(x, y + 30.0, bw, 16.0), 0.0, self.control, 1.0)?;
+        c.label(1970, Font::Title, &self.e.name, rect(x + 20.0, y, bw - 260.0, 46.0), self.fg)?;
+        let peek = self.win.peek.as_ref();
+        let info = match (self.e.is_dir(), peek.and_then(|p| p.folder)) {
+            (false, _) => format!("{}  •  {}", kind(self.e), human_size(self.e.size)),
+            (true, Some(f)) => folder_size(f),
+            (true, None) => "Counting…".into(),
+        };
+        let iw = c.measure(1971, Font::Small, &info)?;
+        c.label(1972, Font::Small, &info, rect(x + bw - iw - 20.0, y, iw + 4.0, 46.0), self.dim)?;
+        let body = rect(x + 24.0, y + 62.0, bw - 48.0, bh - 86.0);
+        if self.e.is_dir() {
+            let s = 220.0f32.min(bh - 140.0);
+            folder(c, rect(x + (bw - s) / 2.0, y + (bh - s * 0.82) / 2.0 + 20.0, s, s * 0.82), self.e.is_hidden())?;
+        } else if let Some(lines) = peek.and_then(|p| p.text.as_ref()).filter(|l| !l.is_empty()) {
+            // SAFETY: balanced clip.
+            unsafe { c.dc.PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED) };
+            let mut r = Ok(());
+            for (i, l) in lines.iter().enumerate() {
+                let ly = body.top + i as f32 * 19.0;
+                if ly > body.bottom {
+                    break;
+                }
+                let lr = rect(body.left, ly, body.right - body.left, 19.0);
+                r = r.and_then(|()| c.label(6000 + i as u64, Font::Mono, l, lr, self.fg).map(|_| ()));
+            }
+            // SAFETY: balanced even after an error.
+            unsafe { c.dc.PopAxisAlignedClip() };
+            r?;
+        } else {
+            fit(c, self.big, body, 1.0);
+        }
+        Ok(())
+    }
 }
 
 /// Vector folder in our own style: tab, back plate, lighter front plate.

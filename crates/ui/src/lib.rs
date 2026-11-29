@@ -102,6 +102,8 @@ pub enum Font {
     Title,
     Search,
     Heading,
+    /// Fixed width, for text file previews.
+    Mono,
     /// Clock-sized numerals.
     Big,
     SmallBold,
@@ -133,6 +135,7 @@ impl Text {
             Font::Small => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Title => (metrics::FONT, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Search => (metrics::FONT, 22.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Mono => ("Consolas", 13.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Big => (metrics::FONT, 30.0, DWRITE_FONT_WEIGHT_SEMI_LIGHT),
             Font::Heading => (metrics::FONT, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::SmallBold => (metrics::FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),

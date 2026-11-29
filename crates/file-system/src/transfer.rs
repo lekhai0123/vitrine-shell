@@ -9,7 +9,7 @@ use windows::Win32::System::Ole::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCSTR, Result, w};
+use windows::core::{HSTRING, Interface, PCSTR, Result, w};
 
 struct Pidl(*mut ITEMIDLIST);
 impl Drop for Pidl {
@@ -130,6 +130,9 @@ pub fn into_itself(items: &[PathBuf], to: &Path) -> bool {
     items.iter().any(|i| to.starts_with(i))
 }
 
+/// First id that cannot belong to the shell.
+pub const OWN: u32 = 0x9000;
+
 pub struct Menu {
     cm: IContextMenu,
     cm2: Option<IContextMenu2>,
@@ -159,6 +162,34 @@ impl Menu {
             let me = Self { cm2: cm.cast().ok(), cm3: cm.cast().ok(), cm, hmenu };
             me.cm.QueryContextMenu(me.hmenu, 0, 1, 0x7FFF, flags).ok()?;
             Ok(me)
+        }
+    }
+
+    /// Adds our own commands above the shell's; ids must be at least `OWN`.
+    pub fn prepend(&self, own: &[(u32, &str)]) {
+        // SAFETY: own menu; strings live for the calls.
+        unsafe {
+            let _ = InsertMenuW(self.hmenu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, None);
+            for (id, label) in own.iter().rev() {
+                let l = HSTRING::from(*label);
+                let _ = InsertMenuW(self.hmenu, 0, MF_BYPOSITION | MF_STRING, *id as usize, &l);
+            }
+        }
+    }
+    /// Adds a submenu above the shell's entries; the checked entry, if any, gets a mark.
+    pub fn submenu(&self, label: &str, own: &[(u32, &str)], checked: Option<u32>) {
+        // SAFETY: the submenu is owned by the menu once inserted.
+        unsafe {
+            let Ok(m) = CreatePopupMenu() else { return };
+            for (id, l) in own {
+                let l = HSTRING::from(*l);
+                let f = if checked == Some(*id) { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(m, f, *id as usize, &l);
+            }
+            let l = HSTRING::from(label);
+            if InsertMenuW(self.hmenu, 0, MF_BYPOSITION | MF_POPUP, m.0 as usize, &l).is_err() {
+                let _ = DestroyMenu(m);
+            }
         }
     }
 

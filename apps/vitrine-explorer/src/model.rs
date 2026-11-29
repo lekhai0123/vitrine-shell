@@ -218,6 +218,19 @@ impl Geo {
         let i = ((y + scroll) / self.cell_h) as usize * self.cols + c;
         (i < n).then_some(i)
     }
+    /// Positions whose cells touch the rectangle between two content points.
+    pub fn within(&self, n: usize, a: (f32, f32), b: (f32, f32)) -> Vec<usize> {
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1).max(0.0), a.1.max(b.1));
+        if x1 < 0.0 || x0 > self.w || y1 < 0.0 {
+            return vec![];
+        }
+        let c0 = ((x0.max(0.0) / self.cell_w) as usize).min(self.cols - 1);
+        let c1 = ((x1 / self.cell_w) as usize).min(self.cols - 1);
+        let (r0, r1) = ((y0 / self.cell_h) as usize, (y1 / self.cell_h) as usize);
+        let last = r1.min(self.rows(n).saturating_sub(1));
+        (r0..=last).flat_map(|r| (c0..=c1).map(move |c| r * self.cols + c)).filter(|i| *i < n).collect()
+    }
     /// Scroll that makes `pos` fully visible.
     pub fn reveal(&self, pos: usize, scroll: f32) -> f32 {
         let y = (pos / self.cols) as f32 * self.cell_h;
@@ -327,5 +340,18 @@ mod tests {
         assert_eq!(g.hit(10, 0.0, 450.0, 2.0 * 132.0 + 5.0), None);
         let s = g.reveal(9, 0.0);
         assert_eq!(s, 0.0_f32.max(3.0 * 132.0 - 400.0));
+    }
+
+    #[test]
+    fn rubber_band() {
+        let g = Geo::new(Mode::Grid, 360.0, 400.0);
+        assert_eq!(g.cols, 3);
+        assert_eq!(g.within(7, (10.0, 10.0), (130.0, 140.0)), [0, 1, 3, 4]);
+        assert_eq!(g.within(7, (130.0, 140.0), (10.0, 10.0)), [0, 1, 3, 4]);
+        assert_eq!(g.within(7, (-50.0, 270.0), (2000.0, 900.0)), [6]);
+        assert!(g.within(7, (-50.0, 0.0), (-10.0, 400.0)).is_empty());
+        assert!(g.within(0, (0.0, 0.0), (100.0, 100.0)).is_empty());
+        let l = Geo::new(Mode::List, 500.0, 300.0);
+        assert_eq!(l.within(100, (400.0, 35.0), (420.0, 95.0)), [1, 2, 3]);
     }
 }
