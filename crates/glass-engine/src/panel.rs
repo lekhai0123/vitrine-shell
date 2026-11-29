@@ -1,0 +1,212 @@
+//! One glass panel in one window: owns the surface, picks a background source and downgrades
+//! Dda -> Wallpaper -> Flat whenever a source is unavailable.
+use crate::capture::Capture;
+use crate::surface::Surface;
+use crate::{Glass, Gpu, Placement, Tex, missing, wallpaper};
+use std::sync::atomic::Ordering::*;
+use theme::{Backend, GlassParams, Palette, metrics};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::Result;
+
+/// Extra captured border so refraction and blur have pixels beyond the panel.
+const BLEED: i32 = 32;
+
+pub struct Panel {
+    // Declaration order is drop order: the capture thread must end before the GPU objects go.
+    capture: Option<Capture>,
+    wall: Option<Tex>,
+    surface: Surface,
+    glass: Glass,
+    pub gpu: Gpu,
+    hwnd: HWND,
+    msg: u32,
+    params: GlassParams,
+    palette: Palette,
+    active: Backend,
+    monitor: RECT,
+    pub renders: u64,
+    /// Background updates rejected because nothing visible changed.
+    pub unchanged: u64,
+    blurred: bool,
+}
+
+impl Panel {
+    /// `w`/`h` include `SHADOW_MARGIN` on each side. `msg` is posted when the background changes.
+    pub fn new(hwnd: HWND, w: u32, h: u32, params: GlassParams, palette: Palette, msg: u32) -> Result<Self> {
+        let gpu = Gpu::new()?;
+        let (glass, surface) = (Glass::new(&gpu)?, Surface::new(&gpu, hwnd, w, h)?);
+        let mut p = Self {
+            capture: None,
+            wall: None,
+            surface,
+            glass,
+            gpu,
+            hwnd,
+            msg,
+            params,
+            palette,
+            active: params.backend,
+            monitor: RECT::default(),
+            renders: 0,
+            unchanged: 0,
+            blurred: false,
+        };
+        p.start_backend();
+        Ok(p)
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.active
+    }
+    pub fn wait_frame(&self) {
+        self.surface.wait_frame();
+    }
+    pub fn occluded(&self) -> u64 {
+        self.surface.occluded
+    }
+    pub fn capture(&self) -> Option<&Capture> {
+        self.capture.as_ref()
+    }
+
+    fn start_backend(&mut self) {
+        // SAFETY: own top-level window; sized struct.
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+            self.monitor = mi.rcMonitor;
+        }
+        while self.try_backend(self.active).is_err() {
+            match self.active.downgrade() {
+                Some(b) => self.active = b,
+                None => return,
+            }
+        }
+    }
+
+    fn try_backend(&mut self, b: Backend) -> Result<()> {
+        self.capture = None;
+        self.wall = None;
+        self.blurred = false;
+        // SAFETY: affinity applies to our own window only.
+        unsafe {
+            if b == Backend::Dda {
+                // Only the primary monitor (desktop origin) is duplicated by this backend.
+                if self.monitor.left != 0 || self.monitor.top != 0 {
+                    return Err(missing());
+                }
+                SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE)?;
+                let r = self.region()?;
+                self.capture = Some(Capture::start(&self.gpu, self.hwnd, self.msg, r, self.params.background_fps)?);
+                return Ok(());
+            }
+            // Not capturing, so the window may appear in the user's screenshots again.
+            let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+        }
+        if b == Backend::Wallpaper {
+            let (w, h) = (self.monitor.right - self.monitor.left, self.monitor.bottom - self.monitor.top);
+            self.wall = Some(wallpaper::load(&self.gpu, w as u32, h as u32)?);
+        }
+        Ok(())
+    }
+
+    /// Handles the message passed to `new`. Returns whether a render is needed.
+    pub fn on_background(&mut self, wparam: usize) -> Result<bool> {
+        if wparam == 1 {
+            self.capture = None;
+            self.active = self.active.downgrade().unwrap_or(Backend::Flat);
+            self.start_backend();
+            return Ok(true);
+        }
+        let changed = self.refresh()?;
+        self.unchanged += u64::from(!changed);
+        Ok(changed)
+    }
+
+    /// Re-blurs from the current source; returns whether the visible background changed.
+    fn refresh(&mut self) -> Result<bool> {
+        let live = match &self.capture {
+            Some(c) => c.shared.tex.lock().map_err(|_| missing())?.clone(),
+            None => None,
+        };
+        let Some(t) = live.as_deref().or(self.wall.as_ref()) else {
+            self.blurred = false;
+            return Ok(true);
+        };
+        let r = self.region()?;
+        let p = &self.params;
+        self.glass.prepare((r.right - r.left) as u32, (r.bottom - r.top) as u32, p.blur_passes)?;
+        self.glass.downsample(t, r.left as f32, r.top as f32, p)?;
+        let changed = self.glass.accept_if_changed()?;
+        // chain[0] was overwritten by the downsample either way.
+        self.glass.upsample(p)?;
+        self.blurred = true;
+        Ok(changed)
+    }
+
+    /// Display mode, monitor layout or wallpaper changed: retry the preferred backend.
+    pub fn reset_background(&mut self) {
+        self.active = self.params.backend;
+        self.start_backend();
+    }
+
+    pub fn set_paused(&self, on: bool) {
+        if let Some(c) = &self.capture {
+            c.shared.paused.store(on, Release);
+        }
+    }
+
+    /// Panel bounds plus bleed, in monitor coordinates.
+    fn region(&self) -> Result<RECT> {
+        let mut r = RECT::default();
+        // SAFETY: own window.
+        unsafe { GetWindowRect(self.hwnd, &mut r)? };
+        let (k, m) = (metrics::SHADOW_MARGIN - BLEED, self.monitor);
+        Ok(RECT {
+            left: r.left - m.left + k,
+            top: r.top - m.top + k,
+            right: r.right - m.left - k,
+            bottom: r.bottom - m.top - k,
+        })
+    }
+
+    pub fn moved(&mut self) -> Result<()> {
+        let r = self.region()?;
+        if let Some(c) = &self.capture {
+            *c.shared.region.lock().map_err(|_| missing())? = r;
+        }
+        self.blurred = false;
+        Ok(())
+    }
+
+    pub fn render(&mut self, overlay: impl FnOnce(&ID2D1DeviceContext) -> Result<()>) -> Result<()> {
+        let (w, h) = self.surface.size;
+        let m = metrics::SHADOW_MARGIN as f32;
+        let rect = [m, m, w as f32 - 2.0 * m, h as f32 - 2.0 * m];
+        let r = self.region()?;
+        let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let k = (metrics::SHADOW_MARGIN - BLEED) as f32;
+        let pl = Placement { rect, origin: (-k, -k), region: (rw, rh) };
+        // UI-only frames reuse the cached blur.
+        if !self.blurred {
+            self.refresh()?;
+        }
+        let (p, pal) = (&self.params, &self.palette);
+        if self.blurred {
+            self.glass.composite(&self.surface.rtv, (w, h), p, pal, &pl)?;
+        } else {
+            self.glass.flat(&self.surface.rtv, (w, h), p, pal, &pl, pal.flat_strength)?;
+        }
+        // SAFETY: Begin/End pair on the surface's own context.
+        unsafe {
+            self.surface.d2d.BeginDraw();
+            let r = overlay(&self.surface.d2d);
+            self.surface.d2d.EndDraw(None, None)?;
+            r?;
+        }
+        self.renders += 1;
+        self.surface.present()
+    }
+}

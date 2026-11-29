@@ -7,9 +7,11 @@ name = "benchmark"
 version = "0.1.0"
 dependencies = [
  "compatibility",
+ "glass-engine",
  "platform-windows",
  "serde",
  "serde_json",
+ "theme",
  "windows",
 ]
 
@@ -20,6 +22,25 @@ dependencies = [
  "platform-windows",
  "serde",
  "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "glass-demo"
+version = "0.1.0"
+dependencies = [
+ "glass-engine",
+ "platform-windows",
+ "serde_json",
+ "theme",
+ "windows",
+]
+
+[[package]]
+name = "glass-engine"
+version = "0.1.0"
+dependencies = [
+ "theme",
  "windows",
 ]
 
@@ -135,6 +156,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "theme"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

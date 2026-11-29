@@ -43,6 +43,7 @@ impl Out<'_> {
             samples,
             na,
             note: note.into(),
+            valid: true,
         });
     }
 }
@@ -332,6 +333,13 @@ pub fn search(o: &Opts) -> Res<Vec<Metric>> {
         );
     } else {
         out.na("index", "time_to_full_coverage", &format!("not reached: {state}"));
+    }
+    if have < n {
+        // Latency over a partial index and recall against it would both be meaningless.
+        for (case, ..) in queries() {
+            out.na(case, "complete_result_latency", &format!("index not complete: {state}"));
+        }
+        return Ok(out.v);
     }
     for (case, pred, truth) in queries() {
         let expect: HashSet<&str> = names.iter().map(String::as_str).filter(|n| truth(n)).collect();

@@ -13,6 +13,13 @@ pub struct Metric {
     pub samples: Vec<f64>,
     pub na: Option<String>,
     pub note: String,
+    /// False when the machine was busy around the run; such rows are never compared.
+    #[serde(default = "yes")]
+    pub valid: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]

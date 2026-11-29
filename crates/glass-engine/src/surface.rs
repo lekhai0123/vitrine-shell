@@ -1,0 +1,92 @@
+//! Premultiplied flip-model swap chain bound to a window through DirectComposition.
+use crate::{Gpu, missing};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::core::{HRESULT, Interface, Result};
+
+pub struct Surface {
+    pub sc: IDXGISwapChain1,
+    pub rtv: Option<ID3D11RenderTargetView>,
+    pub d2d: ID2D1DeviceContext,
+    pub size: (u32, u32),
+    /// Presents answered with DXGI_STATUS_OCCLUDED.
+    pub occluded: u64,
+    _comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+}
+
+impl Surface {
+    pub fn new(g: &Gpu, hwnd: HWND, w: u32, h: u32) -> Result<Self> {
+        // SAFETY: single-threaded D2D use; window outlives the surface (owner drops it first).
+        unsafe {
+            let dxgi: IDXGIDevice = g.dev.cast()?;
+            let f: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+            let sd = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w,
+                Height: h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let sc = f.CreateSwapChainForComposition(&g.dev, &sd, None)?;
+            let dc: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = dc.CreateTargetForHwnd(hwnd, true)?;
+            let v = dc.CreateVisual()?;
+            v.SetContent(&sc)?;
+            target.SetRoot(&v)?;
+            dc.Commit()?;
+            let df: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let d2d = df.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let buf: ID3D11Texture2D = sc.GetBuffer(0)?;
+            let mut rtv = None;
+            g.dev.CreateRenderTargetView(&buf, None, Some(&mut rtv))?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let bmp = d2d.CreateBitmapFromDxgiSurface(&buf.cast::<IDXGISurface>()?, Some(&props))?;
+            d2d.SetTarget(&bmp);
+            // ClearType needs an opaque target; grayscale is correct over glass.
+            d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            if rtv.is_none() {
+                return Err(missing());
+            }
+            Ok(Self { sc, rtv, d2d, size: (w, h), occluded: 0, _comp: (dc, target, v) })
+        }
+    }
+
+    /// Blocks until the next DWM composition. Measured on build 19044 + GTX 1080 Ti: neither
+    /// `Present(1)` nor the frame-latency waitable paces a composition swap chain (both return at
+    /// once), while `DwmFlush` blocks one refresh. Animation loops must call this.
+    pub fn wait_frame(&self) {
+        // SAFETY: no arguments.
+        if unsafe { DwmFlush() }.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    }
+
+    pub fn present(&mut self) -> Result<()> {
+        // SAFETY: live swap chain.
+        let r = unsafe { self.sc.Present(1, DXGI_PRESENT(0)) };
+        if r == HRESULT(0x087A_0001) {
+            // DXGI_STATUS_OCCLUDED
+            self.occluded += 1;
+        }
+        r.ok()
+    }
+}

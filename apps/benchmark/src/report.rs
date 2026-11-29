@@ -17,7 +17,9 @@ pub fn load(dir: &Path) -> Res<Vec<Metric>> {
     let mut latest: BTreeMap<(String, String), Vec<Metric>> = BTreeMap::new();
     for f in files {
         let v: Value = serde_json::from_slice(&std::fs::read(&f)?)?;
-        let ms: Vec<Metric> = serde_json::from_value(v["metrics"].clone())?;
+        let mut ms: Vec<Metric> = serde_json::from_value(v["metrics"].clone())?;
+        let valid = v["conditions"]["valid"].as_bool().unwrap_or(false);
+        ms.iter_mut().for_each(|m| m.valid = valid);
         let mut by: BTreeMap<(String, String), Vec<Metric>> = BTreeMap::new();
         for m in ms {
             by.entry((m.suite.clone(), m.config.clone())).or_default().push(m);
@@ -40,7 +42,7 @@ fn esc(s: &str) -> String {
 /// (case, metric, config, ratio, lo, hi, verdict) for every non-native config that has a native twin.
 fn comparisons(ms: &[Metric]) -> Vec<(String, String, String, f64, f64, f64, &'static str)> {
     let mut out = vec![];
-    for b in ms.iter().filter(|m| !m.config.starts_with("A-")) {
+    for b in ms.iter().filter(|m| m.valid && !m.config.starts_with("A-")) {
         let Some(a) = ms
             .iter()
             .find(|a| a.config.starts_with("A-") && a.suite == b.suite && a.case == b.case && a.metric == b.metric)
@@ -67,7 +69,7 @@ pub fn write(dir: &Path) -> Res<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    let rows: Vec<Value> = ms.iter().map(|m| json!({"suite": m.suite, "config": m.config, "case": m.case, "metric": m.metric, "unit": m.unit, "na": m.na, "note": m.note, "stats": summarize(&m.samples)})).collect();
+    let rows: Vec<Value> = ms.iter().map(|m| json!({"suite": m.suite, "config": m.config, "case": m.case, "metric": m.metric, "unit": m.unit, "na": m.na, "valid": m.valid, "note": m.note, "stats": summarize(&m.samples)})).collect();
     std::fs::write(
         dir.join("summary.json"),
         serde_json::to_string_pretty(&json!({"environment": env, "metrics": rows}))?,
@@ -87,6 +89,15 @@ pub fn write(dir: &Path) -> Res<()> {
     );
     md.push_str("All latencies are software-estimated (no photon measurement). Outliers are counted, never removed. P95 needs n >= 20, P99 n >= 100.\n\n");
     md.push_str("| Suite | Config | Case | Metric | n | Median | 95% CI | Mean | SD | Min | Max | P95 | P99 | Outliers | Unit |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    let bad = ms.iter().filter(|m| !m.valid).count();
+    let banner = if bad > 0 {
+        format!(
+            "{bad} of {} rows were measured on a busy machine. They are marked BUSY and excluded from comparisons.",
+            ms.len()
+        )
+    } else {
+        String::new()
+    };
     let mut body = String::new();
     let mut suite = "";
     for m in &ms {
@@ -207,7 +218,7 @@ body{{font:14px/1.5 'Segoe UI',sans-serif;background:var(--bg);color:var(--fg);m
 .s{{overflow-x:auto}}table{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}}th{{color:var(--mut);font-weight:500}}
 .na td{{color:var(--mut);white-space:normal}}.d circle{{fill:var(--acc);opacity:.35}}.m{{fill:var(--fg)}}pre{{overflow:auto;border:1px solid var(--line);padding:12px;max-height:340px}}p{{max-width:75ch}}</style>
 <h1>Vitrine benchmark report</h1><p>Latencies are software-estimated. Outliers are counted, never removed. Each dot is one sample on a zero-based axis scaled to that row's maximum; the bar marks the median. Hover a row for its conditions.</p>
-<h2>Native vs custom</h2>{c}{body}<h2>Environment</h2><pre>{}</pre></html>",
+<p><b>{banner}</b></p><h2>Native vs custom</h2>{c}{body}<h2>Environment</h2><pre>{}</pre></html>",
         esc(&serde_json::to_string_pretty(&env)?)
     );
     std::fs::write(dir.join("report.html"), html)?;
