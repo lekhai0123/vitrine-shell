@@ -1,4 +1,5 @@
 //! Small drawing and theming helpers shared by the apps.
+pub mod actions;
 pub mod appearance;
 pub mod clip;
 pub mod edit;
@@ -356,6 +357,8 @@ pub fn own_icon(target: &str) -> Option<(&'static str, Rgb, Rgb)> {
     let name = t.rsplit('\\').next()?;
     Some(match name {
         "vitrine-explorer.exe" => ("\u{EC50}", [0.36, 0.78, 1.0], [0.0, 0.42, 0.95]),
+        "launchpad.exe" => ("\u{E80A}", [0.62, 0.60, 1.0], [0.36, 0.28, 0.86]),
+        "overview.exe" => ("\u{E7C4}", [0.45, 0.86, 0.80], [0.05, 0.55, 0.55]),
         "search.exe" => ("\u{E721}", [0.62, 0.64, 0.70], [0.30, 0.31, 0.36]),
         "settings.exe" => ("\u{E713}", [0.72, 0.74, 0.78], [0.40, 0.41, 0.45]),
         _ => return None,

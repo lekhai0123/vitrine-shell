@@ -141,6 +141,25 @@ pub enum Hide {
     Always,
 }
 
+/// What a screen corner does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Corner {
+    #[default]
+    None,
+    Overview,
+    AppWindows,
+    Launchpad,
+    Search,
+    Desktop,
+    Lock,
+}
+
+impl Corner {
+    pub const ALL: [Self; 7] =
+        [Self::None, Self::Overview, Self::AppWindows, Self::Launchpad, Self::Search, Self::Desktop, Self::Lock];
+}
+
 /// Everything the user can customise, shared by all apps through appearance.json.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -169,6 +188,9 @@ pub struct Appearance {
     pub dock_bounce: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
+    /// Top left, top right, bottom left, bottom right.
+    pub corners: [Corner; 4],
+    pub shortcuts: bool,
     pub bar_reserve: bool,
     pub bar_seconds: bool,
     pub bar_system: bool,
@@ -195,6 +217,8 @@ impl Default for Appearance {
             dock_trash: true,
             dock_bounce: true,
             replace_taskbar: false,
+            corners: [Corner::None; 4],
+            shortcuts: true,
             bar_reserve: true,
             bar_seconds: false,
             bar_system: false,

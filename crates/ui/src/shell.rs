@@ -87,7 +87,7 @@ fn load(target: &str, size: i32) -> Result<(Vec<u8>, u32)> {
     // SAFETY: bitmap and DC released; buffer sized from the header.
     unsafe {
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(target), None)?;
-        let bmp = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)?;
+        let bmp = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_SCALEUP)?;
         let mut bm = BITMAP::default();
         GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some((&raw mut bm).cast()));
         let (w, h) = (bm.bmWidth, bm.bmHeight);

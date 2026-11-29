@@ -1,10 +1,10 @@
 //! Open windows and pinned applications. The window list is rebuilt only when WinEvents say so.
+use platform_windows::window::on_taskbar;
 use platform_windows::{Handle, from_wide, wide};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToStringAlloc};
 use windows::Win32::System::Com::*;
@@ -86,27 +86,6 @@ fn exe_of(h: HWND) -> String {
         }
     }
     from_wide(&b[..n as usize]).to_lowercase()
-}
-
-/// The rules the Windows taskbar documents for showing a button.
-fn on_taskbar(h: HWND) -> bool {
-    // SAFETY: read-only queries.
-    unsafe {
-        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
-            return false;
-        }
-        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if ex.contains(WS_EX_APPWINDOW) {
-        } else if ex.contains(WS_EX_TOOLWINDOW)
-            || ex.contains(WS_EX_NOACTIVATE)
-            || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.0.is_null())
-        {
-            return false;
-        }
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
-        cloaked == 0
-    }
 }
 
 #[derive(Default)]

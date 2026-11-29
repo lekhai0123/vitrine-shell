@@ -7,6 +7,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+
 static REG: Once = Once::new();
 
 /// Top-level helper window destroyed on drop (same thread).
@@ -81,5 +83,26 @@ pub fn pump_until(timeout_ms: f64, mut done: impl FnMut() -> bool) -> bool {
         unsafe {
             MsgWaitForMultipleObjects(None, false, 1, QS_ALLINPUT);
         }
+    }
+}
+
+/// The rules the Windows taskbar documents for showing a button.
+pub fn on_taskbar(h: HWND) -> bool {
+    // SAFETY: read-only queries.
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        if ex.contains(WS_EX_APPWINDOW) {
+        } else if ex.contains(WS_EX_TOOLWINDOW)
+            || ex.contains(WS_EX_NOACTIVATE)
+            || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.0.is_null())
+        {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        cloaked == 0
     }
 }

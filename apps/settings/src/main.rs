@@ -4,7 +4,7 @@ use glass_engine::panel::Panel;
 use platform_windows::{ComApartment, Handle};
 use std::cell::RefCell;
 use std::time::Instant;
-use theme::{Appearance, Backend, ColorMode, Edge, GlassParams, Hide, Preset, Role};
+use theme::{Appearance, Backend, ColorMode, Corner, Edge, GlassParams, Hide, Preset, Role};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -41,6 +41,15 @@ struct Row {
     kind: Kind,
     get: Get,
     set: Set,
+}
+
+const CORNERS: Kind = Kind::Choice(&["Off", "All", "App", "Pad", "Find", "Desk", "Lock"]);
+
+fn corner(a: &Appearance, i: usize) -> f32 {
+    a.corners[i] as usize as f32
+}
+fn set_corner(a: &mut Appearance, i: usize, v: f32) {
+    a.corners[i] = Corner::ALL[(v as usize).min(Corner::ALL.len() - 1)];
 }
 
 const fn pct() -> Kind {
@@ -129,6 +138,17 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row!("Hide Windows taskbar", Kind::Toggle, |a| a.replace_taskbar as u8 as f32, |a, v| a
                     .replace_taskbar =
                     v > 0.5),
+            ],
+        ),
+        (
+            "Corners",
+            "\u{E740}",
+            vec![
+                row!("Top left", CORNERS, |a| corner(a, 0), |a, v| set_corner(a, 0, v)),
+                row!("Top right", CORNERS, |a| corner(a, 1), |a, v| set_corner(a, 1, v)),
+                row!("Bottom left", CORNERS, |a| corner(a, 2), |a, v| set_corner(a, 2, v)),
+                row!("Bottom right", CORNERS, |a| corner(a, 3), |a, v| set_corner(a, 3, v)),
+                row!("Keyboard shortcuts", Kind::Toggle, |a| a.shortcuts as u8 as f32, |a, v| a.shortcuts = v > 0.5),
             ],
         ),
         (

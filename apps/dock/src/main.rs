@@ -2,6 +2,7 @@
 //! macOS-inspired dock. Coexists with the native taskbar, or hides it on request; nothing in the shell is
 //! replaced or hooked.
 //! dock [--safe] [--quit] [--stats FILE] [--restore-taskbar]
+mod corners;
 mod drop;
 mod layout;
 mod preview;
@@ -112,6 +113,7 @@ struct Dock {
     launching: HashMap<usize, f64>,
     fg_hook: Option<HWINEVENTHOOK>,
     access: uia::List,
+    corners: corners::Corners,
 }
 
 thread_local!(static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) });
@@ -918,6 +920,18 @@ impl Dock {
         self.refresh();
     }
 
+    /// Pins an entry of the applications folder.
+    fn pin_app(&mut self, name: &str, target: &str) {
+        let Some(id) = target.strip_prefix("shell:AppsFolder\\") else { return };
+        let id = track::AppId { aumid: id.into(), exe: String::new() };
+        if self.pins.iter().any(|p| p.target.eq_ignore_ascii_case(target) || p.id.same(&id)) {
+            return;
+        }
+        self.pins.push(Pin { name: name.into(), target: target.into(), id });
+        self.save_pins();
+        self.refresh();
+    }
+
     /// Shows the item under a dragged file as the target and says what a drop would do.
     fn drag_over(&mut self, x: i32, y: i32, files: &[std::path::PathBuf]) -> drop::Plan {
         let mut p = POINT { x, y };
@@ -966,6 +980,7 @@ impl Dock {
         self.follow(h);
         self.sync_taskbar();
         let _ = self.place();
+        self.corners.apply(self.hwnd, &self.look.ap);
         self.refresh();
     }
 }
@@ -1370,6 +1385,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|d| {
+                d.corners.reset();
                 // SAFETY: own window.
                 d.scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
                 d.panel.reset_background();
@@ -1383,6 +1399,21 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 // SAFETY: forwarding.
                 None => return unsafe { DefWindowProcW(h, m, w, l) },
             }
+        }
+        WM_HOTKEY => corners::hotkey(w.0),
+        WM_COPYDATA => {
+            // SAFETY: COPYDATASTRUCT from the sender, valid during the message; length checked.
+            let s = unsafe {
+                let c = &*(l.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+                if c.dwData != 0x50494E || c.lpData.is_null() || c.cbData > 65_536 {
+                    return LRESULT(0);
+                }
+                platform_windows::from_wide(std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2))
+            };
+            if let Some((name, target)) = s.split_once('\n') {
+                with(|d| d.pin_app(name, target));
+            }
+            return LRESULT(1);
         }
         WM_INVOKE => {
             with(|d| {
@@ -1567,10 +1598,12 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             launching: HashMap::new(),
             fg_hook: None,
             access: uia::List::new(hwnd, Access(hwnd)),
+            corners: corners::Corners::default(),
         }));
         with(|d| {
             d.refresh();
             d.sync_taskbar();
+            d.corners.apply(hwnd, &d.look.ap);
             let _ = d.place();
             if first {
                 d.save_pins();
@@ -1605,6 +1638,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         let _ = RevokeDragDrop(hwnd);
         stack::close();
+        with(|d| d.corners.reset());
         taskbar::restore();
         with(|d| {
             d.replaced = false;
