@@ -106,6 +106,9 @@ fn run(g: Gpu, ui: ID3D11Device, s: Arc<Shared>, n: Notify, first: (IDXGIOutputD
     let mut rects: Vec<RECT> = vec![];
     let mut own: Option<Tex> = None;
     let mut failures = 0u32;
+    // Region of the last full copy, and frames in a row that did not touch the glass.
+    let mut seen = RECT::default();
+    let mut idle = 0u32;
     while !s.stop.load(Acquire) {
         if s.paused.load(Acquire) {
             // Release duplication while hidden: zero cost.
@@ -133,14 +136,22 @@ fn run(g: Gpu, ui: ID3D11Device, s: Arc<Shared>, n: Notify, first: (IDXGIOutputD
             continue;
         };
         let t = Instant::now();
-        match frame(&g, &ui, &s, dup, desc, &mut own, &mut rects) {
+        match frame(&g, &ui, &s, dup, desc, &mut own, &mut rects, &mut seen) {
             Ok(hit) => {
                 if hit {
                     n.post(0);
                 }
                 // Rate cap on every wake, relevant or not: updates accumulate inside DXGI meanwhile.
-                let budget = Duration::from_secs_f64(1.0 / s.fps.load(Relaxed).max(1) as f64);
-                std::thread::park_timeout(budget.saturating_sub(t.elapsed()));
+                // `AcquireNextFrame` then waits for the next refresh, so the pause ends one refresh early:
+                // pausing for the whole interval would cost an extra one every time (measured 21 of 30 Hz).
+                idle = if hit { 0 } else { idle.saturating_add(1) };
+                // Motion elsewhere only: look less often. The first change under the glass may then be one
+                // such interval late; from there on it runs at full rate.
+                let fps = if idle > 8 { IDLE_FPS } else { s.fps.load(Relaxed) };
+                let pause = pause(fps.min(s.fps.load(Relaxed)), period(desc), t.elapsed());
+                if !pause.is_zero() {
+                    std::thread::park_timeout(pause);
+                }
             }
             Err(_) => {
                 s.stats.access_lost.fetch_add(1, Relaxed);
@@ -152,6 +163,23 @@ fn run(g: Gpu, ui: ID3D11Device, s: Arc<Shared>, n: Notify, first: (IDXGIOutputD
     }
 }
 
+const IDLE_FPS: u32 = 30;
+
+/// Display period; 60 Hz when the driver does not say.
+fn period(d: &DXGI_OUTDUPL_DESC) -> Duration {
+    let r = d.ModeDesc.RefreshRate;
+    let hz = if r.Denominator == 0 { 0.0 } else { r.Numerator as f64 / r.Denominator as f64 };
+    Duration::from_secs_f64(1.0 / if (20.0..=1000.0).contains(&hz) { hz } else { 60.0 })
+}
+
+/// How long to rest after a frame that took `spent`: a whole number of refreshes, the nearest to the wanted
+/// rate, minus the one `AcquireNextFrame` waits for by itself.
+fn pause(fps: u32, period: Duration, spent: Duration) -> Duration {
+    let n = (1.0 / (fps.max(1) as f64 * period.as_secs_f64())).round().max(1.0) as u32;
+    (period * (n - 1)).saturating_sub(spent)
+}
+
+#[allow(clippy::too_many_arguments)]
 /// Returns whether the region changed. Blocks until a desktop update or 500 ms.
 fn frame(
     g: &Gpu,
@@ -161,6 +189,7 @@ fn frame(
     desc: &DXGI_OUTDUPL_DESC,
     own: &mut Option<Tex>,
     rects: &mut Vec<RECT>,
+    seen: &mut RECT,
 ) -> Result<bool> {
     let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
     // SAFETY: the frame is released on every path after a successful acquire.
@@ -175,12 +204,34 @@ fn frame(
             Ok(false)
         } else {
             match res {
-                Some(res) => copy(g, ui, s, dup, desc, &info, res.cast()?, own, rects),
+                Some(res) => copy(g, ui, s, dup, desc, &info, res.cast()?, own, rects, seen),
                 None => Ok(false),
             }
         };
         dup.ReleaseFrame()?;
         r
+    }
+}
+
+/// Waits until the GPU has executed the copies, so the UI device never reads a picture that is still being
+/// written. Bounded: a busy GPU costs freshness, not a hang.
+unsafe fn finish(g: &Gpu) -> Result<()> {
+    // SAFETY: query protocol; BOOL-sized output.
+    unsafe {
+        let mut q = None;
+        g.dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q))?;
+        let q = q.ok_or_else(crate::missing)?;
+        g.ctx.End(&q);
+        g.ctx.Flush();
+        let t = Instant::now();
+        let mut done = 0i32;
+        while done == 0 && t.elapsed() < Duration::from_millis(8) {
+            g.ctx.GetData(&q, Some((&raw mut done).cast()), 4, 0)?;
+            if done == 0 {
+                std::thread::yield_now();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -195,6 +246,7 @@ unsafe fn copy(
     src: ID3D11Texture2D,
     own: &mut Option<Tex>,
     rects: &mut Vec<RECT>,
+    seen: &mut RECT,
 ) -> Result<bool> {
     let (w, h) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
     let region = *s.region.lock().map_err(|_| crate::missing())?;
@@ -203,13 +255,24 @@ unsafe fn copy(
         // SAFETY: same size, same typeless family.
         unsafe {
             g.ctx.CopyResource(&t.tex, &src);
-            g.ctx.Flush();
+            finish(g)?;
         }
         *s.tex.lock().map_err(|_| crate::missing())? = Some(Arc::new(t.open_shared(ui)?));
         *own = Some(t);
+        *seen = region;
         return Ok(true);
     }
     let Some(dst) = own else { return Ok(false) };
+    // Only the part under the glass is kept up to date, so a moved glass needs the rest once.
+    if *seen != region {
+        // SAFETY: same size and format.
+        unsafe {
+            g.ctx.CopyResource(&dst.tex, &src);
+            finish(g)?;
+        }
+        *seen = region;
+        return Ok(true);
+    }
     rects.clear();
     // SAFETY: metadata buffers are sized from TotalMetadataBufferSize.
     unsafe {
@@ -226,14 +289,14 @@ unsafe fn copy(
             rects.truncate(start + used as usize / size_of::<RECT>());
         }
         let mut hit = false;
-        for r in rects.iter() {
+        for r in rects.iter().filter(|r| intersects(r, &region)) {
             // The full current image is available, so moves are copied like dirty areas.
             let b = D3D11_BOX {
-                left: r.left.max(0) as u32,
-                top: r.top.max(0) as u32,
+                left: r.left.max(region.left).max(0) as u32,
+                top: r.top.max(region.top).max(0) as u32,
                 front: 0,
-                right: (r.right.max(0) as u32).min(w),
-                bottom: (r.bottom.max(0) as u32).min(h),
+                right: (r.right.min(region.right).max(0) as u32).min(w),
+                bottom: (r.bottom.min(region.bottom).max(0) as u32).min(h),
                 back: 1,
             };
             if b.left >= b.right || b.top >= b.bottom {
@@ -241,11 +304,11 @@ unsafe fn copy(
             }
             g.ctx.CopySubresourceRegion(&dst.tex, 0, b.left, b.top, 0, &src, 0, Some(&b));
             s.stats.copied_px.fetch_add((b.right - b.left) as u64 * (b.bottom - b.top) as u64, Relaxed);
-            hit |= intersects(r, &region);
+            hit = true;
         }
-        // Makes the copy visible to the UI device.
-        g.ctx.Flush();
         if hit {
+            // Makes the copy visible to the UI device.
+            finish(g)?;
             s.stats.relevant.fetch_add(1, Relaxed);
         }
         Ok(hit)
@@ -255,6 +318,21 @@ unsafe fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pacing_at_any_refresh_rate() {
+        // Resulting rate for a cap and a display.
+        let rate = |fps, hz: f64| {
+            let p = Duration::from_secs_f64(1.0 / hz);
+            (1.0 / (pause(fps, p, Duration::ZERO) + p).as_secs_f64()).round()
+        };
+        assert_eq!([rate(60, 60.0), rate(30, 60.0), rate(120, 60.0), rate(60, 59.94)], [60.0, 30.0, 60.0, 60.0]);
+        assert_eq!(
+            [rate(120, 120.0), rate(120, 144.0), rate(120, 165.0), rate(120, 240.0)],
+            [120.0, 144.0, 165.0, 120.0]
+        );
+        assert_eq!([rate(240, 240.0), rate(240, 500.0), rate(30, 144.0)], [240.0, 250.0, 29.0]);
+        assert!(pause(30, Duration::from_millis(16), Duration::from_millis(40)).is_zero());
+    }
     #[test]
     fn rect_intersection() {
         let r = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };

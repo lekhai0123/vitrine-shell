@@ -4,6 +4,7 @@ use crate::capture::Capture;
 use crate::surface::Surface;
 use crate::{Glass, Gpu, Placement, Tex, missing, wallpaper};
 use std::sync::atomic::Ordering::*;
+use std::time::{Duration, Instant};
 use theme::{Backend, GlassParams, Palette, metrics};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
@@ -44,6 +45,9 @@ pub struct Panel {
     /// Mean luminance of the background, with hysteresis on the light/dark decision.
     luminance: Option<f32>,
     dark: Option<bool>,
+    /// The luminance readback waits for the GPU, so it does not run on every background frame.
+    measured: Option<Instant>,
+    measure_every: Duration,
 }
 
 impl Panel {
@@ -71,6 +75,8 @@ impl Panel {
             shadow: metrics::SHADOW_SIGMA,
             luminance: None,
             dark: None,
+            measured: None,
+            measure_every: Duration::from_millis(250),
             backdrop: false,
             solid: None,
             band: None,
@@ -202,7 +208,9 @@ impl Panel {
         let changed = self.glass.accept_if_changed()?;
         // chain[0] was overwritten by the downsample either way.
         self.glass.upsample(p)?;
-        if changed || self.luminance.is_none() {
+        let due = self.measured.is_none_or(|t| t.elapsed() >= self.measure_every);
+        if (changed && due) || self.luminance.is_none() {
+            self.measured = Some(Instant::now());
             let l = self.glass.luminance()?;
             self.luminance = Some(l);
             // Mid grey is about 0.18 linear; the gap prevents flicker around it.
@@ -241,6 +249,15 @@ impl Panel {
         }
     }
 
+    /// While the surface itself animates, its own frames matter more than a fresh background: at full rate
+    /// the two compete and frames drop.
+    pub fn set_animating(&self, on: bool) {
+        if let Some(c) = &self.capture {
+            let fps = self.params.background_fps;
+            c.shared.fps.store(if on { fps.min(20) } else { fps }, Relaxed);
+        }
+    }
+
     /// Window bounds plus bleed, in monitor coordinates.
     fn region(&self) -> Result<RECT> {
         let mut r = RECT::default();
@@ -261,6 +278,14 @@ impl Panel {
     /// Whether the background is dark enough for light text. `None` without a background source.
     pub fn backdrop_dark(&self) -> Option<bool> {
         self.dark
+    }
+    /// How often the background luminance is measured at most.
+    pub fn set_measure_interval(&mut self, d: Duration) {
+        self.measure_every = d;
+    }
+    /// Last mean background luminance, linear.
+    pub fn luminance(&self) -> Option<f32> {
+        self.luminance
     }
     pub fn set_backdrop(&mut self, on: bool) {
         self.backdrop = on;

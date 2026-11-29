@@ -69,7 +69,8 @@ impl Preset {
             backend: Backend::Dda,
             blur_passes: 3,
             blur_offset: 1.0,
-            background_fps: 30,
+            // Caps, rounded to whole refreshes of the display: 60 Hz stays 60, 144 stays 144, 240 becomes 120.
+            background_fps: 120,
             refraction_px: 26.0,
             edge_px: 20.0,
             chroma_px: 0.0,
@@ -88,7 +89,7 @@ impl Preset {
             Self::Balanced => base,
             Self::Quality => GlassParams {
                 blur_passes: 3,
-                background_fps: 60,
+                background_fps: 240,
                 refraction_px: 40.0,
                 edge_px: 26.0,
                 highlight: 0.7,
@@ -96,7 +97,7 @@ impl Preset {
             },
             Self::Ultra => GlassParams {
                 blur_passes: 2,
-                background_fps: 60,
+                background_fps: 240,
                 refraction_px: 54.0,
                 edge_px: 32.0,
                 chroma_px: 5.0,

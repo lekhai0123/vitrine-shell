@@ -15,5 +15,10 @@ Chỉ ghi thay đổi có số đo trước và sau, cùng máy. "Busy" = đo kh
 | Dock, nhịp khung chỉ rê chuột | Đổi kích thước swap chain khi con trỏ vào; nay cửa sổ cố định, chỉ đổi window region | không đo riêng | P99 18,3 ms (Performance), 19,5 ms (Balanced), 0/1292 khung trên 25 ms | Rảnh |
 | Dock, nhịp khung trong benchmark đổi cửa sổ | Như trên | P99 48,1 ms (n=131) | P99 42,5 ms (n=96): không kết luận | Rảnh |
 | Dock, tách cửa sổ nhận chuột | Đo lại bài rê chuột | P99 18,3 / 19,5 ms | P99 18,3 ms (Performance, n=645), 33,3 ms (Balanced, n=623, 19 khung trên 25 ms): Balanced kém hơn, chưa rõ do thay đổi hay do nền đang chạy | Máy đang dùng |
+| Kính live, nhịp cập nhật nền khi nội dung chuyển động | Nghỉ trọn chu kỳ rồi mới chờ khung kế tiếp, mất thêm một lần quét | 21 lần/s (cap 30) | 60 lần/s, khoảng cách P50 16,6 ms | Màn 60 Hz, `examples/live` |
+| Kính live, trễ so với nội dung đã hiện | Như trên | P50 18 ms | P50 2,4, P95 3,6 ms | Như trên |
+| Dock, nền tĩnh | Chép và chờ GPU cả khi thay đổi ở chỗ khác | 6–7% một lõi (sau khi lên 60 Hz) | 0,4–0,8% một lõi | Như trên |
+| Dock, nội dung cuộn bên dưới | Vẽ lại 60 lần/s | 20% một lõi ở nhịp cũ | 21–24% một lõi | Như trên |
+| Dock Balanced, rê chuột | Capture tranh với animation | P99 39–50 ms, 13–48 khung > 25 ms (bản trung gian) | P99 27–32 ms, 6–17/627 khung > 25 ms | Performance: 18,5 ms, 0 khung |
 
 Ghi chú: ở hai dòng typo và AND, quy tắc khớp cũng đổi (token chứa chữ số phải khớp chính xác), nên không chỉ là tối ưu mã.
