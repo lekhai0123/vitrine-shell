@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Supervisor: starts the components, restarts crashed ones, falls back to safe mode and provides the
-//! emergency hotkey. It never touches the native shell, so stopping it leaves Windows as it was.
+//! emergency hotkey. Stopping it stops the dock, whose
+//! guard returns the native taskbar if it was hidden.
 //! vitrine [--safe] [--quit] [--no-dock] [--no-menu-bar] [--no-search]
 use platform_windows::Handle;
 use std::os::windows::io::AsRawHandle;

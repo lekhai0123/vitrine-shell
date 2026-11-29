@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
-//! macOS-inspired dock. Coexists with the native taskbar: nothing in the shell is replaced or hooked.
-//! dock [--safe] [--quit] [--stats FILE]
+//! macOS-inspired dock. Coexists with the native taskbar, or hides it on request; nothing in the shell is
+//! replaced or hooked.
+//! dock [--safe] [--quit] [--stats FILE] [--restore-taskbar]
 mod layout;
 mod preview;
+mod taskbar;
 mod track;
 
 use glass_engine::panel::Panel;
@@ -28,6 +30,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -35,6 +38,7 @@ const CLASS: PCWSTR = w!("VitrineDock");
 const WM_BG: u32 = WM_APP + 1;
 const WM_ICON: u32 = WM_APP + 2;
 const WM_EVENT: u32 = WM_APP + 3;
+const WM_BAR: u32 = WM_APP + 4;
 /// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
 const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
@@ -81,6 +85,10 @@ struct Dock {
     /// A visibility check is already scheduled.
     checking: bool,
     fullscreen: bool,
+    /// The native taskbar is currently hidden by us.
+    replaced: bool,
+    /// Screen space reserved through the AppBar API.
+    reserved: Option<RECT>,
     foreground: isize,
     attention: HashSet<isize>,
     press: Option<(i32, i32, usize)>,
@@ -152,7 +160,74 @@ impl Dock {
             let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
             let _ = GetMonitorInfoW(m, &mut mi);
         }
-        mi.rcWork
+        let mut w = mi.rcWork;
+        // Our own reservation is ours to draw on.
+        if let Some(r) = self.reserved {
+            match self.edge() {
+                Edge::Bottom => w.bottom = w.bottom.max(r.bottom),
+                Edge::Left => w.left = w.left.min(r.left),
+                Edge::Right => w.right = w.right.max(r.right),
+            }
+        }
+        w
+    }
+
+    /// Hides or returns the native taskbar according to the settings.
+    fn sync_taskbar(&mut self) {
+        let want = self.look.ap.replace_taskbar && !ui::appearance::safe_mode();
+        if want {
+            self.replaced = taskbar::hide();
+        } else {
+            // Also cleans up after an earlier run that could not.
+            taskbar::restore();
+            self.replaced = false;
+        }
+        self.reserve();
+    }
+
+    /// Without the taskbar an always visible dock must keep maximised windows off itself.
+    fn reserve(&mut self) {
+        let want = self.replaced && self.look.ap.dock_hide == Hide::Never;
+        let edge = match self.edge() {
+            Edge::Bottom => ABE_BOTTOM,
+            Edge::Left => ABE_LEFT,
+            Edge::Right => ABE_RIGHT,
+        };
+        let mut d = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uCallbackMessage: WM_BAR,
+            uEdge: edge,
+            ..Default::default()
+        };
+        // SAFETY: AppBar protocol; own window.
+        unsafe {
+            if !want {
+                if self.reserved.take().is_some() {
+                    SHAppBarMessage(ABM_REMOVE, &mut d);
+                }
+                return;
+            }
+            if self.reserved.is_none() {
+                SHAppBarMessage(ABM_NEW, &mut d);
+            }
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+            let m = mi.rcMonitor;
+            let thick = ((self.thickness() + 2.0 * EDGE_GAP) * self.scale).round() as i32;
+            let fit = |r: RECT| match edge {
+                ABE_BOTTOM => RECT { top: r.bottom - thick, ..r },
+                ABE_LEFT => RECT { right: r.left + thick, ..r },
+                _ => RECT { left: r.right - thick, ..r },
+            };
+            d.rc = fit(m);
+            SHAppBarMessage(ABM_QUERYPOS, &mut d);
+            d.rc = fit(d.rc);
+            if self.reserved != Some(d.rc) {
+                SHAppBarMessage(ABM_SETPOS, &mut d);
+                self.reserved = Some(d.rc);
+            }
+        }
     }
     fn base(&self) -> f32 {
         let w = self.work();
@@ -471,6 +546,7 @@ impl Dock {
         if changed {
             self.hover = None;
             self.launching.clear();
+            self.reserve();
             let _ = self.place();
         }
         self.update_visibility();
@@ -738,9 +814,17 @@ impl Dock {
         self.panel.set_shape(self.look.ap.radius, 8.0);
         let h = HWND(self.foreground as _);
         self.follow(h);
+        self.sync_taskbar();
         let _ = self.place();
         self.refresh();
     }
+}
+
+/// Broadcast by Explorer when its taskbar is created.
+fn restarted() -> u32 {
+    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: literal name.
+    *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
 }
 
 fn settled(s: &Spring) -> bool {
@@ -765,8 +849,11 @@ fn menu(h: HWND, i: Option<usize>) {
     const CLOSE: usize = 3;
     const SETTINGS: usize = 4;
     const QUIT: usize = 5;
+    const START: usize = 6;
+    const TASKBAR: usize = 7;
     const FIRST: usize = 100;
     let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
+    let replaced = with(|d| d.replaced).unwrap_or(false);
     // SAFETY: menu destroyed; owner window is ours.
     let id = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
@@ -791,6 +878,12 @@ fn menu(h: HWND, i: Option<usize>) {
             }
             line();
         }
+        if replaced {
+            add(START, "Start menu");
+        }
+        if !ui::appearance::safe_mode() {
+            add(TASKBAR, if replaced { "Show Windows taskbar" } else { "Hide Windows taskbar" });
+        }
         add(SETTINGS, "Appearance settings…");
         add(QUIT, "Quit Dock");
         let mut p = POINT::default();
@@ -802,6 +895,21 @@ fn menu(h: HWND, i: Option<usize>) {
     };
     match (id, it, i) {
         (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
+        (TASKBAR, ..) => {
+            let mut a = ui::appearance::load();
+            a.replace_taskbar = !replaced;
+            let _ = ui::appearance::save(&a);
+        }
+        (START, ..) => {
+            let key = |f| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, dwFlags: f, ..Default::default() } },
+            };
+            // SAFETY: well-formed INPUT array.
+            unsafe {
+                SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32);
+            }
+        }
         // SAFETY: ends our loop.
         (QUIT, ..) => unsafe { PostQuitMessage(0) },
         (NEW, Some(_), Some(i)) => {
@@ -894,6 +1002,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                             let _ = SetTimer(Some(h), T_VISIBLE, 100, None);
                         }
                     }
+                    return;
+                }
+                if e == EVENT_OBJECT_SHOW && d.replaced && taskbar::tray() == Some(src) {
+                    taskbar::conceal(src);
                     return;
                 }
                 if e == EVENT_SYSTEM_FOREGROUND {
@@ -1054,6 +1166,24 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 d.restyle();
             });
         }
+        WM_BAR => {
+            // ABN_POSCHANGED
+            if w.0 == 1 {
+                with(|d| {
+                    d.reserve();
+                    let _ = d.place();
+                    d.dirty();
+                });
+            }
+        }
+        // Explorer restarted and brought a fresh taskbar.
+        _ if m == restarted() => {
+            with(|d| {
+                d.reserved = None;
+                d.sync_taskbar();
+                let _ = d.place();
+            });
+        }
         // The work area changed (taskbar, menu bar).
         WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {
             with(|d| {
@@ -1072,7 +1202,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         // SAFETY: ends our loop.
-        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        WM_ENDSESSION => {
+            // The process may be gone right after this returns.
+            if w.0 != 0 {
+                taskbar::restore();
+                // SAFETY: ends our loop.
+                unsafe { PostQuitMessage(0) }
+            }
+        }
         _ if m == ui::appearance::changed() => {
             with(Dock::restyle);
         }
@@ -1098,6 +1236,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    if let Some(pid) = opt("--guard").and_then(|p| p.parse().ok()) {
+        taskbar::guard(pid);
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--restore-taskbar") {
+        taskbar::restore();
+        return Ok(());
+    }
     // SAFETY: window, hooks and COM objects live on this thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1169,6 +1315,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             region: None,
             checking: false,
             fullscreen: false,
+            replaced: false,
+            reserved: None,
             foreground: GetForegroundWindow().0 as isize,
             attention: HashSet::new(),
             press: None,
@@ -1182,6 +1330,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }));
         with(|d| {
             d.refresh();
+            d.sync_taskbar();
             let _ = d.place();
             if first {
                 d.save_pins();
@@ -1213,6 +1362,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
+        taskbar::restore();
+        with(|d| {
+            d.replaced = false;
+            d.reserve();
+        });
         for k in hooks {
             let _ = UnhookWinEvent(k);
         }

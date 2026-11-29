@@ -163,6 +163,8 @@ pub struct Appearance {
     pub dock_edge: Edge,
     pub dock_hide: Hide,
     pub dock_running: bool,
+    /// Hide the Windows taskbar while the dock runs.
+    pub replace_taskbar: bool,
     pub bar_reserve: bool,
     pub bar_seconds: bool,
     pub bar_system: bool,
@@ -186,6 +188,7 @@ impl Default for Appearance {
             dock_edge: Edge::Bottom,
             dock_hide: Hide::Never,
             dock_running: true,
+            replace_taskbar: false,
             bar_reserve: true,
             bar_seconds: false,
             bar_system: false,
