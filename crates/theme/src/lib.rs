@@ -214,7 +214,7 @@ impl Default for Appearance {
             adaptive: false,
             preset: Preset::Balanced,
             clarity: 0.85,
-            blur: 0.35,
+            blur: 1.0,
             refraction: 0.6,
             dispersion: 0.25,
             highlight: 0.6,
@@ -229,7 +229,7 @@ impl Default for Appearance {
             dock_trash: true,
             dock_bounce: true,
             dock_reserve: false,
-            in_screenshots: false,
+            in_screenshots: true,
             replace_taskbar: false,
             corners: [Corner::None; 4],
             shortcuts: true,
@@ -269,9 +269,10 @@ impl Appearance {
             tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
             // Without blur, text needs more body than icons do.
             clear: match role {
-                Role::Icons => 0.34 + 0.5 * (1.0 - self.clarity),
-                Role::Text => (0.68 + 0.3 * (1.0 - self.clarity) + 0.2 * self.legibility).min(0.95),
-            },
+                Role::Icons => 0.65 + (1.0 - self.clarity),
+                Role::Text => 0.75 + (1.0 - self.clarity) + 0.15 * (self.legibility - 0.6),
+            }
+            .clamp(0.2, 0.97),
             frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },
             blur_passes: 1 + (self.blur * 3.0).round() as usize,
             refraction_px: if performance { 0.0 } else { 80.0 * self.refraction },
@@ -296,16 +297,29 @@ impl Appearance {
 pub struct Palette {
     /// sRGB, 0..1.
     pub tint: [f32; 3],
+    /// Tint of `Backend::Clear`. Chosen with its high opacity so a surface looks nearly the same on black and
+    /// on white.
+    pub clear: [f32; 3],
     /// Tint strength used when there is no blurred background: text must stay legible.
     pub flat_strength: f32,
     pub text: [f32; 3],
     pub shadow: f32,
 }
 
-pub const LIGHT: Palette =
-    Palette { tint: [0.97, 0.97, 0.98], flat_strength: 0.94, text: [0.08, 0.08, 0.1], shadow: 0.28 };
-pub const DARK: Palette =
-    Palette { tint: [0.10, 0.10, 0.12], flat_strength: 0.92, text: [0.96, 0.96, 0.98], shadow: 0.45 };
+pub const LIGHT: Palette = Palette {
+    tint: [0.97, 0.97, 0.98],
+    clear: [0.89, 0.89, 0.90],
+    flat_strength: 0.94,
+    text: [0.08, 0.08, 0.1],
+    shadow: 0.28,
+};
+pub const DARK: Palette = Palette {
+    tint: [0.10, 0.10, 0.12],
+    clear: [0.13, 0.13, 0.15],
+    flat_strength: 0.92,
+    text: [0.96, 0.96, 0.98],
+    shadow: 0.45,
+};
 
 pub mod metrics {
     pub const RADIUS_PANEL: f32 = 24.0;
@@ -391,14 +405,25 @@ mod tests {
     }
     #[test]
     fn appearing_in_screenshots_keeps_the_colours() {
-        let a = Appearance::default();
+        let a = Appearance { in_screenshots: false, ..Appearance::default() };
         let b = Appearance { in_screenshots: true, ..a.clone() };
         for r in [Role::Icons, Role::Text] {
             let (x, y) = (a.params(r), b.params(r));
             assert_eq!((x.backend, y.backend), (Backend::Dda, Backend::Clear));
             assert_eq!(GlassParams { backend: x.backend, ..y }, x);
         }
-        assert!(a.params(Role::Icons).clear < 0.5 && a.params(Role::Text).clear > 0.6);
+    }
+    #[test]
+    fn clear_panels_look_alike_on_any_background() {
+        let a = Appearance::default().params(Role::Text).clear;
+        for p in [LIGHT, DARK] {
+            let on = |bg: f32| p.clear[0] * a + bg * (1.0 - a);
+            assert!(on(1.0) - on(0.0) < 0.12, "{} .. {}", on(0.0), on(1.0));
+            // Text stays readable on both extremes.
+            for bg in [0.0, 1.0] {
+                assert!(contrast([on(bg); 3], p.text) > 4.5, "{}", contrast([on(bg); 3], p.text));
+            }
+        }
     }
     #[test]
     fn spring_converges_for_any_step() {

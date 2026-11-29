@@ -329,8 +329,11 @@ impl Panel {
             self.glass.composite(&self.surface.rtv, (w, h), p, pal, &pl, self.backdrop)?;
         } else {
             // Opaque only as the last resort; otherwise the first frames would flash.
-            let strength = if self.active == Backend::Flat { pal.flat_strength } else { p.clear };
-            self.glass.flat(&self.surface.rtv, (w, h), p, pal, &pl, strength)?;
+            let (pal, strength) = match self.active {
+                Backend::Flat => (*pal, pal.flat_strength),
+                _ => (Palette { tint: pal.clear, ..*pal }, p.clear),
+            };
+            self.glass.flat(&self.surface.rtv, (w, h), p, &pal, &pl, strength)?;
         }
         // SAFETY: Begin/End pair on the surface's own context.
         unsafe {
