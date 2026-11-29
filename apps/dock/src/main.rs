@@ -512,8 +512,11 @@ impl Dock {
                 self.bitmaps.insert(i.target.clone(), None);
             }
         }
-        let dark = self.panel.backdrop_dark().unwrap_or(self.look.dark);
-        let fg = if dark { [1.0; 3] } else { [0.05, 0.05, 0.07] };
+        let pal = self.look.on_glass(self.panel.backdrop_dark());
+        self.panel.set_palette(pal);
+        let fg = pal.text;
+        // Keeps dots readable on any background without changing their colour.
+        let halo = if fg[0] > 0.5 { [0.0; 3] } else { [1.0; 3] };
         // (rect, bitmap, running, active, attention, name)
         let mut draws = vec![];
         let mut sep = vec![];
@@ -590,6 +593,8 @@ impl Dock {
                         fg
                     };
                     let a = if *active || *attention { 1.0 } else { 0.75 };
+                    let ring = rect(dot.left - 1.0, dot.top - 1.0, 6.5, 6.5);
+                    c.rrect(ring, 3.25, halo, 0.45)?;
                     c.rrect(*dot, 2.25, col, a)?;
                 }
                 if *hover && show_label && !name.is_empty() {

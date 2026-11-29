@@ -165,6 +165,8 @@ impl Corner {
 #[serde(default)]
 pub struct Appearance {
     pub mode: ColorMode,
+    /// Every surface switches between light and dark with what is behind it. Off: one stable look.
+    pub adaptive: bool,
     pub preset: Preset,
     /// 0 = tinted, 1 = clear.
     pub clarity: f32,
@@ -204,6 +206,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             mode: ColorMode::Auto,
+            adaptive: false,
             preset: Preset::Balanced,
             clarity: 0.85,
             blur: 0.35,

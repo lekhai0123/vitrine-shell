@@ -205,8 +205,7 @@ impl App {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let dark = self.panel.backdrop_dark().unwrap_or(true);
-        let pal = if dark { theme::DARK } else { theme::LIGHT };
+        let pal = self.look.on_glass(self.panel.backdrop_dark());
         self.panel.set_palette(pal);
         let (pw, ph) = self.panel.size();
         self.panel.set_rect([0.0, 0.0, pw as f32, ph as f32], 0.0);
@@ -544,7 +543,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )?;
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let look = Look::current();
-        let mut panel = Panel::new(hwnd, pw as u32, ph as u32, params(&look), theme::DARK, WM_BG)?;
+        let mut panel = Panel::new(hwnd, pw as u32, ph as u32, params(&look), look.palette, WM_BG)?;
         panel.set_shape(0.0, 0.0);
         let (tx, icon_rx) = std::sync::mpsc::channel();
         let raw = hwnd.0 as isize;

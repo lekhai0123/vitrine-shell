@@ -143,6 +143,7 @@ fn sections() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                     |a| SWATCHES.iter().position(|s| *s == a.accent).map_or(-1.0, |i| i as f32),
                     |a, v| a.accent = SWATCHES[(v as usize).min(SWATCHES.len() - 1)]
                 ),
+                row!("Adapt to background", Kind::Toggle, |a| a.adaptive as u8 as f32, |a, v| a.adaptive = v > 0.5),
                 row!("Show in screenshots", Kind::Toggle, |a| a.in_screenshots as u8 as f32, |a, v| a.in_screenshots =
                     v > 0.5),
             ],

@@ -66,10 +66,10 @@ impl Look {
     pub fn params(&self, role: Role) -> GlassParams {
         if self.plain { Preset::NoEffects.params() } else { self.ap.params(role) }
     }
-    /// Palette for text on glass: follows the brightness of what is behind it.
+    /// Palette for text on glass. Stable unless the user asked for it to follow the background.
     pub fn on_glass(&self, backdrop_dark: Option<bool>) -> Palette {
         match (self.ap.mode, backdrop_dark) {
-            (ColorMode::Auto, Some(d)) => {
+            (ColorMode::Auto, Some(d)) if self.ap.adaptive => {
                 if d {
                     DARK
                 } else {
@@ -366,4 +366,25 @@ pub fn own_icon(target: &str) -> Option<(&'static str, Rgb, Rgb)> {
         "settings.exe" => ("\u{E713}", [0.72, 0.74, 0.78], [0.40, 0.41, 0.45]),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn colour_follows_the_background_only_on_request() {
+        let mut l = Look::current();
+        for mode in [ColorMode::Auto, ColorMode::Light, ColorMode::Dark] {
+            l.ap.mode = mode;
+            l.ap.adaptive = false;
+            for d in [None, Some(true), Some(false)] {
+                assert_eq!(l.on_glass(d).text, l.palette.text);
+            }
+        }
+        l.ap.adaptive = true;
+        // An explicit choice wins over the background.
+        assert_eq!(l.on_glass(Some(true)).text, l.on_glass(Some(false)).text);
+        l.ap.mode = ColorMode::Auto;
+        assert_ne!(l.on_glass(Some(true)).text, l.on_glass(Some(false)).text);
+    }
 }

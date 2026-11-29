@@ -32,7 +32,7 @@ Cấu hình giao diện là một file JSON; ghi nguyên tử rồi phát messag
 
 - Tint bình phương theo độ trong, vì trộn trắng trong không gian tuyến tính làm kính đục ngay từ 10%.
 - Nền mờ và nền nét được pha theo `frost`; rìa luôn trong hơn giữa.
-- Chữ trên kính đổi sáng/tối theo độ sáng trung bình của nền (đọc về 4 byte, chỉ khi nền đổi, có hysteresis).
+- Màu kính và chữ cố định theo Light/Dark/Auto (theo Windows). Tùy chọn *Adapt to background* (mặc định tắt, chỉ ở Auto) cho mỗi bề mặt đổi theo độ sáng phía sau, có hysteresis.
 - `legibility`: 0 cho bề mặt chỉ có icon; với bề mặt có chữ là thanh trượt của người dùng (mặc định 60%).
   Test tương phản 4,5:1 chạy ở mức 100%; **ở mức mặc định không bảo đảm AA trên mọi nền**.
 
