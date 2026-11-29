@@ -11,5 +11,6 @@ Chỉ ghi thay đổi có số đo trước và sau, cùng máy. "Busy" = đo kh
 | Search, AND không khớp, 1 triệu tên | Rơi vào nhánh typo với token số | 1.572 ms | 5,1 ms | Rảnh |
 | Search, khớp mọi dòng, 1 triệu tên | Quét tuần tự | 128 ms | 39 ms (4 luồng, chỉ khi ≥ 100.000 dòng) | Rảnh |
 | Search, độ chính xác của so sánh | Index custom chỉ 10.000 tên so với catalog 440.000 | không công bằng | độn tới cùng quy mô | Rảnh |
+| Dock, nhịp khung khi phóng to | Làm mới nền chen giữa animation; số đo lẫn cả lần vẽ do nền đổi | 22,5 ms | 16,6 ms (P95 26, P99 48) | Rảnh |
 
 Ghi chú: ở hai dòng typo và AND, quy tắc khớp cũng đổi (token chứa chữ số phải khớp chính xác), nên không chỉ là tối ưu mã.

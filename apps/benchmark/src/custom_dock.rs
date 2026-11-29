@@ -144,8 +144,9 @@ pub fn run(o: &Opts) -> Res<Vec<Metric>> {
     if let Ok(b) = std::fs::read(&stats) {
         let j: serde_json::Value = serde_json::from_slice(&b)?;
         let iv = j["intervals_ms"].as_array().into_iter().flatten().filter_map(|x| x.as_f64());
-        let note = "paint intervals below 100 ms while the dock was animating; frame pacing proxy";
-        out.add("hover-magnification", "render_interval", "ms", iv.filter(|x| *x < 100.0).collect(), note);
+        let note =
+            "intervals between consecutive animation frames (magnification, slide), paint to paint; frame pacing proxy";
+        out.add("hover-magnification", "render_interval", "ms", iv.collect(), note);
     }
     let _ = std::fs::remove_dir_all(&data);
     r?;

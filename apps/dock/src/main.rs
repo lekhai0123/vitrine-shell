@@ -79,7 +79,10 @@ struct Dock {
     attention: HashSet<isize>,
     press: Option<(i32, i32, usize)>,
     dragging: Option<usize>,
+    /// Intervals between consecutive animation frames, ms.
     frames: Vec<f64>,
+    was_animating: bool,
+    last_bg: f64,
     shell_msg: u32,
     launching: HashMap<usize, f64>,
     fg_hook: Option<HWINEVENTHOOK>,
@@ -237,7 +240,9 @@ impl Dock {
 
     fn paint(&mut self) {
         let now = qpc();
-        let dt = (now - self.last).clamp(0.0, 0.05) as f32;
+        let raw = now - self.last;
+        let dt = raw.clamp(0.0, 0.05) as f32;
+        let animating = self.animating();
         self.last = now;
         self.launching.retain(|_, t| now - *t < 1.6);
         if !settled(&self.slide) {
@@ -266,7 +271,10 @@ impl Dock {
                 unsafe { PostQuitMessage(2) };
             }
         }
-        self.frames.push(now);
+        if animating && std::mem::replace(&mut self.was_animating, animating) {
+            self.frames.push(raw * 1000.0);
+        }
+        self.was_animating = animating;
         if self.frames.len() > 20_000 {
             self.frames.drain(..10_000);
         }
@@ -797,6 +805,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_BG => {
             with(|d| {
+                // Frame pacing beats background freshness: at most ten refreshes per second while moving.
+                let now = qpc();
+                if w.0 == 0 && d.animating() && now - d.last_bg < 0.1 {
+                    return;
+                }
+                d.last_bg = now;
                 if d.panel.on_background(w.0).unwrap_or(true) && !d.animating() {
                     d.dirty()
                 }
@@ -1076,6 +1090,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             press: None,
             dragging: None,
             frames: vec![],
+            was_animating: false,
+            last_bg: 0.0,
             shell_msg,
             launching: HashMap::new(),
             fg_hook: None,
@@ -1118,7 +1134,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(d) = DOCK.take() {
             if let Some(p) = opt("--stats") {
-                let iv: Vec<f64> = d.frames.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
+                let iv = &d.frames;
                 std::fs::write(
                     p,
                     serde_json::to_string(&serde_json::json!({"intervals_ms": iv, "items": d.items.len()}))?,

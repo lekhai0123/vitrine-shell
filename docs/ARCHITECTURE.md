@@ -22,8 +22,19 @@ WDDM 2.7), một màn hình 1920×1080 60 Hz 100% DPI, SDR. Chi tiết: `reports
 
 ## Quy trình (process)
 
-Chưa benchmark đơn/đa tiến trình. Hướng dự kiến: một host cho Dock + Search + Menu Bar (dùng chung capture và device),
-Explorer là tiến trình riêng để lỗi shell extension không kéo sập Dock.
+Mỗi component một tiến trình, `vitrine.exe` giám sát (private WS 0,7 MiB). Lý do: crash cách ly, và Desktop Duplication giới hạn
+một duplication cho mỗi output mỗi tiến trình. Chỉ Dock (và Search, Quick Settings khi đang hiện) capture; Menu Bar và Explorer dùng wallpaper.
+Phương án một tiến trình chưa được benchmark.
+
+Cấu hình giao diện là một file JSON; ghi nguyên tử rồi phát message đã đăng ký, mọi app nạp lại.
+
+## Vật liệu kính
+
+- Tint bình phương theo độ trong, vì trộn trắng trong không gian tuyến tính làm kính đục ngay từ 10%.
+- Nền mờ và nền nét được pha theo `frost`; rìa luôn trong hơn giữa.
+- Chữ trên kính đổi sáng/tối theo độ sáng trung bình của nền (đọc về 4 byte, chỉ khi nền đổi, có hysteresis).
+- `legibility`: 0 cho bề mặt chỉ có icon; với bề mặt có chữ là thanh trượt của người dùng (mặc định 60%).
+  Test tương phản 4,5:1 chạy ở mức 100%; **ở mức mặc định không bảo đảm AA trên mọi nền**.
 
 ## Cấu trúc hiện có
 
@@ -36,6 +47,7 @@ crates/ui                theme hệ thống, chữ, ô nhập, IME, clipboard, s
 crates/search-engine     fold, score, calc, index, crawl, engine
 crates/file-system       liệt kê, sắp xếp, thao tác + undo, data object, menu shell
 apps/inspector  apps/benchmark  apps/glass-demo  apps/search  apps/vitrine-explorer
+apps/dock  apps/menu-bar  apps/settings  apps/vitrine
 ```
 
 Khác với đề xuất ban đầu: không tạo crate rỗng; `render-engine` gộp vào `glass-engine`; binary Explorer tên
@@ -49,6 +61,9 @@ Khác với đề xuất ban đầu: không tạo crate rỗng; `render-engine` 
 | Explorer warm, đủ 100.000 file | 607 ms | 260 ms | |
 | Explorer cold start | N/A | 316–382 ms | Không thể đo native nếu không tắt shell |
 | Search prefix, tập đầy đủ | 46 ms | 1,5 ms | Native qua OLE DB liên tiến trình; Vitrine đo trong tiến trình |
+| Dock/Taskbar đổi cửa sổ, 10 cửa sổ | 23,7 ms (UIA Invoke) | 30,2 ms (chuột thật) | Hai đường nhập khác nhau, và nhiễu theo bước 16 ms: không kết luận |
+| Dock/Taskbar đổi cửa sổ, 25 cửa sổ | 27,7 ms | 16,3 ms | Như trên |
+| Dock: CPU nghỉ, private WS | không tách được khỏi explorer.exe | 0,08–0,17%, 20,5 MiB | Balanced, capture bật |
 | Search không có kết quả | 2,8 ms | 2,7 ms | |
 | RAM Explorer (private WS) | không tách được khỏi shell | 46–56 MiB warm | explorer.exe 44 MiB gồm cả taskbar và desktop |
 | RAM Search ẩn (private WS) | SearchApp 104 MiB | 24 MiB | Chưa gồm dịch vụ Windows Search mà cả hai cùng dùng; SearchApp có nhiều tính năng hơn |

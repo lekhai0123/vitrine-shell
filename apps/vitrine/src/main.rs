@@ -82,7 +82,7 @@ fn stop_all(parts: &mut [Part]) {
         ui::appearance::launch(p.exe, &["--quit"]);
     }
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(3) && parts.iter_mut().any(|p| alive(p)) {
+    while t.elapsed() < Duration::from_secs(3) && parts.iter_mut().any(alive) {
         std::thread::sleep(Duration::from_millis(30));
     }
     for p in parts.iter_mut() {
