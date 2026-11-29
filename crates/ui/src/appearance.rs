@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use theme::{Appearance, Preset};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, PostMessageW, RegisterWindowMessageW,
+};
 use windows::core::{PCWSTR, w};
 
 /// %LOCALAPPDATA%\Vitrine, or VITRINE_DATA for tests and portable use.
@@ -53,6 +55,11 @@ pub fn changed() -> u32 {
 
 /// Starts a sibling executable of the current one.
 pub fn launch(exe: &str, args: &[&str]) {
+    // The click that led here allows us to set the foreground; pass that on, or the new window opens behind.
+    // SAFETY: no pointers; refused harmlessly when we hold no such right.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
     if let Ok(p) = std::env::current_exe() {
         let _ = std::process::Command::new(p.with_file_name(exe)).args(args).spawn();
     }

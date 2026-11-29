@@ -269,10 +269,10 @@ impl Appearance {
             tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
             // Without blur, text needs more body than icons do.
             clear: match role {
-                Role::Icons => 0.65 + (1.0 - self.clarity),
-                Role::Text => 0.75 + (1.0 - self.clarity) + 0.15 * (self.legibility - 0.6),
+                Role::Icons => 0.77 + (1.0 - self.clarity),
+                Role::Text => 0.80 + (1.0 - self.clarity) + 0.15 * (self.legibility - 0.6),
             }
-            .clamp(0.2, 0.97),
+            .clamp(0.2, 0.98),
             frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },
             blur_passes: 1 + (self.blur * 3.0).round() as usize,
             refraction_px: if performance { 0.0 } else { 80.0 * self.refraction },
@@ -308,7 +308,7 @@ pub struct Palette {
 
 pub const LIGHT: Palette = Palette {
     tint: [0.97, 0.97, 0.98],
-    clear: [0.89, 0.89, 0.90],
+    clear: [0.85, 0.85, 0.86],
     flat_strength: 0.94,
     text: [0.08, 0.08, 0.1],
     shadow: 0.28,
@@ -418,7 +418,7 @@ mod tests {
         let a = Appearance::default().params(Role::Text).clear;
         for p in [LIGHT, DARK] {
             let on = |bg: f32| p.clear[0] * a + bg * (1.0 - a);
-            assert!(on(1.0) - on(0.0) < 0.12, "{} .. {}", on(0.0), on(1.0));
+            assert!(on(1.0) - on(0.0) < 0.06, "{} .. {}", on(0.0), on(1.0));
             // Text stays readable on both extremes.
             for bg in [0.0, 1.0] {
                 assert!(contrast([on(bg); 3], p.text) > 4.5, "{}", contrast([on(bg); 3], p.text));

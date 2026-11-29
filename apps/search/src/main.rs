@@ -38,6 +38,8 @@ const FIELD: f32 = 64.0;
 const ROW: f32 = 48.0;
 const ROWS: usize = 8;
 const FOOT: f32 = 32.0;
+/// Watches for clicks elsewhere while the panel is open: it may never have received the focus.
+const T_OUTSIDE: usize = 7;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -103,6 +105,7 @@ struct App {
     hotkey: String,
     stats: Stats,
     shown_at: f64,
+    hidden_at: f64,
 }
 
 #[derive(Default, Serialize)]
@@ -339,6 +342,11 @@ impl App {
             self.panel.shown();
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
+            // Forget clicks from before; the low bit reports "since the last call".
+            for k in [VK_LBUTTON, VK_RBUTTON] {
+                let _ = GetAsyncKeyState(k.0 as i32);
+            }
+            let _ = SetTimer(Some(self.hwnd), T_OUTSIDE, 60, None);
         }
         self.panel.wait_frame();
         self.stats.activation_ms.push(ms_since(t0));
@@ -353,8 +361,23 @@ impl App {
         self.panel.set_paused(!self.visible);
     }
 
+    /// Closes when a mouse button went down outside the panel.
+    fn outside(&mut self) {
+        // SAFETY: plain queries.
+        let away = unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let clicked = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) as u16 & 0x8001 != 0);
+            clicked && WindowFromPoint(p) != self.hwnd
+        };
+        if away {
+            self.hide();
+        }
+    }
+
     fn hide(&mut self) {
         self.visible = false;
+        self.hidden_at = qpc();
         self.engine.cancel();
         self.generation = 0;
         self.panel.set_paused(true);
@@ -364,6 +387,7 @@ impl App {
         }
         // SAFETY: own window.
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_OUTSIDE);
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -492,7 +516,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     match m {
         WM_HOTKEY | WM_TOGGLE => {
             let t0 = qpc();
-            with(|a| if a.visible { a.hide() } else { a.show(t0) });
+            with(|a| {
+                if a.visible {
+                    a.hide()
+                } else if m == WM_HOTKEY || t0 - a.hidden_at > 0.4 {
+                    // Otherwise the click on our own button has just closed it; do not reopen.
+                    a.show(t0)
+                }
+            });
+        }
+        WM_TIMER if w.0 == T_OUTSIDE => {
+            with(App::outside);
         }
         WM_BG => {
             with(|a| {
@@ -616,6 +650,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mutex = Handle(CreateMutexW(None, false, w!("Local\\VitrineSearch"))?);
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let other = FindWindowW(CLASS, None)?;
+            let mut pid = 0;
+            GetWindowThreadProcessId(other, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
             PostMessageW(Some(other), if has("--quit") { WM_CLOSE } else { WM_TOGGLE }, WPARAM(0), LPARAM(0))?;
             return Ok(());
         }
@@ -721,6 +758,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hotkey: hotkey.unwrap_or_else(|| "search.exe".into()),
             stats: Stats::default(),
             shown_at: 0.0,
+            hidden_at: f64::MIN,
         }));
         if has("--show") {
             let _ = PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0));

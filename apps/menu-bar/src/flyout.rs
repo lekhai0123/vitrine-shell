@@ -93,7 +93,8 @@ struct State {
     hits: Vec<(D2D_RECT_F, Act)>,
     hot: Option<usize>,
     drag: Option<Act>,
-    closed: Instant,
+    /// When it was last hidden; nothing before the first time.
+    closed: Option<Instant>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -148,7 +149,7 @@ impl Flyout {
                 hits: vec![],
                 hot: None,
                 drag: None,
-                closed: Instant::now(),
+                closed: None,
             }));
             Ok(Self(hwnd))
         }
@@ -159,7 +160,7 @@ impl Flyout {
         // SAFETY: own window.
         let visible = unsafe { IsWindowVisible(self.0).as_bool() };
         // Clicking the bar already closed an open panel by taking the focus away.
-        let same = with(|s| s.kind == kind && s.closed.elapsed().as_millis() < 250).unwrap_or(false);
+        let same = with(|s| s.kind == kind && s.closed.is_some_and(|t| t.elapsed().as_millis() < 250)).unwrap_or(false);
         if visible {
             hide(self.0);
             if with(|s| s.kind) == Some(kind) {
@@ -220,7 +221,7 @@ fn hide(h: HWND) {
         s.apps.clear();
         s.mic = None;
         s.drag = None;
-        s.closed = Instant::now();
+        s.closed = Some(Instant::now());
     });
 }
 
