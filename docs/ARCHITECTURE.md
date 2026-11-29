@@ -15,7 +15,10 @@ WDDM 2.7), một màn hình 1920×1080 60 Hz 100% DPI, SDR. Chi tiết: `reports
 | Chỉ copy dirty/move rect, giới hạn nhịp trên mọi lần thức | Desktop bận không làm capture vượt `background_fps` |
 | Nén độ sáng trong shader (`misc.w`) | Không có nó, kính tối trên nền trắng chỉ đạt 1,9:1; test ép ≥ 4,5:1 trên từng pixel |
 | HLSL biên dịch trong `build.rs` | Runtime không cần `d3dcompiler_47.dll` |
-| Search: dùng Windows Search trước | Service đang chạy, 429.851 mục; truy vấn tên file 3,5–10 ms với tập 1.000 file khi index đầy đủ (lần thử ngắn, trước khi máy bận). Cần đo lại ở 10.000 và có fallback khi index tạm dừng |
+| Search lai | Windows Search chỉ phủ `C:\Users` và Start Menu; `C:\Project`, `D:`, `E:` ngoài phạm vi và scope không được sửa. Phần còn lại dùng index tên file memory-mapped: 508.488 mục, dựng 79 s ở ưu tiên nền, 23 MiB trên đĩa. Không dùng MFT, không cần admin |
+| Explorer dùng Wallpaper glass ở sidebar, không capture | Cửa sổ mở cả ngày, vẫn hiện trong ảnh chụp, không tốn GPU khi đứng yên |
+| Thao tác file qua `IFileOperation`, undo từ sink | Hộp thoại tiến trình, xung đột, UAC của Windows; undo dựa trên việc shell thực sự đã làm |
+| IME tắt ngoài ô nhập của Explorer | Bộ gõ Windows nuốt phím type-ahead (phát hiện khi thử thật) |
 
 ## Quy trình (process)
 
@@ -29,17 +32,36 @@ crates/platform-windows  Win32 RAII, metrics, PDH, Windows Search (ADODB)
 crates/compatibility     33 probe + profile
 crates/theme             token, preset, spring (không phụ thuộc Windows)
 crates/glass-engine      capture, blur, kính, surface, panel
-apps/inspector  apps/benchmark  apps/glass-demo
+crates/ui                theme hệ thống, chữ, ô nhập, IME, clipboard, shell action
+crates/search-engine     fold, score, calc, index, crawl, engine
+crates/file-system       liệt kê, sắp xếp, thao tác + undo, data object, menu shell
+apps/inspector  apps/benchmark  apps/glass-demo  apps/search  apps/vitrine-explorer
 ```
 
-Khác với đề xuất ban đầu: chưa tạo crate rỗng cho phần chưa viết; `render-engine` gộp vào `glass-engine` vì hiện chỉ có một người dùng.
+Khác với đề xuất ban đầu: không tạo crate rỗng; `render-engine` gộp vào `glass-engine`; binary Explorer tên
+`vitrine-explorer` để không trùng `explorer.exe`.
+
+## So sánh với native (máy rảnh, n = 30; 10 với 100.000 file)
+
+| Ca | Native | Vitrine | Ghi chú |
+|---|---|---|---|
+| Explorer warm, mục đầu tiên, 1.000 file | 386 ms | 126 ms | Cả hai: tiến trình đã chạy sẵn |
+| Explorer warm, đủ 100.000 file | 607 ms | 260 ms | |
+| Explorer cold start | N/A | 316–382 ms | Không thể đo native nếu không tắt shell |
+| Search prefix, tập đầy đủ | 46 ms | 1,5 ms | Native qua OLE DB liên tiến trình; Vitrine đo trong tiến trình |
+| Search không có kết quả | 2,8 ms | 2,7 ms | |
+| RAM Explorer (private WS) | không tách được khỏi shell | 46–56 MiB warm | explorer.exe 44 MiB gồm cả taskbar và desktop |
+| RAM Search ẩn (private WS) | SearchApp 104 MiB | 24 MiB | Chưa gồm dịch vụ Windows Search mà cả hai cùng dùng; SearchApp có nhiều tính năng hơn |
+
+Private bytes (commit) cao hơn nhiều: Explorer 146–200 MiB, Search 131–137 MiB. Phần tách ra do driver đồ họa chưa được đo.
+Tính năng không tương đương hoàn toàn; xem giới hạn trong README.
 
 ## Giới hạn đã biết
 
 - Backend DDA: cửa sổ kính không có trong ảnh chụp hoặc chia sẻ màn hình. Chỉ hỗ trợ màn hình chính không xoay.
 - Khúc xạ lấy mẫu từ nền đã blur, không phải từ nền nét.
-- Panel có kích thước cố định; chưa đổi DPI động (PMv2 đã bật, máy chỉ có 100%).
-- Mất device: demo thoát sạch, chưa tự dựng lại.
+- DPI khác 100% đã viết nhưng chưa kiểm thử (máy chỉ có 100%).
+- Mất device: Search và Explorer tự dựng lại một lần (chưa kiểm thử bằng sự cố thật); demo thoát sạch.
 - Đã viết nhưng chưa kiểm thử: khóa phiên, sleep/resume, tắt màn hình, đổi độ phân giải, UAC secure desktop, RDP, đa màn hình.
 - Thông báo shell (`SHChangeNotifyRegister`) không nhận được sự kiện trong probe: Explorer sẽ dùng `ReadDirectoryChangesW`.
 - ETW kernel, WPR, PresentMon cần quyền cao hơn nên dropped frame, DPC, bộ nhớ DWM là N/A.

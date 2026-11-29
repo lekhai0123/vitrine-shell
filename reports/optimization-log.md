@@ -1,0 +1,15 @@
+# Optimization log
+
+Chỉ ghi thay đổi có số đo trước và sau, cùng máy. "Busy" = đo khi CPU bận 100% bởi tiến trình khác.
+
+| Thành phần | Nguyên nhân gốc | Trước | Sau | Điều kiện |
+|---|---|---|---|---|
+| Glass | Present của cửa sổ exclude vẫn tạo dirty rect, capture tự kích hoạt lại | 195 render / 6 s trên nền tĩnh | 2 | Busy |
+| Glass | `Present(1)` không chặn trên swap chain composition | 0,35 ms/khung (không giới hạn) | 16,65 ms (`DwmFlush`) | Busy |
+| Capture | Lần thức không liên quan không bị giới hạn nhịp | ~60 wake/s | ~21 wake/s (cap 30 fps) | Busy |
+| Search, typo, 1 triệu tên | Cấp phát mỗi ứng viên; cho phép typo cả trong số | 987 ms | 4,4 ms | Rảnh |
+| Search, AND không khớp, 1 triệu tên | Rơi vào nhánh typo với token số | 1.572 ms | 5,1 ms | Rảnh |
+| Search, khớp mọi dòng, 1 triệu tên | Quét tuần tự | 128 ms | 39 ms (4 luồng, chỉ khi ≥ 100.000 dòng) | Rảnh |
+| Search, độ chính xác của so sánh | Index custom chỉ 10.000 tên so với catalog 440.000 | không công bằng | độn tới cùng quy mô | Rảnh |
+
+Ghi chú: ở hai dòng typo và AND, quy tắc khớp cũng đổi (token chứa chữ số phải khớp chính xác), nên không chỉ là tối ưu mã.

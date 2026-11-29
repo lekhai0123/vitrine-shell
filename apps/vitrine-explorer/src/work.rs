@@ -287,7 +287,7 @@ fn type_icon(ext: &str, size: u32) -> Result<Px> {
         let mut bits = std::ptr::null_mut();
         let dc = CreateCompatibleDC(None);
         let bmp = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0);
-        let r = bmp.and_then(|b| {
+        let r = bmp.map(|b| {
             let old = SelectObject(dc, b.into());
             let _ = windows::Win32::UI::WindowsAndMessaging::DrawIconEx(
                 dc,
@@ -305,7 +305,7 @@ fn type_icon(ext: &str, size: u32) -> Result<Px> {
             fix_alpha(&mut px);
             SelectObject(dc, old);
             let _ = DeleteObject(b.into());
-            Ok((px, side as u32, side as u32))
+            (px, side as u32, side as u32)
         });
         let _ = DeleteDC(dc);
         let _ = DestroyIcon(icon);

@@ -809,7 +809,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     let def = || unsafe { DefWindowProcW(h, m, w, l) };
     match m {
         WM_PAINT => {
-            with(h, |x| view::paint(x));
+            with(h, view::paint);
             // SAFETY: own window; validated after painting so a failed borrow cannot spin.
             unsafe {
                 let _ = ValidateRect(Some(h), None);
