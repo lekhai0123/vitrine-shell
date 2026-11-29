@@ -122,14 +122,20 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
 const GPU: &str = "\\GPU Engine(*)\\Utilization Percentage";
 const GMEM: &str = "\\GPU Process Memory(*)\\Dedicated Usage";
 
-/// 400x300 window bouncing at ~60 Hz under the demo panel (the panel is topmost).
-fn mover(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+/// Controlled scene under the panel: a fixed opaque backdrop, plus a window bouncing at ~60 Hz if `moving`.
+fn scene(stop: Arc<AtomicBool>, moving: bool) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let style = WS_POPUP | WS_VISIBLE | WS_CAPTION;
         let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         // SAFETY: metrics query.
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let back = TestWindow::new(ex, WS_POPUP | WS_VISIBLE, "VitrineBackdrop", (sw / 2 - 600, sh - 480, 1200, 440));
+        if !moving {
+            pump_until(120_000.0, || stop.load(Relaxed));
+            return;
+        }
         let Ok(w) = TestWindow::new(ex, style, "VitrineMover", (sw / 2 - 200, sh - 400, 400, 300)) else { return };
+        let _keep = back;
         let t = qpc();
         while !stop.load(Relaxed) {
             let x = sw / 2 - 200 + ((ms_since(t) / 400.0).sin() * 200.0) as i32;
@@ -146,7 +152,9 @@ fn mover(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
 fn desktop(cfg: &str, case: &str, args: Option<&[&str]>, moving: bool, secs: f64, out: &mut Vec<Metric>) -> Res<()> {
     println!("glass desktop {case} {cfg}");
     let stop = Arc::new(AtomicBool::new(false));
-    let mv = moving.then(|| mover(stop.clone()));
+    let mv = scene(stop.clone(), moving);
+    // The panel must be created after (above) the scene.
+    std::thread::sleep(Duration::from_millis(300));
     let stats = std::env::temp_dir().join(format!("vitrine-demo-{}.json", std::process::id()));
     let exe = std::env::current_exe()?.with_file_name("glass-demo.exe");
     let total = secs as u32 + 4;
@@ -201,9 +209,7 @@ fn desktop(cfg: &str, case: &str, args: Option<&[&str]>, moving: bool, secs: f64
         Some(c) => Some(c.wait()?),
         None => None,
     };
-    if let Some(j) = mv {
-        let _ = j.join();
-    }
+    let _ = mv.join();
     let mut note = String::from("real desktop, 1 Hz samples, GPU % at whatever clock the driver chose");
     let mut iv: Vec<f64> = vec![];
     if args.is_some() {

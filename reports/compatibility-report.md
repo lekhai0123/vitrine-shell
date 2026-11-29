@@ -15,14 +15,14 @@ Windows: **Windows 10 IoT Enterprise LTSC 2021** (Windows 10 LTSC 2021), 21H2 bu
 | Feature | Min build (docs) | Status | Evidence from this machine | If not supported |
 |---|---|---|---|---|
 | Direct3D 11 hardware device + shader draw | - | SUPPORTED | NVIDIA GeForce GTX 1080 Ti; feature level 0xC100; shader draw pixel [64, 127, 191, 255] | WARP only for static opaque UI; glass off |
-| WARP software adapter | - | SUPPORTED | feature level 0xB100; pixel [64, 128, 191, 255]; compile+draw 10.5 ms. Never auto-selected for glass | None needed |
-| D3D11 GPU timestamp queries | - | SUPPORTED | frequency 1000000000 Hz, disjoint=false, sample draw 147.6 us | CPU-side timing only; GPU time N/A |
+| WARP software adapter | - | SUPPORTED | feature level 0xB100; pixel [64, 128, 191, 255]; compile+draw 16.1 ms. Never auto-selected for glass | None needed |
+| D3D11 GPU timestamp queries | - | SUPPORTED | frequency 1000000000 Hz, disjoint=false, sample draw 174.0 us | CPU-side timing only; GPU time N/A |
 | Direct2D device context on D3D11 | - | SUPPORTED | ID2D1DeviceContext on hardware DXGI device; rounded rect drawn, EndDraw S_OK | GDI text |
 | DirectWrite layout | - | SUPPORTED | Vietnamese layout 120.0x18.6; Segoe UI=yes, Segoe UI Variable Display=no, Inter=no, Segoe MDL2 Assets=yes, Segoe Fluent Icons=no | GDI text |
 | DirectComposition + premultiplied flip swap chain | - | SUPPORTED | premultiplied flip swap chain committed; composition rate 60/1 Hz | UpdateLayeredWindow |
 | Windows.UI.Composition desktop target | 17763 | SUPPORTED | desktop window target + backdrop brush created; CreateHostBackdropBrush ok=true (object creation only: blur of windows behind is not implied on Windows 10 desktop windows) | DirectComposition |
-| DXGI Desktop Duplication frame | - | SUPPORTED | desktop frame acquired as GPU texture in 10.5 ms (includes waiting for a desktop update) | Wallpaper texture (Glass Lite) |
-| Windows Graphics Capture monitor frame (interop) | 18362 | SUPPORTED | monitor frame in 38.9 ms after StartCapture | Desktop Duplication |
+| DXGI Desktop Duplication frame | - | SUPPORTED | desktop frame acquired as GPU texture in 22.5 ms (includes waiting for a desktop update) | Wallpaper texture (Glass Lite) |
+| Windows Graphics Capture monitor frame (interop) | 18362 | SUPPORTED | monitor frame in 36.1 ms after StartCapture | Desktop Duplication |
 | WGC borderless capture (IsBorderRequired) | 20348 | UNSUPPORTED | IsBorderRequired absent: the system's yellow capture border cannot be turned off here, and we do not bypass it | Desktop Duplication (draws no border) |
 | WDA_EXCLUDEFROMCAPTURE honoured by Desktop Duplication | 19041 | SUPPORTED | control pixel [255, 0, 255, 255] (magenta expected), excluded pixel [0, 255, 0, 255] (green from the window behind expected) | Glass Lite; never capture own windows |
 | WDA_EXCLUDEFROMCAPTURE honoured by WGC | 19041 | SUPPORTED | control pixel [255, 0, 255, 255] (magenta expected), excluded pixel [0, 255, 0, 255] (green from the window behind expected) | Desktop Duplication or Glass Lite |
@@ -33,17 +33,17 @@ Windows: **Windows 10 IoT Enterprise LTSC 2021** (Windows 10 LTSC 2021), 21H2 bu
 | Layered windows (UpdateLayeredWindow) | - | SUPPORTED | per-pixel alpha update accepted | DirectComposition |
 | Per-monitor DPI awareness v2 | 15063 | SUPPORTED | PMv2 set; window DPI 96 | System DPI awareness |
 | Global hotkeys (Alt+Space and alternatives) | - | SUPPORTED | Alt+Space=free, Ctrl+Space=free, Win+Space=taken (0x80070581), Ctrl+Alt+Space=free | Choose another combination in Settings |
-| WinEvent hooks (out of context) | - | SUPPORTED | event delivered in 31.58 ms | RegisterShellHookWindow |
+| WinEvent hooks (out of context) | - | SUPPORTED | event delivered in 34.74 ms | RegisterShellHookWindow |
 | Shell change notifications | - | LIMITED | registered, but no notification within 3 s | ReadDirectoryChangesW |
 | SHAppBarMessage | - | SUPPORTED | register/remove ok; taskbar query=true rect (0, 1040, 1920, 1080) edge 3 auto-hide=false | Floating dock without reserved work area |
 | IFileOperation copy, verified by content | - | SUPPORTED | Unicode file copied, content identical=true, aborted=false | None: write features disabled |
 | IShellItem parsing | - | SUPPORTED | virtual folder resolved: Recycle Bin | Win32 paths only |
-| IShellItemImageFactory thumbnail | - | SUPPORTED | thumbnail 256x160 in 27.8 ms | SHGetFileInfo icons |
-| Windows Search index query | - | SUPPORTED | 430863 indexed items, status 1 (0 = idle), first connect+query 363.3 ms, 5 rows | Own lightweight filename index |
+| IShellItemImageFactory thumbnail | - | SUPPORTED | thumbnail 256x160 in 35.4 ms | SHGetFileInfo icons |
+| Windows Search index query | - | SUPPORTED | 429855 indexed items, status 5 (0 = idle), first connect+query 641.4 ms, 5 rows | Own lightweight filename index |
 | Everything SDK service | - | FALLBACK | not running (optional, not installed by us) | Own index or Windows Search |
-| UI Automation client | - | SUPPORTED | 21 taskbar elements enumerated in 87 ms | Benchmarks restricted to window messages |
+| UI Automation client | - | SUPPORTED | 20 taskbar elements enumerated in 69 ms | Benchmarks restricted to window messages |
 | ETW provider registration | - | SUPPORTED | user-mode provider registered | File tracing |
 | ETW real-time session control | - | LIMITED | ERROR_ACCESS_DENIED: needs elevation or the Performance Log Users group; we do not self-elevate | QPC instrumentation + PDH; kernel traces need elevation |
-| GPU performance counters (PDH) | 16299 | LIMITED | 294 engine instances; self-generated GPU load read back as 1.0% | DXGI budget + timestamp queries |
+| GPU performance counters (PDH) | 16299 | LIMITED | 232 engine instances; self-generated GPU load read back as 0.9% | DXGI budget + timestamp queries |
 | Windows Performance Recorder | - | LIMITED | exit Some(0): Microsoft Windows Performance Recorder Version 10.0.19041 (CoreSystem)  Copyright (c) 2019 Microsoft Corporation. All rights reserved.    WPR is not recording / present, but recording kernel profiles needs elevation | PDH sampling |
 | Intel PresentMon | - | UNVERIFIED | not on PATH; not installed by us. Also needs ETW rights | IDXGISwapChain::GetFrameStatistics / DComp statistics |

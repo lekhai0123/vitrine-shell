@@ -13,7 +13,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "feature level 0xB100; pixel [64, 128, 191, 255]; compile+draw 10.5 ms. Never auto-selected for glass",
+      "evidence": "feature level 0xB100; pixel [64, 128, 191, 255]; compile+draw 16.1 ms. Never auto-selected for glass",
       "fallback": "None needed",
       "hresult": null,
       "id": "warp",
@@ -23,7 +23,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "frequency 1000000000 Hz, disjoint=false, sample draw 147.6 us",
+      "evidence": "frequency 1000000000 Hz, disjoint=false, sample draw 174.0 us",
       "fallback": "CPU-side timing only; GPU time N/A",
       "hresult": null,
       "id": "d3d11_timestamp",
@@ -73,7 +73,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "desktop frame acquired as GPU texture in 10.5 ms (includes waiting for a desktop update)",
+      "evidence": "desktop frame acquired as GPU texture in 22.5 ms (includes waiting for a desktop update)",
       "fallback": "Wallpaper texture (Glass Lite)",
       "hresult": null,
       "id": "dda",
@@ -83,7 +83,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "monitor frame in 38.9 ms after StartCapture",
+      "evidence": "monitor frame in 36.1 ms after StartCapture",
       "fallback": "Desktop Duplication",
       "hresult": null,
       "id": "wgc",
@@ -193,7 +193,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "event delivered in 31.58 ms",
+      "evidence": "event delivered in 34.74 ms",
       "fallback": "RegisterShellHookWindow",
       "hresult": null,
       "id": "winevent",
@@ -243,7 +243,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "thumbnail 256x160 in 27.8 ms",
+      "evidence": "thumbnail 256x160 in 35.4 ms",
       "fallback": "SHGetFileInfo icons",
       "hresult": null,
       "id": "imagefactory",
@@ -253,7 +253,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "430863 indexed items, status 1 (0 = idle), first connect+query 363.3 ms, 5 rows",
+      "evidence": "429855 indexed items, status 5 (0 = idle), first connect+query 641.4 ms, 5 rows",
       "fallback": "Own lightweight filename index",
       "hresult": null,
       "id": "wsearch",
@@ -273,7 +273,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "21 taskbar elements enumerated in 87 ms",
+      "evidence": "20 taskbar elements enumerated in 69 ms",
       "fallback": "Benchmarks restricted to window messages",
       "hresult": null,
       "id": "uia",
@@ -303,7 +303,7 @@
     },
     {
       "build_meets_minimum": true,
-      "evidence": "294 engine instances; self-generated GPU load read back as 1.0%",
+      "evidence": "232 engine instances; self-generated GPU load read back as 0.9%",
       "fallback": "DXGI budget + timestamp queries",
       "hresult": null,
       "id": "gpu_counters",
