@@ -20,7 +20,7 @@ fn read(root: HKEY, key: &str, val: &str, flags: REG_ROUTINE_FLAGS) -> Option<Ve
 
 pub fn string(root: HKEY, key: &str, val: &str) -> Option<String> {
     let b = read(root, key, val, RRF_RT_REG_SZ)?;
-    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     Some(from_wide(&w))
 }
 

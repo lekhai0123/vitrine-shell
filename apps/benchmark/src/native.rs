@@ -67,7 +67,7 @@ fn folder_view(sw: &IShellWindows, h: HWND) -> Option<IFolderView> {
         for i in (0..sw.Count().ok()?).rev() {
             let Ok(d) = sw.Item(&VARIANT::from(i)) else { continue };
             let Ok(b) = d.cast::<IWebBrowser2>() else { continue };
-            if b.HWND().ok().map(|x| x.0 as isize) != Some(h.0 as isize) {
+            if b.HWND().ok().map(|x| x.0) != Some(h.0 as isize) {
                 continue;
             }
             let sb: IShellBrowser = b.cast::<IServiceProvider>().ok()?.QueryService(&SID_STopLevelBrowser).ok()?;
@@ -527,10 +527,10 @@ pub fn idle(o: &Opts) -> Res<Vec<Metric>> {
                     *tick.entry((name.clone(), k)).or_default() += v;
                 }
             };
-            if let Some(c) = p.cpu_s {
-                if let Some((t0, c0)) = last.insert(*pid, (p.t, c)) {
-                    add("cpu|% of all cores", Some((c - c0) / (p.t - t0) / cpus * 100.0));
-                }
+            if let Some(c) = p.cpu_s
+                && let Some((t0, c0)) = last.insert(*pid, (p.t, c))
+            {
+                add("cpu|% of all cores", Some((c - c0) / (p.t - t0) / cpus * 100.0));
             }
             add("working_set|MiB", p.working_set.map(|x| x as f64 / 1048576.0));
             add("private_working_set|MiB", p.private_working_set.map(|x| x as f64 / 1048576.0));
