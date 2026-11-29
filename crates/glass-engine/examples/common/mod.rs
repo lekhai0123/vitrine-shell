@@ -48,6 +48,7 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
     let pl = Placement {
         rect: [mf, mf, 640.0, 132.0],
         radius: metrics::RADIUS_PANEL,
+        shadow_sigma: metrics::SHADOW_SIGMA,
         origin: (0.0, 0.0),
         region: (w as f32, h as f32),
     };
@@ -59,6 +60,7 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
         } else {
             gl.prepare(w, h, p.blur_passes)?;
             gl.downsample(&src, 0.0, 0.0, &p)?;
+            gl.accept_if_changed()?;
             gl.upsample(&p)?;
             gl.composite(&dst.rtv, (w, h), &p, pal, &pl)?;
         }

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use theme::{Preset, metrics};
+use theme::{Role, metrics};
 use ui::clip::{copy, paste};
 use ui::edit::{Edit, Utf16};
 use ui::shell::{self, Action};
@@ -44,14 +44,12 @@ const FOOT: f32 = 32.0;
 struct Settings {
     /// Tried in order until one can be registered.
     hotkeys: Vec<String>,
-    preset: Preset,
     engine: Config,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkeys: ["Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space"].map(String::from).to_vec(),
-            preset: Preset::Balanced,
             engine: Config::default(),
         }
     }
@@ -168,8 +166,9 @@ impl App {
     }
 
     fn paint(&mut self) -> Result<()> {
-        let pal = self.look.palette;
-        let (look, scale) = (self.look, self.scale);
+        let pal = self.look.on_glass(self.panel.backdrop_dark());
+        self.panel.set_palette(pal);
+        let (look, scale) = (self.look.clone(), self.scale);
         let m = metrics::SHADOW_MARGIN as f32 / scale;
         let (hits, sel, edit) = (&self.hits, self.sel, &self.edit);
         let (text, bitmaps, icons) = (&mut self.text, &mut self.bitmaps, &self.icons);
@@ -319,7 +318,7 @@ impl App {
     }
 
     fn show(&mut self, t0: f64) {
-        self.look = Look::current();
+        self.restyle();
         self.edit = Edit::default();
         self.hits.clear();
         self.sel = 0;
@@ -344,6 +343,13 @@ impl App {
         self.stats.activation_ms.push(ms_since(t0));
         self.shown_at = qpc();
         self.a11y.announce("Vitrine Search");
+    }
+
+    fn restyle(&mut self) {
+        self.look = Look::current();
+        self.panel.restyle(self.look.params(Role::Text), self.look.palette);
+        self.panel.set_shape(self.look.ap.radius.clamp(12.0, FIELD / 2.0) * self.scale, metrics::SHADOW_SIGMA);
+        self.panel.set_paused(!self.visible);
     }
 
     fn hide(&mut self) {
@@ -588,6 +594,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_WTSSESSION_CHANGE if w.0 == 7 => {
             with(App::hide);
         }
+        _ if m == ui::appearance::changed() => {
+            with(App::restyle);
+        }
         // SAFETY: ends our loop.
         WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
         // SAFETY: forwarding.
@@ -615,7 +624,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         let dir: PathBuf = match opt("--data") {
             Some(d) => d.into(),
-            None => PathBuf::from(std::env::var("LOCALAPPDATA")?).join("Vitrine"),
+            None => ui::appearance::data_dir(),
         };
         std::fs::create_dir_all(&dir)?;
         let file = dir.join("search.json");
@@ -632,7 +641,6 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             std::fs::write(&file, serde_json::to_string_pretty(&set)?)?;
         }
         if has("--safe") {
-            set.preset = Preset::NoEffects;
             set.engine.use_windows_search = false;
         }
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -652,7 +660,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let m = 2 * metrics::SHADOW_MARGIN;
         let (pw, ph) = ((WIDTH * scale) as i32 + m, (FIELD * scale) as i32 + m);
         SetWindowPos(hwnd, None, 0, 0, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE)?;
-        let panel = Panel::new(hwnd, pw as u32, ph as u32, look.params(set.preset), look.palette, WM_BG)?;
+        let panel = Panel::new(hwnd, pw as u32, ph as u32, look.params(Role::Text), look.palette, WM_BG)?;
         panel.set_paused(true);
         let raw = hwnd.0 as isize;
         let post = move |msg| {
@@ -755,7 +763,7 @@ mod tests {
     }
     #[test]
     fn settings_tolerate_missing_fields() {
-        let s: Settings = serde_json::from_str("{\"preset\":\"quality\"}").unwrap();
-        assert!(s.preset == Preset::Quality && s.engine.history && !s.hotkeys.is_empty());
+        let s: Settings = serde_json::from_str("{\"hotkeys\":[\"win+f2\"],\"unknown\":1}").unwrap();
+        assert!(s.engine.history && s.hotkeys == ["win+f2"]);
     }
 }

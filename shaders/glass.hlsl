@@ -66,6 +66,15 @@ float3 encode(float3 c)
 
 float hash(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
 
+Texture2D prev : register(t1); // half-resolution background before blurring
+
+// frost: 0 = clear lens, 1 = fully blurred.
+float3 behind(float2 p, float frost)
+{
+    float2 uv = p * map.xy + map.zw;
+    return lerp(prev.Sample(smp, uv).rgb, src.Sample(smp, uv).rgb, frost);
+}
+
 float4 ps_glass(float4 pos : SV_Position) : SV_Target
 {
     float2 p = pos.xy, h = rect.zw * 0.5, q = p - rect.xy - h;
@@ -73,41 +82,58 @@ float4 ps_glass(float4 pos : SV_Position) : SV_Target
     float d = sd(q, h, r);
     float cover = saturate(0.5 - d);
 
-    // Soft shadow, offset down, only outside the body.
-    float ds = max(sd(q - float2(0, look.z * 0.4), h, r), 0);
-    float shadow = look.y * exp(-ds * ds / (2 * look.z * look.z + 1e-4)) * (1 - cover);
+    // Two-layer shadow outside the body: a tight contact line and a soft ambient one.
+    float ds = max(sd(q - float2(0, look.z * 0.35), h, r), 0);
+    float sig = max(look.z, 0.5);
+    float shadow = look.y * (0.85 * exp(-ds * ds / (2 * sig * sig)) + 0.15 * exp(-max(d, 0) * 0.6)) * (1 - cover);
     if (cover <= 0) return float4(0, 0, 0, shadow);
 
     float depth = max(-d, 0);
     float t = saturate(1 - depth / max(lens.y, 1));
     float2 n = sd_grad(q, h, r);
-    // Spherical bevel: no bend in the flat middle, steep at the rim.
+    // Convex bevel: flat in the middle, bending hard toward the rim, which magnifies what is inside.
     float bend = 1 - sqrt(max(1 - t * t, 0));
     float2 base = p - n * bend * lens.z;
-    float2 ca = n * bend * lens.w;
+    // The rim is the clearest part of real glass.
+    float frost = texel.y * (1 - 0.6 * t * t);
     float3 c;
 #if CHROMA
-    c.r = src.Sample(smp, (base - ca) * map.xy + map.zw).r;
-    c.g = src.Sample(smp, base * map.xy + map.zw).g;
-    c.b = src.Sample(smp, (base + ca) * map.xy + map.zw).b;
+    float2 ca = n * bend * lens.w;
+    c.r = behind(base - ca, frost).r;
+    c.g = behind(base, frost).g;
+    c.b = behind(base + ca, frost).b;
 #else
-    c = src.Sample(smp, base * map.xy + map.zw).rgb;
+    c = behind(base, frost);
 #endif
     float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
     c = max(lerp(lum.xxx, c, misc.z), 0);
     c = lerp(c, tint.rgb, tint.a);
-    // Legibility: keep body luminance on the side of the limit that leaves text readable.
+    // Legibility (texel.x): keep body luminance on the side of the limit that leaves text readable.
     lum = dot(c, float3(0.2126, 0.7152, 0.0722));
-    if (misc.w > 0)
-        c *= misc.w * (1 - exp(-lum / misc.w)) / max(lum, 1e-4);
-    else
-        c = lerp(c, 1, saturate((-misc.w - lum) / max(1 - lum, 1e-4)));
+    float3 safe = misc.w > 0 ? c * (misc.w * (1 - exp(-lum / misc.w)) / max(lum, 1e-4))
+                             : lerp(c, 1, saturate((-misc.w - lum) / max(1 - lum, 1e-4)));
+    c = lerp(c, safe, texel.x);
+
+    // Light from the upper left: bright rim facing it, weaker one opposite, dark inner edge between.
     float facing = dot(n, misc.xy);
-    float lineMask = saturate(1.6 - depth);
-    float rim = lineMask * (0.25 + 0.75 * facing * facing) + 0.35 * t * t * t * saturate(facing);
-    c += look.x * rim;
+    float thin = saturate(1.4 - depth) * saturate(depth + 0.6);
+    float rim = thin * (0.18 + 0.95 * pow(saturate(facing), 1.5) + 0.55 * pow(saturate(-facing), 2.5));
+    float glow = t * t * t * (0.30 * saturate(facing) + 0.12 * saturate(-facing));
+    float sheen = 0.05 * (1 - texel.x) * saturate(1 - (p.y - rect.y) / max(rect.w, 1)) * (1 - t);
+    float inner = 0.16 * t * t * (1 - abs(facing));
+    c = c * (1 - inner * look.x) + look.x * (rim + glow + sheen);
     c = encode(c) + (hash(p) - 0.5) * look.w;
     return float4(saturate(c) * cover, cover + shadow);
+}
+
+// Mean luminance of the region in one texel; drives light/dark foreground selection.
+float4 ps_avg(float4 p : SV_Position) : SV_Target
+{
+    float s = 0;
+    [unroll] for (int y = 0; y < 6; y++)
+        [unroll] for (int x = 0; x < 6; x++)
+            s += dot(src.SampleLevel(smp, float2((x + 0.5) / 6, (y + 0.5) / 6), 0).rgb, float3(0.2126, 0.7152, 0.0722));
+    return s / 36;
 }
 
 // Transparent / Glass Lite / opaque material without any background source.
@@ -124,8 +150,6 @@ float4 ps_flat(float4 pos : SV_Position) : SV_Target
     float a = cover * max(tint.a, look.x * rim);
     return float4(saturate(c) * a, a + shadow);
 }
-
-Texture2D prev : register(t1);
 
 // Survives only where the background really changed; counted by an occlusion predicate.
 float4 ps_diff(float4 p : SV_Position) : SV_Target

@@ -20,6 +20,7 @@ fn main() {
         ("up", "ps_up", "ps_4_0", false),
         ("glass", "ps_glass", "ps_4_0", false),
         ("glass_chroma", "ps_glass", "ps_4_0", true),
+        ("avg", "ps_avg", "ps_4_0", false),
         ("diff", "ps_diff", "ps_4_0", false),
         ("flat", "ps_flat", "ps_4_0", false),
     ] {

@@ -1,0 +1,208 @@
+#![windows_subsystem = "windows"]
+//! Supervisor: starts the components, restarts crashed ones, falls back to safe mode and provides the
+//! emergency hotkey. It never touches the native shell, so stopping it leaves Windows as it was.
+//! vitrine [--safe] [--quit] [--no-dock] [--no-menu-bar] [--no-search]
+use platform_windows::Handle;
+use std::os::windows::io::AsRawHandle;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+/// Crash bookkeeping of one component. Pure so the policy can be tested.
+#[derive(Default)]
+pub struct Policy {
+    crashes: Vec<Instant>,
+    pub safe: bool,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Verdict {
+    Restart,
+    RestartSafe,
+    GiveUp,
+}
+
+const WINDOW: Duration = Duration::from_secs(60);
+
+impl Policy {
+    /// Three crashes within a minute switch to safe mode; three more give up.
+    pub fn crashed(&mut self, now: Instant) -> Verdict {
+        self.crashes.retain(|t| now.duration_since(*t) < WINDOW);
+        self.crashes.push(now);
+        if self.crashes.len() < 3 {
+            return if self.safe { Verdict::RestartSafe } else { Verdict::Restart };
+        }
+        self.crashes.clear();
+        if self.safe {
+            return Verdict::GiveUp;
+        }
+        self.safe = true;
+        Verdict::RestartSafe
+    }
+}
+
+struct Part {
+    exe: &'static str,
+    child: Option<Child>,
+    policy: Policy,
+}
+
+impl Part {
+    fn start(&mut self, safe: bool) {
+        let Ok(me) = std::env::current_exe() else { return };
+        let mut c = Command::new(me.with_file_name(self.exe));
+        if safe || self.policy.safe {
+            c.arg("--safe");
+        }
+        self.child = c.spawn().ok();
+    }
+}
+
+fn log(s: &str) {
+    use std::io::Write;
+    let d = ui::appearance::data_dir();
+    let _ = std::fs::create_dir_all(&d);
+    let p = d.join("vitrine.log");
+    // Bounded: start over at 256 KiB.
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 << 10) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(f, "{t} {s}");
+    }
+}
+
+fn stop_all(parts: &mut [Part]) {
+    for p in parts.iter() {
+        ui::appearance::launch(p.exe, &["--quit"]);
+    }
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) && parts.iter_mut().any(|p| alive(p)) {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    for p in parts.iter_mut() {
+        if alive(p)
+            && let Some(c) = &mut p.child
+        {
+            // Last resort for a hung component; it holds no state that needs saving.
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+fn alive(p: &mut Part) -> bool {
+    p.child.as_mut().is_some_and(|c| c.try_wait().is_ok_and(|s| s.is_none()))
+}
+
+fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |k: &str| args.iter().any(|a| a == k);
+    // SAFETY: handles live for the process; wait array rebuilt each iteration from live children.
+    unsafe {
+        let quit = Handle(CreateEventW(None, true, false, w!("Local\\VitrineQuit"))?);
+        if has("--quit") {
+            SetEvent(quit.0)?;
+            // Components may run without a supervisor.
+            for e in ["dock.exe", "menu-bar.exe", "search.exe"] {
+                ui::appearance::launch(e, &["--quit"]);
+            }
+            return Ok(());
+        }
+        let _mutex = Handle(CreateMutexW(None, false, w!("Local\\Vitrine"))?);
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        ResetEvent(quit.0)?;
+        let safe = has("--safe");
+        let mut parts: Vec<Part> = [("menu-bar.exe", "--no-menu-bar"), ("dock.exe", "--no-dock"), ("search.exe", "--no-search")]
+            .into_iter()
+            .filter(|(_, off)| !has(off))
+            .map(|(exe, _)| Part { exe, child: None, policy: Policy::default() })
+            .collect();
+        for p in &mut parts {
+            p.start(safe);
+        }
+        // Emergency exit, independent of every component's message loop.
+        let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        let hotkey = RegisterHotKey(None, 1, keys, VK_Q.0 as u32).is_ok();
+        log(&format!("started, safe={safe}, emergency hotkey={hotkey}"));
+        loop {
+            let mut handles = vec![quit.0];
+            let mut who = vec![];
+            for (i, p) in parts.iter().enumerate() {
+                if let Some(c) = &p.child {
+                    handles.push(HANDLE(c.as_raw_handle()));
+                    who.push(i);
+                }
+            }
+            if who.is_empty() {
+                log("no component left");
+                break;
+            }
+            let r = MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT).0 as usize;
+            if r == 0 {
+                break;
+            }
+            if r == handles.len() {
+                let mut m = MSG::default();
+                let mut out = false;
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    out |= m.message == WM_HOTKEY || m.message == WM_QUIT;
+                }
+                if out {
+                    log("emergency hotkey");
+                    break;
+                }
+                continue;
+            }
+            let Some(&i) = who.get(r.wrapping_sub(1)) else { break };
+            let p = &mut parts[i];
+            let code = p.child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+            p.child = None;
+            // Exit code 0 is the user's own choice.
+            if code == Some(0) {
+                log(&format!("{} exited", p.exe));
+                continue;
+            }
+            let v = p.policy.crashed(Instant::now());
+            log(&format!("{} crashed with {code:?}: {v:?}", p.exe));
+            if v != Verdict::GiveUp {
+                std::thread::sleep(Duration::from_millis(400));
+                p.start(safe);
+            }
+        }
+        stop_all(&mut parts);
+        log("stopped");
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("vitrine: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crash_policy() {
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut p = Policy::default();
+        assert_eq!([p.crashed(s(0)), p.crashed(s(1)), p.crashed(s(2))], [Verdict::Restart, Verdict::Restart, Verdict::RestartSafe]);
+        assert_eq!([p.crashed(s(3)), p.crashed(s(4)), p.crashed(s(5))], [Verdict::RestartSafe, Verdict::RestartSafe, Verdict::GiveUp]);
+        let mut p = Policy::default();
+        for n in 0..10 {
+            assert_eq!(p.crashed(s(n * 61)), Verdict::Restart);
+        }
+    }
+}

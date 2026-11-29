@@ -1,4 +1,5 @@
 //! Small drawing and theming helpers shared by the apps.
+pub mod appearance;
 pub mod clip;
 pub mod edit;
 pub mod ime;
@@ -7,7 +8,7 @@ pub mod shell;
 use platform_windows::registry::{self, HKCU};
 use platform_windows::wide;
 use std::collections::HashMap;
-use theme::{Backend, DARK, GlassParams, LIGHT, Palette, Preset, metrics};
+use theme::{Appearance, ColorMode, DARK, GlassParams, LIGHT, Palette, Preset, Role, metrics};
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -20,9 +21,12 @@ use windows::core::{PCWSTR, Result, w};
 
 pub type Rgb = [f32; 3];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Look {
+    pub ap: Appearance,
+    /// Content palette; glass surfaces use `on_glass`.
     pub palette: Palette,
+    pub dark: bool,
     pub accent: Rgb,
     pub on_accent: Rgb,
     /// User disabled transparency or turned on high contrast.
@@ -32,28 +36,46 @@ pub struct Look {
 impl Look {
     pub fn current() -> Self {
         const P: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-        let light = registry::dword(HKCU, P, "AppsUseLightTheme") != Some(0);
+        let ap = appearance::load();
+        let dark = match ap.mode {
+            ColorMode::Auto => registry::dword(HKCU, P, "AppsUseLightTheme") == Some(0),
+            ColorMode::Light => false,
+            ColorMode::Dark => true,
+        };
         let transparent = registry::dword(HKCU, P, "EnableTransparency") != Some(0);
         // ABGR.
         let a = registry::dword(HKCU, "Software\\Microsoft\\Windows\\DWM", "AccentColor").unwrap_or(0xFFD4_7800);
-        let mut accent = [a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF].map(|c| c as f32 / 255.0);
+        let system = [a as u8, (a >> 8) as u8, (a >> 16) as u8];
+        let mut accent = ap.accent.unwrap_or(system).map(|c| c as f32 / 255.0);
         // Mid-tone accents are darkened until white text reaches AA; light ones keep black text.
         while theme::luminance(accent) < 0.35 && theme::contrast(accent, [1.0; 3]) < 4.6 {
             accent = accent.map(|c| c * 0.97);
         }
-        let (w, k) = ([1.0; 3], [0.0; 3]);
-        let on_accent = if theme::contrast(accent, w) >= 4.5 || theme::contrast(accent, w) >= theme::contrast(accent, k)
-        {
-            w
-        } else {
-            k
-        };
-        Self { palette: if light { LIGHT } else { DARK }, accent, on_accent, plain: !transparent || high_contrast() }
+        let white = theme::contrast(accent, [1.0; 3]) >= 4.5;
+        Self {
+            palette: if dark { DARK } else { LIGHT },
+            dark,
+            accent,
+            on_accent: if white { [1.0; 3] } else { [0.0; 3] },
+            plain: !transparent || high_contrast(),
+            ap,
+        }
     }
-    pub fn params(&self, p: Preset) -> GlassParams {
-        let g = if self.plain { Preset::NoEffects.params() } else { p.params() };
-        debug_assert!(!self.plain || g.backend == Backend::Flat);
-        g
+    pub fn params(&self, role: Role) -> GlassParams {
+        if self.plain { Preset::NoEffects.params() } else { self.ap.params(role) }
+    }
+    /// Palette for text on glass: follows the brightness of what is behind it.
+    pub fn on_glass(&self, backdrop_dark: Option<bool>) -> Palette {
+        match (self.ap.mode, backdrop_dark) {
+            (ColorMode::Auto, Some(d)) => {
+                if d {
+                    DARK
+                } else {
+                    LIGHT
+                }
+            }
+            _ => self.palette,
+        }
     }
 }
 

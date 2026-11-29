@@ -49,6 +49,12 @@ pub struct GlassParams {
     pub highlight: f32,
     pub noise: f32,
     pub saturation: f32,
+    /// Share of palette tint over the glass: 0 is clear.
+    pub tint: f32,
+    /// 0 = clear lens, 1 = fully blurred background.
+    pub frost: f32,
+    /// How strictly body luminance is held where text stays readable (1 = WCAG AA everywhere).
+    pub legibility: f32,
 }
 
 impl Preset {
@@ -64,36 +70,171 @@ impl Preset {
             blur_passes: 3,
             blur_offset: 1.0,
             background_fps: 30,
-            refraction_px: 10.0,
-            edge_px: 16.0,
+            refraction_px: 26.0,
+            edge_px: 20.0,
             chroma_px: 0.0,
-            highlight: 0.35,
-            noise: 0.012,
-            saturation: 1.3,
+            highlight: 0.6,
+            noise: 0.008,
+            saturation: 1.25,
+            tint: 0.04,
+            frost: 0.85,
+            legibility: 1.0,
         };
         match self {
             Self::NoEffects => GlassParams { backend: Backend::Flat, highlight: 0.0, noise: 0.0, ..base },
             Self::Performance => {
-                GlassParams { backend: Backend::Wallpaper, refraction_px: 0.0, highlight: 0.25, ..base }
+                GlassParams { backend: Backend::Wallpaper, refraction_px: 0.0, highlight: 0.4, ..base }
             }
             Self::Balanced => base,
             Self::Quality => GlassParams {
                 blur_passes: 3,
                 background_fps: 60,
-                refraction_px: 22.0,
-                edge_px: 22.0,
-                highlight: 0.45,
+                refraction_px: 40.0,
+                edge_px: 26.0,
+                highlight: 0.7,
                 ..base
             },
             Self::Ultra => GlassParams {
                 blur_passes: 2,
                 background_fps: 60,
-                refraction_px: 44.0,
-                edge_px: 30.0,
-                chroma_px: 3.0,
-                highlight: 0.55,
+                refraction_px: 54.0,
+                edge_px: 32.0,
+                chroma_px: 5.0,
+                highlight: 0.8,
                 ..base
             },
+        }
+    }
+}
+
+/// What a surface is for decides how clear it may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Icons only (dock): as clear as the user wants.
+    Icons,
+    /// Text on glass (search, menu bar): clarity is bounded by readability.
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMode {
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hide {
+    Never,
+    /// Slides away while a window overlaps it.
+    Smart,
+    Always,
+}
+
+/// Everything the user can customise, shared by all apps through appearance.json.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub mode: ColorMode,
+    pub preset: Preset,
+    /// 0 = tinted, 1 = clear.
+    pub clarity: f32,
+    pub blur: f32,
+    pub refraction: f32,
+    pub dispersion: f32,
+    pub highlight: f32,
+    /// Extra readability for text surfaces, 0..1.
+    pub legibility: f32,
+    pub radius: f32,
+    /// sRGB; `None` follows Windows.
+    pub accent: Option<[u8; 3]>,
+    pub dock_size: f32,
+    pub dock_zoom: f32,
+    pub dock_edge: Edge,
+    pub dock_hide: Hide,
+    pub dock_running: bool,
+    pub bar_reserve: bool,
+    pub bar_seconds: bool,
+    pub bar_system: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            mode: ColorMode::Auto,
+            preset: Preset::Balanced,
+            clarity: 0.85,
+            blur: 0.35,
+            refraction: 0.6,
+            dispersion: 0.25,
+            highlight: 0.6,
+            legibility: 0.6,
+            radius: 26.0,
+            accent: None,
+            dock_size: 52.0,
+            dock_zoom: 1.6,
+            dock_edge: Edge::Bottom,
+            dock_hide: Hide::Never,
+            dock_running: true,
+            bar_reserve: true,
+            bar_seconds: false,
+            bar_system: false,
+        }
+    }
+}
+
+impl Appearance {
+    /// Brings hand-edited or damaged values into range.
+    pub fn sanitized(mut self) -> Self {
+        let fix = |v: &mut f32, lo: f32, hi: f32, d: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
+        let d = Self::default();
+        fix(&mut self.clarity, 0.0, 1.0, d.clarity);
+        fix(&mut self.blur, 0.0, 1.0, d.blur);
+        fix(&mut self.refraction, 0.0, 1.0, d.refraction);
+        fix(&mut self.dispersion, 0.0, 1.0, d.dispersion);
+        fix(&mut self.highlight, 0.0, 1.0, d.highlight);
+        fix(&mut self.legibility, 0.0, 1.0, d.legibility);
+        fix(&mut self.radius, 0.0, 40.0, d.radius);
+        fix(&mut self.dock_size, 32.0, 96.0, d.dock_size);
+        fix(&mut self.dock_zoom, 1.0, 2.2, d.dock_zoom);
+        self
+    }
+
+    pub fn params(&self, role: Role) -> GlassParams {
+        let p = self.preset.params();
+        if p.backend == Backend::Flat {
+            return p;
+        }
+        let performance = self.preset == Preset::Performance;
+        GlassParams {
+            // Linear-light mixing makes even 10 % white look milky, hence the square.
+            tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
+            frost: if self.blur < 0.02 { 0.0 } else { 0.35 + 0.65 * self.blur },
+            blur_passes: 1 + (self.blur * 3.0).round() as usize,
+            refraction_px: if performance { 0.0 } else { 80.0 * self.refraction },
+            edge_px: 14.0 + 24.0 * self.refraction,
+            // Dispersion needs a second and third sample per pixel: Quality and above only.
+            chroma_px: if matches!(self.preset, Preset::Quality | Preset::Ultra) {
+                12.0 * self.dispersion
+            } else {
+                0.0
+            },
+            highlight: 1.2 * self.highlight,
+            legibility: match role {
+                Role::Icons => 0.0,
+                Role::Text => self.legibility,
+            },
+            ..p
         }
     }
 }
@@ -102,27 +243,16 @@ impl Preset {
 pub struct Palette {
     /// sRGB, 0..1.
     pub tint: [f32; 3],
-    pub tint_strength: f32,
     /// Tint strength used when there is no blurred background: text must stay legible.
     pub flat_strength: f32,
     pub text: [f32; 3],
     pub shadow: f32,
 }
 
-pub const LIGHT: Palette = Palette {
-    tint: [0.97, 0.97, 0.98],
-    tint_strength: 0.55,
-    flat_strength: 0.94,
-    text: [0.08, 0.08, 0.1],
-    shadow: 0.28,
-};
-pub const DARK: Palette = Palette {
-    tint: [0.10, 0.10, 0.12],
-    tint_strength: 0.55,
-    flat_strength: 0.92,
-    text: [0.96, 0.96, 0.98],
-    shadow: 0.45,
-};
+pub const LIGHT: Palette =
+    Palette { tint: [0.97, 0.97, 0.98], flat_strength: 0.94, text: [0.08, 0.08, 0.1], shadow: 0.28 };
+pub const DARK: Palette =
+    Palette { tint: [0.10, 0.10, 0.12], flat_strength: 0.92, text: [0.96, 0.96, 0.98], shadow: 0.45 };
 
 pub mod metrics {
     pub const RADIUS_PANEL: f32 = 24.0;
@@ -192,6 +322,19 @@ mod tests {
             let c = (l.max(t) + 0.05) / (l.min(t) + 0.05);
             assert!((4.5..5.1).contains(&c), "{c}");
         }
+    }
+    #[test]
+    fn appearance_is_robust() {
+        let a: Appearance = serde_json::from_str("{\"clarity\": 7, \"dock_zoom\": -3, \"preset\": \"ultra\"}").unwrap();
+        let a = a.sanitized();
+        assert_eq!((a.clarity, a.dock_zoom, a.preset), (1.0, 1.0, Preset::Ultra));
+        assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap(), Appearance::default());
+        let round: Appearance = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(round, a);
+        let d = Appearance::default();
+        assert_eq!(d.params(Role::Icons).legibility, 0.0);
+        assert!(d.params(Role::Icons).tint < 0.2, "default glass must be clear");
+        assert_eq!(Appearance { preset: Preset::NoEffects, ..d }.params(Role::Text).backend, Backend::Flat);
     }
     #[test]
     fn spring_converges_for_any_step() {

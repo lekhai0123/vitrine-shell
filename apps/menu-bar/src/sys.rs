@@ -1,0 +1,214 @@
+//! Volume, network, battery and load. Everything except the optional load meter is event driven.
+use platform_windows::metrics::system_times;
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::Endpoints::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IF_OPER_STATUS;
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{GUID, PCWSTR, Result, implement};
+
+#[derive(Clone, Copy)]
+pub struct Wake(pub isize, pub u32);
+impl Wake {
+    fn post(self, w: usize) {
+        // SAFETY: posting to a dead window only fails.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.0 as _)), self.1, WPARAM(w), LPARAM(0));
+        }
+    }
+}
+/// wparam values of the wake message.
+pub const VOLUME: usize = 1;
+pub const DEVICE: usize = 2;
+pub const NETWORK: usize = 3;
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct OnVolume(Wake);
+impl IAudioEndpointVolumeCallback_Impl for OnVolume_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        self.0.post(VOLUME);
+        Ok(())
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct OnDevice(Wake);
+impl IMMNotificationClient_Impl for OnDevice_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+        if flow == eRender && role == eMultimedia {
+            self.0.post(DEVICE);
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct Audio {
+    en: IMMDeviceEnumerator,
+    dev: IMMNotificationClient,
+    vol: Option<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>,
+    wake: Wake,
+}
+
+impl Audio {
+    pub fn new(wake: Wake) -> Result<Self> {
+        // SAFETY: COM on the UI thread; callbacks unregistered on drop.
+        unsafe {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let dev: IMMNotificationClient = OnDevice(wake).into();
+            en.RegisterEndpointNotificationCallback(&dev)?;
+            let mut a = Self { en, dev, vol: None, wake };
+            a.attach();
+            Ok(a)
+        }
+    }
+    /// Follows the current default output; none is a valid state.
+    pub fn attach(&mut self) {
+        self.detach();
+        // SAFETY: as above.
+        unsafe {
+            let v = (|| -> Result<_> {
+                let d = self.en.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+                let v: IAudioEndpointVolume = d.Activate(CLSCTX_ALL, None)?;
+                let cb: IAudioEndpointVolumeCallback = OnVolume(self.wake).into();
+                v.RegisterControlChangeNotify(&cb)?;
+                Ok((v, cb))
+            })();
+            self.vol = v.ok();
+        }
+    }
+    fn detach(&mut self) {
+        if let Some((v, cb)) = self.vol.take() {
+            // SAFETY: registered above.
+            unsafe {
+                let _ = v.UnregisterControlChangeNotify(&cb);
+            }
+        }
+    }
+    /// (level 0..=1, muted)
+    pub fn get(&self) -> Option<(f32, bool)> {
+        let (v, _) = self.vol.as_ref()?;
+        // SAFETY: live endpoint.
+        unsafe { Some((v.GetMasterVolumeLevelScalar().ok()?, v.GetMute().ok()?.as_bool())) }
+    }
+    pub fn set(&self, level: f32) {
+        if let Some((v, _)) = &self.vol {
+            // SAFETY: live endpoint.
+            unsafe {
+                let _ = v.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), &GUID::zeroed());
+                let _ = v.SetMute(false, &GUID::zeroed());
+            }
+        }
+    }
+    pub fn toggle_mute(&self) {
+        if let (Some((v, _)), Some((_, m))) = (&self.vol, self.get()) {
+            // SAFETY: live endpoint.
+            unsafe {
+                let _ = v.SetMute(!m, &GUID::zeroed());
+            }
+        }
+    }
+}
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.detach();
+        // SAFETY: registered in new().
+        unsafe {
+            let _ = self.en.UnregisterEndpointNotificationCallback(&self.dev);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Net {
+    Offline,
+    Wired,
+    Wireless,
+}
+
+/// Interface that would carry traffic to the Internet; no packet is sent.
+pub fn network() -> Net {
+    let mut i = 0;
+    let mut r = MIB_IF_ROW2::default();
+    // 8.8.8.8 in network order; only the local routing table is consulted.
+    // SAFETY: out pointers.
+    unsafe {
+        if GetBestInterface(0x0808_0808, &mut i) != 0 {
+            return Net::Offline;
+        }
+        r.InterfaceIndex = i;
+        if GetIfEntry2(&mut r).is_err() || r.OperStatus != IF_OPER_STATUS(1) {
+            return Net::Offline;
+        }
+    }
+    if r.Type == IF_TYPE_IEEE80211 { Net::Wireless } else { Net::Wired }
+}
+
+unsafe extern "system" fn on_net(ctx: *const core::ffi::c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
+    // SAFETY: context is the leaked box below, valid until the subscription ends.
+    unsafe { (*(ctx as *const Wake)).post(NETWORK) };
+}
+
+pub struct NetWatch(HANDLE, *mut Wake);
+impl NetWatch {
+    pub fn new(w: Wake) -> Option<Self> {
+        let ctx = Box::into_raw(Box::new(w));
+        let mut h = HANDLE::default();
+        // SAFETY: context outlives the subscription (freed in Drop after cancellation).
+        let ok = unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(on_net), Some(ctx as _), false, &mut h) };
+        if ok.is_err() {
+            // SAFETY: never shared.
+            drop(unsafe { Box::from_raw(ctx) });
+            return None;
+        }
+        Some(Self(h, ctx))
+    }
+}
+impl Drop for NetWatch {
+    fn drop(&mut self) {
+        // SAFETY: CancelMibChangeNotify2 waits for running callbacks before returning.
+        unsafe {
+            let _ = CancelMibChangeNotify2(self.0);
+            drop(Box::from_raw(self.1));
+        }
+    }
+}
+
+/// (percent, charging); `None` on desktops.
+pub fn battery() -> Option<(u8, bool)> {
+    let mut p = SYSTEM_POWER_STATUS::default();
+    // SAFETY: out pointer.
+    unsafe { GetSystemPowerStatus(&mut p).ok()? };
+    (p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100).then_some((p.BatteryLifePercent, p.ACLineStatus == 1))
+}
+
+#[derive(Default)]
+pub struct Load(Option<(f64, f64)>);
+impl Load {
+    /// (CPU %, memory %) since the previous call.
+    pub fn sample(&mut self) -> Option<(u32, u32)> {
+        let now = system_times()?;
+        let old = self.0.replace(now)?;
+        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: sized struct.
+        unsafe { GlobalMemoryStatusEx(&mut m).ok()? };
+        let cpu = (1.0 - (now.0 - old.0) / (now.1 - old.1).max(1e-6)) * 100.0;
+        Some((cpu.clamp(0.0, 100.0).round() as u32, m.dwMemoryLoad))
+    }
+}

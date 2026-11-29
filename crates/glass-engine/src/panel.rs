@@ -11,8 +11,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
-/// Extra captured border so refraction and blur have pixels beyond the panel.
-const BLEED: i32 = 32;
+/// Border around the window that is blurred too, so panel edges have real neighbours. Parts outside
+/// the monitor clamp.
+const BLEED: i32 = 16;
 
 pub struct Panel {
     // Declaration order is drop order: the capture thread must end before the GPU objects go.
@@ -33,6 +34,11 @@ pub struct Panel {
     blurred: bool,
     /// Panel rectangle inside the window; default is the window minus the shadow margin.
     rect: Option<([f32; 4], f32)>,
+    radius: f32,
+    shadow: f32,
+    /// Mean luminance of the background, with hysteresis on the light/dark decision.
+    luminance: Option<f32>,
+    dark: Option<bool>,
 }
 
 impl Panel {
@@ -56,6 +62,10 @@ impl Panel {
             unchanged: 0,
             blurred: false,
             rect: None,
+            radius: metrics::RADIUS_PANEL,
+            shadow: metrics::SHADOW_SIGMA,
+            luminance: None,
+            dark: None,
         };
         p.start_backend();
         Ok(p)
@@ -74,9 +84,9 @@ impl Panel {
     }
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
-        let rect = self.rect;
+        let (rect, radius, shadow) = (self.rect, self.radius, self.shadow);
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
-        self.rect = rect;
+        (self.rect, self.radius, self.shadow) = (rect, radius, shadow);
         Ok(())
     }
     /// Places the glass on a part of the window (a sidebar) instead of all of it.
@@ -124,6 +134,8 @@ impl Panel {
         self.capture = None;
         self.wall = None;
         self.blurred = false;
+        self.luminance = None;
+        self.dark = None;
         // SAFETY: affinity applies to our own window only.
         unsafe {
             if b == Backend::Dda {
@@ -176,6 +188,16 @@ impl Panel {
         let changed = self.glass.accept_if_changed()?;
         // chain[0] was overwritten by the downsample either way.
         self.glass.upsample(p)?;
+        if changed || self.luminance.is_none() {
+            let l = self.glass.luminance()?;
+            self.luminance = Some(l);
+            // Mid grey is about 0.18 linear; the gap prevents flicker around it.
+            self.dark = Some(match self.dark {
+                Some(true) => l < 0.30,
+                Some(false) => l < 0.18,
+                None => l < 0.24,
+            });
+        }
         self.blurred = true;
         Ok(changed)
     }
@@ -192,18 +214,29 @@ impl Panel {
         }
     }
 
-    /// Panel bounds plus bleed, in monitor coordinates.
+    /// Window bounds plus bleed, in monitor coordinates.
     fn region(&self) -> Result<RECT> {
         let mut r = RECT::default();
         // SAFETY: own window.
         unsafe { GetWindowRect(self.hwnd, &mut r)? };
-        let (k, m) = (metrics::SHADOW_MARGIN - BLEED, self.monitor);
+        let m = self.monitor;
         Ok(RECT {
-            left: r.left - m.left + k,
-            top: r.top - m.top + k,
-            right: r.right - m.left - k,
-            bottom: r.bottom - m.top - k,
+            left: r.left - m.left - BLEED,
+            top: r.top - m.top - BLEED,
+            right: r.right - m.left + BLEED,
+            bottom: r.bottom - m.top + BLEED,
         })
+    }
+
+    /// Whether the background is dark enough for light text. `None` without a background source.
+    pub fn backdrop_dark(&self) -> Option<bool> {
+        self.dark
+    }
+    pub fn set_palette(&mut self, p: Palette) {
+        self.palette = p;
+    }
+    pub fn set_shape(&mut self, radius: f32, shadow: f32) {
+        (self.radius, self.shadow) = (radius, shadow);
     }
 
     pub fn moved(&mut self) -> Result<()> {
@@ -221,9 +254,9 @@ impl Panel {
         let rect = self.rect.map_or([m, m, w as f32 - 2.0 * m, h as f32 - 2.0 * m], |r| r.0);
         let r = self.region()?;
         let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-        let k = (metrics::SHADOW_MARGIN - BLEED) as f32;
-        let radius = self.rect.map_or(metrics::RADIUS_PANEL, |r| r.1);
-        let pl = Placement { rect, radius, origin: (-k, -k), region: (rw, rh) };
+        let radius = self.rect.map_or(self.radius, |r| r.1);
+        let b = BLEED as f32;
+        let pl = Placement { rect, radius, shadow_sigma: self.shadow, origin: (b, b), region: (rw, rh) };
         // UI-only frames reuse the cached blur.
         if !self.blurred {
             self.refresh()?;

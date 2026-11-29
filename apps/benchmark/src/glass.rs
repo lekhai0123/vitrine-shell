@@ -56,6 +56,7 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
         let pl = Placement {
             rect: [0.0, 0.0, w as f32, h as f32],
             radius: 24.0,
+            shadow_sigma: 14.0,
             origin: (0.0, 0.0),
             region: (w as f32, h as f32),
         };
@@ -73,6 +74,8 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
                 vec![ms_since(t) * 1000.0],
                 "single observation",
             ));
+            gl.downsample(&src, 0.0, 0.0, &prm)?;
+            gl.accept_if_changed()?;
             let t = qpc();
             while ms_since(t) < 250.0 {
                 timer.time(|| gl.downsample(&src, 0.0, 0.0, &prm))?;

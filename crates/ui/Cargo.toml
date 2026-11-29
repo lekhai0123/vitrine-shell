@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 windows.workspace = true
+serde_json.workspace = true
 platform-windows.workspace = true
 theme.workspace = true
 windows-numerics = "0.3"

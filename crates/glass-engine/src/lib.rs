@@ -5,7 +5,7 @@ pub mod panel;
 pub mod surface;
 pub mod wallpaper;
 
-use theme::{GlassParams, Palette, metrics, srgb_to_linear};
+use theme::{GlassParams, Palette, srgb_to_linear};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -147,6 +147,9 @@ pub struct Glass {
     glass_chroma: ID3D11PixelShader,
     flat: ID3D11PixelShader,
     diff: ID3D11PixelShader,
+    avg: ID3D11PixelShader,
+    /// 1x1 luminance target and its CPU-readable copy.
+    lum: (Tex, ID3D11Texture2D),
     predicate: ID3D11Query,
     smp: ID3D11SamplerState,
     cb: ID3D11Buffer,
@@ -163,6 +166,7 @@ pub struct Placement {
     /// x, y, w, h inside the target.
     pub rect: [f32; 4],
     pub radius: f32,
+    pub shadow_sigma: f32,
     /// Target origin relative to the region origin, and region size.
     pub origin: (f32, f32),
     pub region: (f32, f32),
@@ -204,6 +208,15 @@ impl Glass {
             };
             let mut cb = None;
             g.dev.CreateBuffer(&bd, None, Some(&mut cb))?;
+            let t = Tex::target(&g.dev, 1, 1, DXGI_FORMAT_R32_FLOAT)?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            t.tex.GetDesc(&mut d);
+            d.BindFlags = 0;
+            d.Usage = D3D11_USAGE_STAGING;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut st = None;
+            g.dev.CreateTexture2D(&d, None, Some(&mut st))?;
+            let lum = (t, st.ok_or_else(missing)?);
             let mut predicate = None;
             g.dev.CreateQuery(
                 &D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION_PREDICATE, MiscFlags: 0 },
@@ -221,6 +234,8 @@ impl Glass {
                 smp: smp.ok_or_else(missing)?,
                 cb: cb.ok_or_else(missing)?,
                 diff: ps(cso!("diff"))?,
+                avg: ps(cso!("avg"))?,
+                lum,
                 predicate: predicate.ok_or_else(missing)?,
                 chain: vec![],
                 prev: None,
@@ -341,6 +356,22 @@ impl Glass {
         Ok(())
     }
 
+    /// Mean linear luminance of the blurred background. Reads back four bytes; call it only when the
+    /// background changed.
+    pub fn luminance(&self) -> Result<f32> {
+        let src = &self.chain.last().ok_or_else(missing)?.srv;
+        self.pass(&self.avg, src, &self.lum.0.rtv, (1, 1), &Constants::default())?;
+        // SAFETY: 1x1 R32_FLOAT staging texture.
+        unsafe {
+            self.ctx.CopyResource(&self.lum.1, &self.lum.0.tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&self.lum.1, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let v = *(m.pData as *const f32);
+            self.ctx.Unmap(&self.lum.1, 0);
+            Ok(v)
+        }
+    }
+
     fn constants(p: &GlassParams, pal: &Palette, pl: &Placement, strength: f32) -> Constants {
         let t = pal.tint.map(srgb_to_linear);
         Constants {
@@ -348,9 +379,9 @@ impl Glass {
             map: [1.0 / pl.region.0, 1.0 / pl.region.1, pl.origin.0 / pl.region.0, pl.origin.1 / pl.region.1],
             tint: [t[0], t[1], t[2], strength],
             lens: [pl.radius, p.edge_px, p.refraction_px, p.chroma_px],
-            look: [p.highlight, pal.shadow, metrics::SHADOW_SIGMA, p.noise],
+            look: [p.highlight, pal.shadow, pl.shadow_sigma, p.noise],
             misc: [-0.6, -0.8, p.saturation, pal.luminance_limit()],
-            texel: [0.0; 4],
+            texel: [p.legibility, p.frost, 0.0, 0.0],
         }
     }
 
@@ -364,7 +395,13 @@ impl Glass {
     ) -> Result<()> {
         let ps = if p.chroma_px > 0.0 { &self.glass_chroma } else { &self.glass };
         let src = &self.chain.first().ok_or_else(missing)?.srv;
-        self.pass(ps, src, dst, size, &Self::constants(p, pal, pl, pal.tint_strength))
+        let sharp = &self.prev.as_ref().ok_or_else(missing)?.0.srv;
+        // SAFETY: plain state setting; `pass` only touches slot 0.
+        unsafe { self.ctx.PSSetShaderResources(1, Some(std::slice::from_ref(sharp))) };
+        let r = self.pass(ps, src, dst, size, &Self::constants(p, pal, pl, p.tint));
+        // SAFETY: as above; `prev` becomes a copy target on the next refresh.
+        unsafe { self.ctx.PSSetShaderResources(1, Some(&[None])) };
+        r
     }
 
     pub fn flat(

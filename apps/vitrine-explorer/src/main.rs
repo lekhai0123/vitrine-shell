@@ -82,7 +82,6 @@ pub struct Win {
 
 type Shared = Rc<RefCell<Win>>;
 thread_local!(static WINS: RefCell<HashMap<isize, Shared>> = RefCell::new(HashMap::new()));
-thread_local!(static OPTS: RefCell<(bool, bool)> = const { RefCell::new((false, false)) });
 thread_local!(static MENU: RefCell<Option<Rc<transfer::Menu>>> = const { RefCell::new(None) });
 
 fn win(h: HWND) -> Option<Shared> {
@@ -991,6 +990,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             return LRESULT(1);
         }
+        _ if m == ui::appearance::changed() => {
+            with(h, |x| {
+                x.ui.restyle(h);
+                x.dirty();
+            });
+        }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             with(h, |x| {
                 x.ui.restyle(h);
@@ -1058,7 +1063,6 @@ pub fn client(h: HWND, pt: POINTL) -> (i32, i32) {
 }
 
 fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> {
-    let safe = OPTS.with_borrow(|o| o.0);
     // SAFETY: window owned by this thread; state registered before it becomes visible.
     unsafe {
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -1086,7 +1090,6 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             rc.right as u32,
             rc.bottom as u32,
             GetDpiForWindow(hwnd) as f32 / 96.0,
-            safe,
             work::Images::start(itx, wake(WM_IMAGE)),
             (ptx, wake(WM_PLACES)),
         )?;
@@ -1144,12 +1147,10 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
 
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let flag = |k: &str| args.iter().any(|a| a == k);
     let path = match args.iter().find(|a| !a.starts_with("--")) {
         Some(p) => std::path::absolute(p)?,
         None => PathBuf::from(std::env::var("USERPROFILE")?),
     };
-    OPTS.set((flag("--safe"), false));
     // SAFETY: OLE and all windows live on this thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

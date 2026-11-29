@@ -1,0 +1,1118 @@
+#![windows_subsystem = "windows"]
+//! macOS-inspired dock. Coexists with the native taskbar: nothing in the shell is replaced or hooked.
+//! dock [--safe] [--quit] [--stats FILE]
+mod layout;
+mod preview;
+mod track;
+
+use glass_engine::panel::Panel;
+use layout::{Cell, PAD};
+use platform_windows::window::pump_until;
+use platform_windows::{ComApartment, Handle, qpc, wide};
+use preview::{Preview, WM_PREVIEW_CLICK, WM_PREVIEW_LEFT};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, channel};
+use theme::{Edge, Hide, Role, Spring};
+use track::{Item, Pin, Tracker};
+use ui::shell::{self, Action, Icons};
+use ui::{Canvas, Font, Look, Text, rect};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const CLASS: PCWSTR = w!("VitrineDock");
+const WM_BG: u32 = WM_APP + 1;
+const WM_ICON: u32 = WM_APP + 2;
+const WM_EVENT: u32 = WM_APP + 3;
+/// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
+const WM_LOCATE: u32 = WM_APP + 20;
+const T_REFRESH: usize = 1;
+const T_HOVER: usize = 2;
+const T_LEAVE: usize = 3;
+/// Transparent border for the shadow.
+const M: f32 = 18.0;
+const EDGE_GAP: f32 = 6.0;
+const LABEL: f32 = 40.0;
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Config {
+    pins: Option<Vec<Pin>>,
+}
+
+struct Dock {
+    hwnd: HWND,
+    panel: Panel,
+    look: Look,
+    text: Text,
+    scale: f32,
+    pins: Vec<Pin>,
+    items: Vec<Item>,
+    tracker: Tracker,
+    icons: Icons,
+    icon_rx: Receiver<shell::Icon>,
+    bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
+    preview: Option<Preview>,
+    /// Pointer position along the main axis in resting coordinates.
+    cursor: f32,
+    hover: Option<usize>,
+    inside: bool,
+    zoom: Spring,
+    /// 0 = shown, 1 = hidden behind the screen edge.
+    slide: Spring,
+    last: f64,
+    /// Window is in its enlarged (magnified) geometry.
+    big: bool,
+    fullscreen: bool,
+    foreground: isize,
+    attention: HashSet<isize>,
+    press: Option<(i32, i32, usize)>,
+    dragging: Option<usize>,
+    frames: Vec<f64>,
+    shell_msg: u32,
+    launching: HashMap<usize, f64>,
+    fg_hook: Option<HWINEVENTHOOK>,
+}
+
+thread_local!(static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) });
+thread_local!(static HWND_: RefCell<isize> = const { RefCell::new(0) });
+
+fn with<T>(f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
+    DOCK.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    // Only top-level windows themselves matter; this runs on our thread via the message queue.
+    if obj != OBJID_WINDOW.0 || h.0.is_null() {
+        return;
+    }
+    let d = HWND(HWND_.with_borrow(|h| *h) as _);
+    // SAFETY: own window; read-only query.
+    unsafe {
+        let structural = (EVENT_OBJECT_CREATE..=EVENT_OBJECT_HIDE).contains(&e) || e == EVENT_OBJECT_NAMECHANGE;
+        if structural && e != EVENT_OBJECT_DESTROY && GetAncestor(h, GA_ROOT) != h {
+            return;
+        }
+        let _ = PostMessageW(Some(d), WM_EVENT, WPARAM(e as usize), LPARAM(h.0 as isize));
+    }
+}
+
+impl Dock {
+    fn kinds(&self) -> Vec<bool> {
+        let pinned = self.items.iter().filter(|i| i.pinned).count();
+        let mut v: Vec<bool> = vec![true; self.items.len()];
+        if pinned > 0 && pinned < v.len() {
+            v.insert(pinned, false);
+        }
+        v
+    }
+    /// Maps a layout cell to an item index, skipping the separator.
+    fn item_of(&self, cell: usize) -> Option<usize> {
+        let pinned = self.items.iter().filter(|i| i.pinned).count();
+        if pinned == 0 || pinned == self.items.len() || cell < pinned {
+            (cell < self.items.len()).then_some(cell)
+        } else {
+            cell.checked_sub(1).filter(|_| cell > pinned)
+        }
+    }
+    fn cell_of(&self, item: usize) -> usize {
+        let pinned = self.items.iter().filter(|i| i.pinned).count();
+        item + usize::from(pinned > 0 && pinned < self.items.len() && item >= pinned)
+    }
+    fn edge(&self) -> Edge {
+        self.look.ap.dock_edge
+    }
+    fn work(&self) -> RECT {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: primary monitor always exists.
+        unsafe {
+            let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetMonitorInfoW(m, &mut mi);
+        }
+        mi.rcWork
+    }
+    fn base(&self) -> f32 {
+        let w = self.work();
+        let room = match self.edge() {
+            Edge::Bottom => (w.right - w.left) as f32 / self.scale,
+            _ => (w.bottom - w.top) as f32 / self.scale,
+        } * 0.82;
+        layout::fit(&self.kinds(), self.look.ap.dock_size, room - 60.0)
+    }
+    fn thickness(&self) -> f32 {
+        self.base() + 2.0 * PAD + 4.0
+    }
+    /// Room beyond the panel for magnified icons and the label.
+    fn overflow(&self) -> f32 {
+        self.base() * (self.look.ap.dock_zoom - 1.0) + LABEL
+    }
+
+    /// Window size along (main, cross), logical.
+    fn extent(&self, big: bool) -> (f32, f32) {
+        let k = self.kinds();
+        let len = if big {
+            layout::max_length(&k, self.base(), self.look.ap.dock_zoom) + 120.0
+        } else {
+            layout::rest_length(&k, self.base())
+        };
+        (len + 2.0 * M, self.thickness() + M + EDGE_GAP + if big { self.overflow() } else { M })
+    }
+
+    /// Applies the geometry for the current state, including the slide offset.
+    fn place(&mut self) -> Result<()> {
+        let (main, cross) = self.extent(self.big);
+        let (main, cross) = ((main * self.scale).round() as i32, (cross * self.scale).round() as i32);
+        let r = self.work();
+        let off = (self.slide.x * (cross as f32 - 3.0)).round() as i32;
+        let (w, h) = if self.edge() == Edge::Bottom { (main, cross) } else { (cross, main) };
+        let (x, y) = match self.edge() {
+            Edge::Bottom => ((r.left + r.right - w) / 2, r.bottom - h + off),
+            Edge::Left => (r.left - off, (r.top + r.bottom - h) / 2),
+            Edge::Right => (r.right - w + off, (r.top + r.bottom - h) / 2),
+        };
+        if self.panel.size() != (w as u32, h as u32) {
+            self.panel.resize(w as u32, h as u32)?;
+        }
+        // SAFETY: own window.
+        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)? };
+        self.panel.moved()
+    }
+
+    /// Logical main-axis offset of the resting panel start inside the window.
+    fn origin(&self) -> f32 {
+        let rl = layout::rest_length(&self.kinds(), self.base());
+        (self.extent(self.big).0 - rl) / 2.0
+    }
+    /// Main-axis coordinate and distance from the screen edge of a client point.
+    fn axes(&self, x: i32, y: i32) -> (f32, f32) {
+        let (w, h) = self.panel.size();
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        match self.edge() {
+            Edge::Bottom => (x - self.origin(), h as f32 / self.scale - y),
+            Edge::Left => (y - self.origin(), x),
+            Edge::Right => (y - self.origin(), w as f32 / self.scale - x),
+        }
+    }
+    fn cells(&self) -> (Vec<Cell>, f32, f32) {
+        layout::layout(&self.kinds(), self.base(), self.look.ap.dock_zoom, self.cursor, self.zoom.x.clamp(0.0, 1.1))
+    }
+    /// Rectangle from main centre, distance from edge (near side), and size along both axes.
+    fn to_rect(
+        &self,
+        at: f32,
+        near: f32,
+        len: f32,
+        depth: f32,
+    ) -> windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+        let (w, h) = self.panel.size();
+        let (w, h) = (w as f32 / self.scale, h as f32 / self.scale);
+        let m = self.origin() + at;
+        match self.edge() {
+            Edge::Bottom => rect(m - len / 2.0, h - near - depth, len, depth),
+            Edge::Left => rect(near, m - len / 2.0, depth, len),
+            Edge::Right => rect(w - near - depth, m - len / 2.0, depth, len),
+        }
+    }
+
+    fn dirty(&self) {
+        // SAFETY: own window.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+    fn animating(&self) -> bool {
+        !settled(&self.zoom) || !settled(&self.slide) || !self.launching.is_empty()
+    }
+
+    fn paint(&mut self) {
+        let now = qpc();
+        let dt = (now - self.last).clamp(0.0, 0.05) as f32;
+        self.last = now;
+        self.launching.retain(|_, t| now - *t < 1.6);
+        if !settled(&self.slide) {
+            self.slide.step(dt);
+            if settled(&self.slide) {
+                self.slide.x = self.slide.target;
+            }
+            let _ = self.place();
+        }
+        if !settled(&self.zoom) {
+            self.zoom.step(dt);
+            if settled(&self.zoom) {
+                self.zoom.x = self.zoom.target;
+                // Fully relaxed: give the area above the dock back to other windows.
+                if self.zoom.target == 0.0 && self.big && !self.inside {
+                    self.big = false;
+                    let _ = self.place();
+                }
+            }
+        }
+        if self.draw(now).is_err() {
+            self.bitmaps.clear();
+            let (w, h) = self.panel.size();
+            if self.panel.recreate(w, h).and_then(|()| self.draw(now)).is_err() {
+                // SAFETY: ends our loop; the supervisor restarts us.
+                unsafe { PostQuitMessage(2) };
+            }
+        }
+        self.frames.push(now);
+        if self.frames.len() > 20_000 {
+            self.frames.drain(..10_000);
+        }
+    }
+
+    fn draw(&mut self, now: f64) -> Result<()> {
+        let (cells, start, len) = self.cells();
+        let near = EDGE_GAP;
+        let pr = self.to_rect(start + len / 2.0, near, len, self.thickness());
+        let s = self.scale;
+        let shape = [pr.left * s, pr.top * s, (pr.right - pr.left) * s, (pr.bottom - pr.top) * s];
+        self.panel.set_rect(shape, self.look.ap.radius.min(self.thickness() / 2.0) * s);
+        // Request missing icons before drawing.
+        for i in &self.items {
+            if !self.bitmaps.contains_key(&i.target) && self.icons.request(&i.target) {
+                self.bitmaps.insert(i.target.clone(), None);
+            }
+        }
+        let dark = self.panel.backdrop_dark().unwrap_or(self.look.dark);
+        let fg = if dark { [1.0; 3] } else { [0.05, 0.05, 0.07] };
+        // (rect, bitmap, running, active, attention, name)
+        let mut draws = vec![];
+        let mut sep = None;
+        for (k, c) in cells.iter().enumerate() {
+            let Some(i) = self.item_of(k) else {
+                sep = Some(self.to_rect(c.at, near + PAD + 6.0, 1.0, self.base() - 12.0));
+                continue;
+            };
+            let it = &self.items[i];
+            let bounce = self
+                .launching
+                .get(&i)
+                .map_or(0.0, |t| ((now - t) * 7.0).sin().abs() as f32 * 14.0 * (1.6 - (now - t) as f32).max(0.0));
+            let r = self.to_rect(c.at, near + PAD + 2.0 + bounce, c.size, c.size);
+            let dot = self.to_rect(c.at, near + 4.0, 4.5, 4.5);
+            draws.push((
+                r,
+                self.bitmaps.get(&it.target).cloned().flatten(),
+                dot,
+                it.windows.len(),
+                it.windows.contains(&self.foreground),
+                it.windows.iter().any(|w| self.attention.contains(w)),
+                it.name.clone(),
+                self.hover == Some(i),
+                self.dragging == Some(i),
+            ));
+        }
+        let (look_accent, edge) = (self.look.accent, self.edge());
+        let show_label =
+            self.zoom.x > 0.4 && self.dragging.is_none() && !self.preview.as_ref().is_some_and(Preview::visible);
+        let (thick, text) = (self.thickness(), &mut self.text);
+        let (w, h) = self.panel.size();
+        let (lw, lh) = (w as f32 / s, h as f32 / s);
+        self.panel.render(|dc| {
+            // SAFETY: inside BeginDraw/EndDraw.
+            unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(s, s)) };
+            let mut c = Canvas { dc, text };
+            if let Some(r) = sep {
+                c.rrect(r, 0.5, fg, 0.28)?;
+            }
+            for (k, (r, bmp, dot, wins, active, attention, name, hover, drag)) in draws.iter().enumerate() {
+                match bmp {
+                    Some(b) => {
+                        let a = if *drag { 0.6 } else { 1.0 };
+                        // SAFETY: inside BeginDraw/EndDraw.
+                        unsafe { dc.DrawBitmap(b, Some(r), a, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
+                    }
+                    None => {
+                        let side = r.right - r.left;
+                        c.rrect(*r, side * 0.22, fg, 0.16)?;
+                        let first: String = name.chars().take(1).collect();
+                        c.label(50 + k as u64, Font::Search, &first, rect(r.left + side * 0.3, r.top, side, side), fg)?;
+                    }
+                }
+                if *wins > 0 {
+                    let col = if *attention {
+                        [1.0, 0.45, 0.1]
+                    } else if *active {
+                        look_accent
+                    } else {
+                        fg
+                    };
+                    let a = if *active || *attention { 1.0 } else { 0.75 };
+                    c.rrect(*dot, 2.25, col, a)?;
+                }
+                if *hover && show_label && !name.is_empty() {
+                    let l = c.text.layout(900, Font::Body, name, 400.0, 26.0)?;
+                    let mut m = Default::default();
+                    // SAFETY: out param.
+                    unsafe { l.GetMetrics(&mut m)? };
+                    let tw = m.width + 20.0;
+                    let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                    let lr = match edge {
+                        Edge::Bottom => rect(
+                            (cx - tw / 2.0).clamp(2.0, (lw - tw - 2.0).max(2.0)),
+                            (r.top - 34.0).max(0.0),
+                            tw,
+                            26.0,
+                        ),
+                        Edge::Left => rect((r.right + 10.0).min(lw - tw), cy - 13.0, tw, 26.0),
+                        Edge::Right => rect((r.left - 10.0 - tw).max(0.0), cy - 13.0, tw, 26.0),
+                    };
+                    c.rrect(lr, 8.0, [0.1, 0.1, 0.11], 0.88)?;
+                    c.label(900, Font::Body, name, rect(lr.left + 10.0, lr.top, 400.0, 26.0), [0.97; 3])?;
+                }
+            }
+            let _ = (thick, lh);
+            // SAFETY: as above.
+            unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
+            Ok(())
+        })
+    }
+
+    /// Rebuilds items from pins and live windows.
+    fn refresh(&mut self) {
+        let wins = self.tracker.windows();
+        let new = track::items(&self.pins, &wins, self.look.ap.dock_running, &self.items);
+        let live: HashSet<isize> = wins.iter().map(|w| w.hwnd).collect();
+        self.attention.retain(|w| live.contains(w));
+        let shape = |v: &[Item]| v.iter().map(|i| (i.target.clone(), i.pinned)).collect::<Vec<_>>();
+        let changed = shape(&new) != shape(&self.items);
+        for (k, i) in new.iter().enumerate() {
+            // A window arrived: stop the launch bounce.
+            if !i.windows.is_empty() {
+                self.launching.remove(&k);
+            }
+        }
+        self.items = new;
+        if changed {
+            self.hover = None;
+            self.launching.clear();
+            let _ = self.place();
+        }
+        self.update_visibility();
+        self.dirty();
+    }
+
+    /// Fullscreen and hide rules, evaluated on window events only.
+    fn update_visibility(&mut self) {
+        // SAFETY: read-only queries.
+        let (fg, r, mon, shell) = unsafe {
+            let f = GetForegroundWindow();
+            let mut r = RECT::default();
+            let _ = GetWindowRect(f, &mut r);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+            let mut b = [0u16; 64];
+            let n = GetClassNameW(f, &mut b);
+            let c = platform_windows::from_wide(&b[..n.max(0) as usize]);
+            (
+                f,
+                r,
+                mi.rcMonitor,
+                matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "VitrineDock" | "VitrineMenuBar" | ""),
+            )
+        };
+        let full = !shell
+            && !fg.0.is_null()
+            && r.left <= mon.left
+            && r.top <= mon.top
+            && r.right >= mon.right
+            && r.bottom >= mon.bottom;
+        if full != self.fullscreen {
+            self.fullscreen = full;
+            self.panel.set_paused(full);
+            // SAFETY: own window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+        }
+        let overlapped = || {
+            let w = self.work();
+            let (main, cross) = self.extent(false);
+            let (main, cross) = ((main * self.scale) as i32, (cross * self.scale) as i32);
+            let d = match self.edge() {
+                Edge::Bottom => RECT {
+                    left: (w.left + w.right - main) / 2,
+                    right: (w.left + w.right + main) / 2,
+                    top: w.bottom - cross,
+                    bottom: w.bottom,
+                },
+                Edge::Left => RECT {
+                    left: w.left,
+                    right: w.left + cross,
+                    top: (w.top + w.bottom - main) / 2,
+                    bottom: (w.top + w.bottom + main) / 2,
+                },
+                Edge::Right => RECT {
+                    left: w.right - cross,
+                    right: w.right,
+                    top: (w.top + w.bottom - main) / 2,
+                    bottom: (w.top + w.bottom + main) / 2,
+                },
+            };
+            !shell && glass_engine::capture::intersects(&r, &d)
+        };
+        let hide = !self.inside
+            && match self.look.ap.dock_hide {
+                Hide::Never => false,
+                Hide::Always => true,
+                Hide::Smart => overlapped(),
+            };
+        let t = if hide { 1.0 } else { 0.0 };
+        if self.slide.target != t {
+            self.slide.target = t;
+            self.last = qpc();
+            self.dirty();
+        }
+    }
+
+    /// Follows move/resize of the foreground window only (needed for smart hide).
+    fn follow(&mut self, h: HWND) {
+        if let Some(k) = self.fg_hook.take() {
+            // SAFETY: our hook.
+            unsafe {
+                let _ = UnhookWinEvent(k);
+            }
+        }
+        if self.look.ap.dock_hide != Hide::Smart {
+            return;
+        }
+        // SAFETY: out-of-context hook limited to one thread.
+        unsafe {
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(h, Some(&mut pid));
+            let k = SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(on_event),
+                pid,
+                tid,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            self.fg_hook = (!k.is_invalid()).then_some(k);
+        }
+    }
+
+    fn enter(&mut self) {
+        if self.inside {
+            return;
+        }
+        self.inside = true;
+        // SAFETY: own window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_LEAVE);
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                ..Default::default()
+            };
+            let _ = TrackMouseEvent(&mut t);
+        }
+        self.slide.target = 0.0;
+        self.last = qpc();
+        if !self.big {
+            self.big = true;
+            let _ = self.place();
+        }
+        self.zoom.target = 1.0;
+        self.dirty();
+    }
+    fn leave(&mut self) {
+        self.inside = false;
+        self.hover = None;
+        self.press = None;
+        self.dragging = None;
+        self.zoom.target = 0.0;
+        self.last = qpc();
+        if let Some(p) = &self.preview {
+            p.hide();
+        }
+        self.update_visibility();
+        self.dirty();
+    }
+
+    fn mouse(&mut self, x: i32, y: i32) {
+        let (m, d) = self.axes(x, y);
+        let (cells, start, len) = self.cells();
+        let on = m >= start - 2.0 && m <= start + len + 2.0;
+        let over_icon = layout::hit(&cells, m).is_some_and(|k| d <= EDGE_GAP + PAD + 2.0 + cells[k].size);
+        // The area above the panel belongs to the dock only where an enlarged icon really is.
+        if !on || (d > EDGE_GAP + self.thickness() && !over_icon) {
+            if self.inside && self.press.is_none() {
+                self.leave();
+            }
+            return;
+        }
+        self.enter();
+        let (m, _) = self.axes_now(m);
+        // The cursor is measured in resting coordinates, so scale through the current panel.
+        let rl = layout::rest_length(&self.kinds(), self.base());
+        let (_, start, len) = self.cells();
+        self.cursor = ((m - start) / len.max(1.0) * rl).clamp(0.0, rl);
+        let hit = layout::hit(&self.cells().0, m).and_then(|k| self.item_of(k));
+        if let Some((px, py, i)) = self.press
+            && self.dragging.is_none()
+            && ((px - x).abs() > 6 || (py - y).abs() > 6)
+            && self.items.get(i).is_some_and(|i| i.pinned)
+        {
+            self.dragging = Some(i);
+        }
+        if let (Some(from), Some(to)) = (self.dragging, hit)
+            && from != to
+            && self.items.get(to).is_some_and(|i| i.pinned)
+        {
+            self.items.swap(from, to);
+            self.pins.swap(from, to);
+            self.dragging = Some(to);
+        }
+        if hit != self.hover {
+            self.hover = hit;
+            if let Some(p) = &self.preview {
+                p.hide();
+            }
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), T_HOVER, 450, None);
+            }
+        }
+        self.dirty();
+    }
+    /// Re-evaluates the main coordinate after the window may have been resized by `enter`.
+    fn axes_now(&self, fallback: f32) -> (f32, f32) {
+        let mut p = POINT::default();
+        // SAFETY: own window.
+        unsafe {
+            if GetCursorPos(&mut p).is_err() || !ScreenToClient(self.hwnd, &mut p).as_bool() {
+                return (fallback, 0.0);
+            }
+        }
+        self.axes(p.x, p.y)
+    }
+
+    fn anchor(&self, i: usize, above: f32) -> POINT {
+        let c = self.cells().0[self.cell_of(i)];
+        let r = self.to_rect(c.at, EDGE_GAP + PAD + 2.0 + c.size + above, 0.0, 0.0);
+        let mut p = POINT { x: (r.left * self.scale) as i32, y: (r.top * self.scale) as i32 };
+        // SAFETY: own window.
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut p);
+        }
+        p
+    }
+
+    fn click(&mut self, i: usize, new_instance: bool) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        for w in &it.windows {
+            self.attention.remove(w);
+        }
+        if it.windows.is_empty() || new_instance {
+            self.launching.insert(i, qpc());
+            self.last = qpc();
+            shell::run(Action::Open, it.target);
+            self.dirty();
+            return;
+        }
+        // SAFETY: foreign windows, documented calls.
+        unsafe {
+            if it.windows.contains(&self.foreground) {
+                if it.windows.len() == 1 {
+                    let _ = ShowWindowAsync(HWND(self.foreground as _), SW_MINIMIZE);
+                    return;
+                }
+                // Cycle: the least recently used window of the group comes next.
+                activate(HWND(it.windows[it.windows.len() - 1] as _));
+            } else {
+                activate(HWND(it.windows[0] as _));
+            }
+        }
+    }
+
+    fn save_pins(&self) {
+        let c = Config { pins: Some(self.pins.clone()) };
+        if let Ok(b) = serde_json::to_vec_pretty(&c) {
+            let d = ui::appearance::data_dir();
+            let tmp = d.join("dock.tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, d.join("dock.json"));
+            }
+        }
+    }
+
+    fn restyle(&mut self) {
+        self.look = Look::current();
+        self.panel.restyle(self.look.params(Role::Icons), self.look.palette);
+        self.panel.set_shape(self.look.ap.radius, 8.0);
+        let h = HWND(self.foreground as _);
+        self.follow(h);
+        let _ = self.place();
+        self.refresh();
+    }
+}
+
+fn settled(s: &Spring) -> bool {
+    (s.x - s.target).abs() < 0.002 && s.v.abs() < 0.02
+}
+
+/// Brings a window of another process to the front.
+unsafe fn activate(h: HWND) {
+    // SAFETY: foreign window; async calls cannot hang on a frozen target.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(GetLastActivePopup(h));
+    }
+}
+
+/// Modal context menu; no borrow may be held.
+fn menu(h: HWND, i: Option<usize>) {
+    const NEW: usize = 1;
+    const PIN: usize = 2;
+    const CLOSE: usize = 3;
+    const SETTINGS: usize = 4;
+    const QUIT: usize = 5;
+    const FIRST: usize = 100;
+    let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
+    // SAFETY: menu destroyed; owner window is ours.
+    let id = unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        let add = |id: usize, s: &str| {
+            let w = wide(&s.replace('&', "&&"));
+            let _ = AppendMenuW(m, MF_STRING, id, PCWSTR(w.as_ptr()));
+        };
+        let line = || {
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        };
+        if let Some(it) = &it {
+            for (k, w) in it.windows.iter().take(12).enumerate() {
+                add(FIRST + k, &track::title(HWND(*w as _)));
+            }
+            if !it.windows.is_empty() {
+                line();
+            }
+            add(NEW, if it.windows.is_empty() { "Open" } else { "New window" });
+            add(PIN, if it.pinned { "Remove from Dock" } else { "Keep in Dock" });
+            if !it.windows.is_empty() {
+                add(CLOSE, if it.windows.len() == 1 { "Close window" } else { "Close all windows" });
+            }
+            line();
+        }
+        add(SETTINGS, "Appearance settings…");
+        add(QUIT, "Quit Dock");
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = SetForegroundWindow(h);
+        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, p.x, p.y, h, None);
+        let _ = DestroyMenu(m);
+        r.0 as usize
+    };
+    match (id, it, i) {
+        (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
+        // SAFETY: ends our loop.
+        (QUIT, ..) => unsafe { PostQuitMessage(0) },
+        (NEW, Some(_), Some(i)) => {
+            with(|d| d.click(i, true));
+        }
+        (PIN, Some(it), Some(i)) => {
+            with(|d| {
+                if it.pinned {
+                    d.pins.remove(i);
+                } else {
+                    d.pins.push(Pin { name: it.name, target: it.target, id: it.id });
+                }
+                d.save_pins();
+                d.refresh();
+            });
+        }
+        (CLOSE, Some(it), _) => {
+            for w in it.windows {
+                // SAFETY: polite close request, the app may still ask to save.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(w as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        (n, Some(it), _) if n >= FIRST => {
+            if let Some(w) = it.windows.get(n - FIRST) {
+                // SAFETY: see activate.
+                unsafe { activate(HWND(*w as _)) };
+            }
+        }
+        _ => {}
+    }
+    with(|d| {
+        if d.inside {
+            d.leave()
+        }
+    });
+}
+
+fn xy(l: LPARAM) -> (i32, i32) {
+    ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32)
+}
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_PAINT => {
+            with(Dock::paint);
+            // SAFETY: own window.
+            unsafe {
+                let _ = ValidateRect(Some(h), None);
+            }
+            with(|d| {
+                if d.animating() {
+                    d.panel.wait_frame();
+                    d.dirty();
+                }
+            });
+        }
+        WM_BG => {
+            with(|d| {
+                if d.panel.on_background(w.0).unwrap_or(true) && !d.animating() {
+                    d.dirty()
+                }
+            });
+        }
+        WM_ICON => {
+            with(|d| {
+                while let Ok(i) = d.icon_rx.try_recv() {
+                    if let Ok(b) = ui::bitmap(d.panel.d2d(), &i.px, i.size, i.size) {
+                        d.bitmaps.insert(i.target, Some(b));
+                    }
+                }
+                d.dirty();
+            });
+        }
+        WM_EVENT => {
+            let (e, src) = (w.0 as u32, HWND(l.0 as _));
+            with(|d| {
+                if e == EVENT_SYSTEM_FOREGROUND {
+                    d.foreground = l.0;
+                    d.attention.remove(&l.0);
+                    d.tracker.activated(src);
+                    d.follow(src);
+                }
+                // SAFETY: own window; restarting the timer debounces event bursts.
+                unsafe {
+                    let _ = SetTimer(Some(h), T_REFRESH, 60, None);
+                }
+            });
+        }
+        WM_TIMER => {
+            // SAFETY: one-shot timers of this window.
+            unsafe {
+                let _ = KillTimer(Some(h), w.0);
+            }
+            with(|d| match w.0 {
+                T_REFRESH => d.refresh(),
+                T_HOVER => {
+                    if let (Some(i), true, None, None) = (d.hover, d.inside, d.dragging, d.press)
+                        && let Some(it) = d.items.get(i)
+                        && !it.windows.is_empty()
+                    {
+                        let (p, wins, e) = (d.anchor(i, 10.0), it.windows.clone(), d.edge());
+                        if d.preview.is_none() {
+                            d.preview = Preview::new(h).ok();
+                        }
+                        if let Some(v) = &d.preview {
+                            v.show(h, &wins, p, e);
+                        }
+                        d.dirty();
+                    }
+                }
+                T_LEAVE => {
+                    let mut p = POINT::default();
+                    // SAFETY: pointer query.
+                    let over = unsafe {
+                        let _ = GetCursorPos(&mut p);
+                        WindowFromPoint(p)
+                    };
+                    let kept = over == h || d.preview.as_ref().is_some_and(|v| v.visible() && v.hwnd() == over);
+                    if !kept && d.inside {
+                        d.leave();
+                    }
+                }
+                _ => {}
+            });
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy(l);
+            with(|d| d.mouse(x, y));
+        }
+        // WM_MOUSELEAVE: grace period so the pointer can reach the preview.
+        0x02A3 => {
+            with(|d| {
+                // SAFETY: own window; tracking is one-shot and re-armed on the next enter.
+                unsafe {
+                    let _ = SetTimer(
+                        Some(h),
+                        T_LEAVE,
+                        if d.preview.as_ref().is_some_and(Preview::visible) { 250 } else { 15 },
+                        None,
+                    );
+                }
+            });
+        }
+        WM_PREVIEW_LEFT => unsafe {
+            // SAFETY: own window.
+            let _ = SetTimer(Some(h), T_LEAVE, 120, None);
+        },
+        WM_PREVIEW_CLICK => {
+            // SAFETY: see activate.
+            unsafe { activate(HWND(w.0 as _)) };
+            with(Dock::leave);
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = xy(l);
+            with(|d| {
+                d.mouse(x, y);
+                d.press = d.hover.map(|i| (x, y, i));
+                // SAFETY: own window.
+                unsafe { SetCapture(h) };
+            });
+        }
+        WM_LBUTTONUP => {
+            // SAFETY: own window.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            with(|d| {
+                if d.dragging.take().is_some() {
+                    d.save_pins();
+                } else if let Some((.., i)) = d.press
+                    && d.hover == Some(i)
+                {
+                    // SAFETY: key state query.
+                    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    d.click(i, shift);
+                }
+                d.press = None;
+                if let Some(p) = &d.preview {
+                    p.hide();
+                }
+                d.dirty();
+            });
+        }
+        WM_MBUTTONUP => {
+            with(|d| {
+                if let Some(i) = d.hover {
+                    d.click(i, true)
+                }
+            });
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = xy(l);
+            let i = with(|d| {
+                d.mouse(x, y);
+                if let Some(p) = &d.preview {
+                    p.hide();
+                }
+                d.hover
+            });
+            menu(h, i.flatten());
+        }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LOCATE => {
+            let p = with(|d| (w.0 < d.items.len()).then(|| d.anchor(w.0, -20.0))).flatten();
+            return LRESULT(p.map_or(0, |p| (p.x as isize & 0xFFFF) | (p.y as isize & 0xFFFF) << 16));
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            with(|d| {
+                // SAFETY: own window.
+                d.scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+                d.panel.reset_background();
+                d.restyle();
+            });
+        }
+        // The work area changed (taskbar, menu bar).
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {
+            with(|d| {
+                let _ = d.place();
+                d.refresh();
+            });
+        }
+        WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
+            with(|d| d.panel.reset_background());
+        }
+        WM_WTSSESSION_CHANGE => {
+            with(|d| match w.0 {
+                7 => d.panel.set_paused(true),
+                8 => d.panel.set_paused(d.fullscreen),
+                _ => {}
+            });
+        }
+        // SAFETY: ends our loop.
+        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        _ if m == ui::appearance::changed() => {
+            with(Dock::restyle);
+        }
+        _ => {
+            let flash = with(|d| {
+                // HSHELL_FLASH
+                if m == d.shell_msg && w.0 == 0x8006 {
+                    d.attention.insert(l.0);
+                    d.dirty();
+                    return true;
+                }
+                false
+            });
+            if flash != Some(true) {
+                // SAFETY: forwarding.
+                return unsafe { DefWindowProcW(h, m, w, l) };
+            }
+        }
+    }
+    LRESULT(0)
+}
+
+fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    // SAFETY: window, hooks and COM objects live on this thread.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _mutex = Handle(CreateMutexW(None, false, w!("Local\\VitrineDock"))?);
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        if args.iter().any(|a| a == "--quit") {
+            if let Some(o) = ui::appearance::find("VitrineDock") {
+                PostMessageW(Some(o), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            }
+            return Ok(());
+        }
+        if exists {
+            return Ok(());
+        }
+        let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
+        let dir = ui::appearance::data_dir();
+        std::fs::create_dir_all(&dir)?;
+        let cfg: Config =
+            std::fs::read(dir.join("dock.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let first = cfg.pins.is_none();
+        let pins = cfg.pins.unwrap_or_else(track::import_pins);
+        let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst,
+            lpszClassName: CLASS,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let hwnd =
+            CreateWindowExW(ex, CLASS, w!("Vitrine Dock"), WS_POPUP, 0, 0, 100, 100, None, None, Some(inst), None)?;
+        HWND_.set(hwnd.0 as isize);
+        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let look = Look::current();
+        let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
+        panel.set_shape(look.ap.radius, 8.0);
+        let (itx, icon_rx) = channel();
+        let raw = hwnd.0 as isize;
+        let icons = Icons::start((128.0 * scale) as i32, move |i| {
+            if itx.send(i).is_ok() {
+                let _ = PostMessageW(Some(HWND(raw as _)), WM_ICON, WPARAM(0), LPARAM(0));
+            }
+        });
+        let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
+        let _ = RegisterShellHookWindow(hwnd);
+        let hidden = look.ap.dock_hide == Hide::Always;
+        DOCK.set(Some(Dock {
+            hwnd,
+            panel,
+            look,
+            text: Text::new()?,
+            scale,
+            pins,
+            items: vec![],
+            tracker: Tracker::default(),
+            icons,
+            icon_rx,
+            bitmaps: HashMap::new(),
+            preview: None,
+            cursor: 0.0,
+            hover: None,
+            inside: false,
+            zoom: Spring::new(0.0, 22.0),
+            slide: Spring::new(if hidden { 1.0 } else { 0.0 }, 14.0),
+            last: qpc(),
+            big: false,
+            fullscreen: false,
+            foreground: GetForegroundWindow().0 as isize,
+            attention: HashSet::new(),
+            press: None,
+            dragging: None,
+            frames: vec![],
+            shell_msg,
+            launching: HashMap::new(),
+            fg_hook: None,
+        }));
+        with(|d| {
+            d.refresh();
+            let _ = d.place();
+            if first {
+                d.save_pins();
+            }
+        });
+        // The first desktop frame arrives asynchronously; give it a moment before showing.
+        pump_until(60.0, || false);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        with(|d| d.dirty());
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        let hooks: Vec<HWINEVENTHOOK> = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ]
+        .into_iter()
+        .map(|(a, b)| {
+            SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+        })
+        .collect();
+        with(|d| {
+            let h = HWND(d.foreground as _);
+            d.follow(h)
+        });
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            DispatchMessageW(&msg);
+        }
+        for k in hooks {
+            let _ = UnhookWinEvent(k);
+        }
+        if let Some(d) = DOCK.take() {
+            if let Some(p) = opt("--stats") {
+                let iv: Vec<f64> = d.frames.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
+                std::fs::write(
+                    p,
+                    serde_json::to_string(&serde_json::json!({"intervals_ms": iv, "items": d.items.len()}))?,
+                )?;
+            }
+            drop(d);
+        }
+        let _ = DestroyWindow(hwnd);
+        if msg.wParam.0 == 2 { Err("graphics device lost".into()) } else { Ok(()) }
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("dock: {e}");
+        std::process::exit(1);
+    }
+}

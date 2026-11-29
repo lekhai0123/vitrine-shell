@@ -7,7 +7,7 @@ use glass_engine::panel::Panel;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use theme::{DARK, Preset, Spring, metrics};
+use theme::{Backend, GlassParams, Role, Spring, metrics};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::*;
@@ -60,7 +60,6 @@ pub struct Ui {
     text: Text,
     pub scale: f32,
     px: (u32, u32),
-    safe: bool,
     images: Images,
     cache: HashMap<ImageKey, Option<ID2D1Bitmap1>>,
     /// Insertion order for eviction, with byte sizes.
@@ -80,22 +79,19 @@ impl Ui {
         w: u32,
         h: u32,
         scale: f32,
-        safe: bool,
         images: Images,
         place_tx: (Sender<Vec<Place>>, Wake),
     ) -> Result<Self> {
         let look = Look::current();
         // Glass is limited to the sidebar and uses the cached wallpaper: no capture for a window
         // that stays open all day, and it remains visible in screenshots.
-        let preset = if safe { Preset::NoEffects } else { Preset::Performance };
-        let panel = Panel::new(hwnd, w.max(1), h.max(1), look.params(preset), look.palette, WM_BG)?;
+        let panel = Panel::new(hwnd, w.max(1), h.max(1), sidebar(&look), look.palette, WM_BG)?;
         let mut me = Self {
             panel: Some(panel),
             look,
             text: Text::new()?,
             scale,
             px: (w, h),
-            safe,
             images,
             cache: HashMap::new(),
             lru: Default::default(),
@@ -117,7 +113,7 @@ impl Ui {
         }
     }
     pub fn dark(&self) -> bool {
-        self.look.palette.text == DARK.text
+        self.look.dark
     }
     pub fn resize(&mut self, w: u32, h: u32) {
         if self.px == (w, h) {
@@ -147,8 +143,7 @@ impl Ui {
     }
     pub fn restyle(&mut self, _: HWND) {
         self.look = Look::current();
-        let preset = if self.safe { Preset::NoEffects } else { Preset::Performance };
-        let params = self.look.params(preset);
+        let params = sidebar(&self.look);
         if let Some(p) = &mut self.panel {
             p.restyle(params, self.look.palette);
             p.reset_background();
@@ -325,6 +320,16 @@ impl Ui {
     }
 }
 
+/// Sidebar glass always uses the cached wallpaper, whatever the preset captures elsewhere.
+fn sidebar(l: &Look) -> GlassParams {
+    let p = l.params(Role::Text);
+    GlassParams {
+        backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper },
+        refraction_px: 0.0,
+        ..p
+    }
+}
+
 fn tab_width(n: usize, w: f32) -> f32 {
     ((w - SIDE - 40.0) / n.max(1) as f32).clamp(60.0, 220.0)
 }
@@ -410,7 +415,7 @@ fn draw(s: &mut Win) -> Result<()> {
         _ => None,
     };
     let mut crumbs = vec![];
-    let (scale, look, hot) = (s.ui.scale, s.ui.look, s.ui.hot.clone());
+    let (scale, look, hot) = (s.ui.scale, s.ui.look.clone(), s.ui.hot.clone());
     let dark = s.ui.dark();
     let bg = if dark { [0.12, 0.12, 0.13] } else { [1.0, 1.0, 1.0] };
     let chrome = if dark { [0.16, 0.16, 0.17] } else { [0.965, 0.965, 0.97] };
