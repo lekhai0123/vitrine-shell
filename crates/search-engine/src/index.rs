@@ -5,11 +5,12 @@
 //! Fold rows end with '\n', which folding removes from names, so one SIMD substring scan over the
 //! blob finds candidates for every row at once. Roots store their full path and parent ROOT.
 use crate::fold::fold_into;
-use crate::score::{Query, pieces, score, typo};
+use crate::score::{Query, pieces, score, typo, typo_tolerant};
 use memchr::memmem;
 use memmap2::Mmap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"VTRIDX02";
@@ -115,7 +116,8 @@ impl Index {
         let u = |at: usize| u64::from_le_bytes(map[at..at + 8].try_into().unwrap_or_default()) as usize;
         let (n, orig_len, fold_len, h) = (u(8), u(16), u(24), u(32) as u64);
         let arrays = n.checked_mul(12).and_then(|x| x.checked_add(8)).ok_or_else(|| corrupt("count"))?;
-        let want = HEADER.checked_add(arrays).and_then(|x| x.checked_add(orig_len)).and_then(|x| x.checked_add(fold_len));
+        let want =
+            HEADER.checked_add(arrays).and_then(|x| x.checked_add(orig_len)).and_then(|x| x.checked_add(fold_len));
         if want != Some(map.len()) {
             return Err(corrupt("length"));
         }
@@ -185,73 +187,118 @@ impl Index {
         chain.iter().rev().map(|i| self.name(*i)).collect()
     }
 
-    /// Visits each row containing `needle` once, in row order.
-    fn rows(&self, needle: &str, mut f: impl FnMut(usize) -> bool) {
-        let (blob, off) = (self.fold_bytes(), self.fold_off());
+    /// Visits each row of `range` containing `needle` once, in row order.
+    fn rows(&self, range: Range<usize>, needle: &str, mut f: impl FnMut(usize) -> bool) {
+        let off = self.fold_off();
+        let blob = &self.fold_bytes()[..off[range.end] as usize];
         let finder = memmem::Finder::new(needle);
-        let (mut at, mut row) = (0, 0);
+        let mut row = range.start;
+        let mut at = off[row] as usize;
         while let Some(p) = finder.find(&blob[at..]) {
             let pos = (at + p) as u32;
-            row += off[row..].partition_point(|o| *o <= pos) - 1;
+            row += off[row..range.end].partition_point(|o| *o <= pos) - 1;
             if !f(row) {
                 return;
             }
             row += 1;
-            if row >= self.n {
+            if row >= range.end {
                 return;
             }
             at = off[row] as usize;
         }
     }
 
-    /// Best `limit` rows, best first. `cancelled` is polled every few thousand candidates.
-    pub fn search(&self, q: &Query, limit: usize, cancelled: &dyn Fn() -> bool) -> Vec<Match> {
-        if q.is_empty() || self.n == 0 {
-            return vec![];
-        }
+    /// Runs `f` over equal row ranges, in parallel only when the index is large enough to pay for it.
+    fn spread(&self, limit: usize, f: impl Fn(Range<usize>, &mut Top) + Sync) -> Top {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let parts = if self.n < 100_000 { 1 } else { cores.div_ceil(2).min(4) };
         let mut top = Top::new(limit);
-        let mut seen = 0u32;
-        let accents = q.has_accents();
-        self.rows(q.needle(), |r| {
-            seen += 1;
-            if seen.is_multiple_of(4096) && cancelled() {
-                return false;
-            }
-            if let Some(mut s) = score(q, self.folded(r)) {
-                if accents && self.name(r as u32).to_lowercase().contains(&q.raw) {
-                    s += 150;
-                }
-                top.push(Match { score: s, id: r as u32 });
-            }
-            true
-        });
-        if top.v.is_empty() && !cancelled() {
-            self.typos(q, &mut top, cancelled);
+        if parts == 1 {
+            f(0..self.n, &mut top);
+            return top;
         }
-        top.finish()
+        let step = self.n.div_ceil(parts);
+        let f = &f;
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..parts)
+                .map(|i| {
+                    let r = i * step..((i + 1) * step).min(self.n);
+                    s.spawn(move || {
+                        let mut t = Top::new(limit);
+                        if !r.is_empty() {
+                            f(r, &mut t);
+                        }
+                        t
+                    })
+                })
+                .collect();
+            for h in hs {
+                if let Ok(t) = h.join() {
+                    t.v.into_iter().for_each(|m| top.push(m));
+                }
+            }
+        });
+        top
     }
 
-    fn typos(&self, q: &Query, top: &mut Top, cancelled: &dyn Fn() -> bool) {
-        let needle = q.needle();
-        if needle.chars().count() < 4 {
-            return;
+    /// Best `limit` rows, best first. `cancelled` is polled every few thousand candidates.
+    pub fn search(&self, q: &Query, limit: usize, cancelled: &(dyn Fn() -> bool + Sync)) -> Vec<Match> {
+        if q.is_empty() || self.n == 0 || limit == 0 {
+            return vec![];
         }
-        let mut done = std::collections::HashSet::new();
-        let mut seen = 0u32;
-        for p in pieces(needle) {
-            self.rows(&p, |r| {
+        let accents = q.has_accents();
+        let top = self.spread(limit, |range, top| {
+            let mut seen = 0u32;
+            self.rows(range, q.needle(), |r| {
                 seen += 1;
-                if seen.is_multiple_of(1024) && cancelled() {
+                if seen.is_multiple_of(4096) && cancelled() {
                     return false;
                 }
-                if done.insert(r)
-                    && let Some(s) = typo(q, self.folded(r))
-                {
+                if let Some(mut s) = score(q, self.folded(r)) {
+                    if accents && self.name(r as u32).to_lowercase().contains(&q.raw) {
+                        s += 150;
+                    }
                     top.push(Match { score: s, id: r as u32 });
                 }
                 true
             });
+        });
+        if !top.v.is_empty() || cancelled() {
+            return top.finish();
         }
+        self.typos(q, limit, cancelled).finish()
+    }
+
+    /// Single-edit search. Candidates come from the rarest requirement available: an exact token
+    /// (numbers, short words) if there is one, otherwise the pieces of the longest word.
+    fn typos(&self, q: &Query, limit: usize, cancelled: &(dyn Fn() -> bool + Sync)) -> Top {
+        let Some(word) = q.tokens.iter().filter(|t| typo_tolerant(t)).max_by_key(|t| t.len()) else {
+            return Top::new(limit);
+        };
+        let exact = q.tokens.iter().filter(|t| !typo_tolerant(t)).max_by_key(|t| t.len());
+        let needles = match exact {
+            Some(t) if t.len() >= 2 => vec![t.clone()],
+            _ => pieces(word),
+        };
+        self.spread(limit, |range, top| {
+            for (k, n) in needles.iter().enumerate() {
+                let mut seen = 0u32;
+                self.rows(range.clone(), n, |r| {
+                    seen += 1;
+                    if seen.is_multiple_of(1024) && cancelled() {
+                        return false;
+                    }
+                    let hay = self.folded(r);
+                    // Already visited through an earlier piece.
+                    if !needles[..k].iter().any(|p| hay.contains(p.as_str()))
+                        && let Some(s) = typo(q, hay)
+                    {
+                        top.push(Match { score: s, id: r as u32 });
+                    }
+                    true
+                });
+            }
+        })
     }
 }
 
@@ -365,6 +412,28 @@ mod tests {
         assert!(Index::open(&t.0).is_err());
         std::fs::write(&t.0, b"").unwrap();
         assert!(Index::open(&t.0).is_err());
+    }
+    #[test]
+    fn parallel_search_equals_naive_scan() {
+        let words = ["report", "archive", "báo cáo", "design"];
+        let names: Vec<String> = (0..150_000u32)
+            .map(|n| format!("{} {:06}", words[(n.wrapping_mul(2_654_435_761) >> 30) as usize], n))
+            .collect();
+        let (_t, i) = build("par", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        for q in ["report 0001", "bao cao", "000000", "149999", "archvie 0099"] {
+            let qq = Query::new(q);
+            let mut got: Vec<u32> = i.search(&qq, 200_000, &|| false).iter().map(|m| m.id).collect();
+            got.sort();
+            let naive = |f: fn(&Query, &str) -> Option<i32>| -> Vec<u32> {
+                (0..i.len()).filter(|r| f(&qq, i.folded(*r)).is_some()).map(|r| r as u32).collect()
+            };
+            let mut want = naive(score);
+            if want.is_empty() {
+                want = naive(typo);
+            }
+            assert!(!want.is_empty(), "{q}");
+            assert_eq!(got, want, "{q}");
+        }
     }
     #[test]
     fn limit_keeps_the_best() {

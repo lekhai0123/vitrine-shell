@@ -152,7 +152,10 @@ impl Engine {
     pub fn start(cfg: Config, dir: &Path, cb: impl Fn(Reply) + Send + Sync + 'static) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         let history = if cfg.history {
-            std::fs::read(dir.join("history.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+            std::fs::read(dir.join("history.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
         } else {
             HashMap::new()
         };
@@ -451,7 +454,10 @@ fn indexer(s: &Arc<Shared>) {
         // A damaged file is simply not used; the rebuild below replaces it.
         if let Ok(i) = Index::open(p) {
             set_index(s, Some(Arc::new(i)));
-            let age = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+            let age = std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| SystemTime::now().duration_since(t).ok());
             fresh = age.is_some_and(|a| a.as_secs() < s.cfg.max_age_s);
         }
     }
@@ -561,7 +567,12 @@ mod tests {
         loop {
             let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
             if r.generation == g {
-                return r.hits.into_iter().filter(|h| matches!(h.kind, Kind::File | Kind::Folder)).map(|h| h.title).collect();
+                return r
+                    .hits
+                    .into_iter()
+                    .filter(|h| matches!(h.kind, Kind::File | Kind::Folder))
+                    .map(|h| h.title)
+                    .collect();
             }
         }
     }

@@ -5,6 +5,8 @@ pub struct Edit {
     pub text: String,
     pub caret: usize,
     pub anchor: usize,
+    /// Range of the uncommitted IME composition, part of `text` so it is searched while typing.
+    pre: Option<(usize, usize)>,
 }
 
 impl Edit {
@@ -26,6 +28,27 @@ impl Edit {
         self.caret = a + clean.len();
         self.anchor = self.caret;
     }
+    pub fn composing(&self) -> Option<(usize, usize)> {
+        self.pre
+    }
+    /// Replaces the IME composition; empty text cancels it.
+    pub fn compose(&mut self, s: &str) {
+        if let Some((a, b)) = self.pre.take() {
+            self.remove(a, b);
+        }
+        if s.is_empty() {
+            return;
+        }
+        let a = self.selection().0;
+        self.insert(s);
+        if self.caret > a {
+            self.pre = Some((a, self.caret));
+        }
+    }
+    pub fn commit(&mut self, s: &str) {
+        self.compose(s);
+        self.pre = None;
+    }
     fn prev(&self, at: usize) -> usize {
         self.text[..at].char_indices().next_back().map_or(0, |c| c.0)
     }
@@ -37,6 +60,7 @@ impl Edit {
         t.rfind(char::is_whitespace).map_or(0, |i| self.next(i))
     }
     fn remove(&mut self, a: usize, b: usize) {
+        self.pre = None;
         self.text.replace_range(a..b, "");
         self.caret = a;
         self.anchor = a;
@@ -126,6 +150,25 @@ mod tests {
         e.insert("ệ");
         e.insert("t");
         assert_eq!(e.text, "tieng việt");
+    }
+    #[test]
+    fn ime_composition() {
+        let mut e = Edit::default();
+        e.insert("bao ");
+        for s in ["c", "ca", "cao", "cáo"] {
+            e.compose(s);
+        }
+        assert_eq!((e.text.as_str(), e.composing()), ("bao cáo", Some((4, "bao cáo".len()))));
+        e.commit("cáo");
+        assert_eq!((e.text.as_str(), e.composing()), ("bao cáo", None));
+        e.compose("x");
+        e.compose("");
+        assert_eq!(e.text, "bao cáo");
+        // Composition in the middle of the text.
+        e.home(false);
+        e.compose("đ");
+        e.commit("đã ");
+        assert_eq!(e.text, "đã bao cáo");
     }
     #[test]
     fn selection_ops() {

@@ -29,6 +29,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -102,6 +103,7 @@ struct App {
     generation: u64,
     parts: [Vec<Hit>; 2],
     arrived: [bool; 2],
+    waiting_first: bool,
     hits: Vec<Hit>,
     sel: usize,
     visible: bool,
@@ -123,6 +125,7 @@ struct Stats {
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 
 fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    // Re-entrant messages (for example WM_ACTIVATE while hiding) are dropped.
     APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
@@ -195,6 +198,10 @@ impl App {
                 let (xa, xb) = (hit_x(&l, &edit.text, a)?, hit_x(&l, &edit.text, b)?);
                 c.rrect(rect(area.left + xa - scroll, m + 16.0, xb - xa, 32.0), 3.0, look.accent, 0.35)?;
             }
+            if let Some((a, b)) = edit.composing() {
+                let (xa, xb) = (hit_x(&l, &edit.text, a)?, hit_x(&l, &edit.text, b)?);
+                c.rrect(rect(area.left + xa - scroll, m + 46.0, xb - xa, 1.0), 0.0, pal.text, 1.0)?;
+            }
             if edit.text.is_empty() {
                 c.label(3, Font::Search, "Search", area, pal.text)?;
             }
@@ -239,6 +246,7 @@ impl App {
 
     fn changed(&mut self) {
         self.generation = self.engine.query(&self.edit.text);
+        self.waiting_first = true;
         self.arrived = [false, !self.system_enabled()];
         self.parts = Default::default();
         if self.edit.text.trim().is_empty() {
@@ -262,7 +270,8 @@ impl App {
                 continue;
             }
             let k = usize::from(r.part == Part::System);
-            if !self.arrived[0] && !self.arrived[1] {
+            if self.waiting_first {
+                self.waiting_first = false;
                 self.stats.first_result_ms.push(r.latency_ms);
             }
             self.parts[k] = r.hits;
@@ -285,7 +294,9 @@ impl App {
 
     fn announce(&self) {
         match self.hits.get(self.sel) {
-            Some(h) => self.a11y.announce(&format!("{}, {}, {} of {}", h.title, h.subtitle, self.sel + 1, self.hits.len())),
+            Some(h) => {
+                self.a11y.announce(&format!("{}, {}, {} of {}", h.title, h.subtitle, self.sel + 1, self.hits.len()))
+            }
             None if !self.edit.text.trim().is_empty() => self.a11y.announce("No results"),
             None => {}
         }
@@ -400,7 +411,11 @@ impl App {
             VK_Q if ctrl => unsafe { PostQuitMessage(0) },
             _ => return false,
         }
-        if self.edit.text != before { self.changed() } else { self.draw() }
+        if self.edit.text != before {
+            self.changed()
+        } else {
+            self.draw()
+        }
         true
     }
 
@@ -422,7 +437,9 @@ fn footer(h: Option<&Hit>, e: &Engine, hotkey: &str) -> String {
     let st = e.status();
     let mut s = match h.map(|h| h.kind) {
         Some(Kind::Calc) => "Enter: copy result".to_string(),
-        Some(Kind::File | Kind::Folder) => "Enter: open   Ctrl+Enter: show in folder   Alt+Enter: properties   Ctrl+C: copy path".into(),
+        Some(Kind::File | Kind::Folder) => {
+            "Enter: open   Ctrl+Enter: show in folder   Alt+Enter: properties   Ctrl+C: copy path".into()
+        }
         Some(_) => "Enter: open".into(),
         None => format!("{hotkey} to toggle"),
     };
@@ -476,6 +493,20 @@ fn icon(
     }
     c.label(200 + i as u64, Font::Glyph, glyph, rect(r.left + 7.0, r.top, 30.0, 32.0), fg)?;
     Ok(())
+}
+
+fn ime(h: HWND, what: IME_COMPOSITION_STRING) -> String {
+    // SAFETY: two-call sizing; context released.
+    unsafe {
+        let c = ImmGetContext(h);
+        let n = ImmGetCompositionStringW(c, what, None, 0).max(0) as usize;
+        let mut b = vec![0u16; n / 2];
+        if n > 0 {
+            ImmGetCompositionStringW(c, what, Some(b.as_mut_ptr().cast()), n as u32);
+        }
+        let _ = ImmReleaseContext(h, c);
+        String::from_utf16_lossy(&b)
+    }
 }
 
 fn copy(h: HWND, s: &str) {
@@ -552,6 +583,31 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 if a.hits.iter().any(|x| new.contains(&x.target)) {
                     a.draw();
                 }
+            });
+        }
+        // We draw the composition ourselves, inline.
+        WM_IME_SETCONTEXT => {
+            // SAFETY: forwarding with the composition-window bit cleared.
+            return unsafe { DefWindowProcW(h, m, w, LPARAM(l.0 & !0x8000_0000)) };
+        }
+        WM_IME_STARTCOMPOSITION => {}
+        WM_IME_COMPOSITION => {
+            with(|a| {
+                let before = a.edit.text.clone();
+                if l.0 as u32 & GCS_RESULTSTR.0 != 0 {
+                    a.edit.commit(&ime(h, GCS_RESULTSTR));
+                }
+                if l.0 as u32 & GCS_COMPSTR.0 != 0 {
+                    a.edit.compose(&ime(h, GCS_COMPSTR));
+                }
+                if a.edit.text != before { a.changed() } else { a.draw() }
+            });
+        }
+        WM_IME_ENDCOMPOSITION => {
+            with(|a| {
+                let before = a.edit.text.clone();
+                a.edit.compose("");
+                if a.edit.text != before { a.changed() } else { a.draw() }
             });
         }
         WM_CHAR => {
@@ -714,7 +770,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if hotkey.is_none() {
             MessageBoxW(
                 None,
-                w!("None of the configured hotkeys could be registered. Edit search.json, or run search.exe again to open the panel."),
+                w!(
+                    "None of the configured hotkeys could be registered. Edit search.json, or run search.exe again to open the panel."
+                ),
                 w!("Vitrine Search"),
                 MB_ICONWARNING,
             );
@@ -736,6 +794,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             generation: 0,
             parts: Default::default(),
             arrived: [true; 2],
+            waiting_first: false,
             hits: vec![],
             sel: 0,
             visible: false,

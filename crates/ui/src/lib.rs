@@ -31,15 +31,19 @@ impl Look {
         let transparent = registry::dword(HKCU, P, "EnableTransparency") != Some(0);
         // ABGR.
         let a = registry::dword(HKCU, "Software\\Microsoft\\Windows\\DWM", "AccentColor").unwrap_or(0xFFD4_7800);
-        let accent = [a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF].map(|c| c as f32 / 255.0);
-        let (w, k) = ([1.0; 3], [0.0; 3]);
-        let on_accent = if theme::contrast(accent, w) >= theme::contrast(accent, k) { w } else { k };
-        Self {
-            palette: if light { LIGHT } else { DARK },
-            accent,
-            on_accent,
-            plain: !transparent || high_contrast(),
+        let mut accent = [a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF].map(|c| c as f32 / 255.0);
+        // Mid-tone accents are darkened until white text reaches AA; light ones keep black text.
+        while theme::luminance(accent) < 0.35 && theme::contrast(accent, [1.0; 3]) < 4.6 {
+            accent = accent.map(|c| c * 0.97);
         }
+        let (w, k) = ([1.0; 3], [0.0; 3]);
+        let on_accent = if theme::contrast(accent, w) >= 4.5 || theme::contrast(accent, w) >= theme::contrast(accent, k)
+        {
+            w
+        } else {
+            k
+        };
+        Self { palette: if light { LIGHT } else { DARK }, accent, on_accent, plain: !transparent || high_contrast() }
     }
     pub fn params(&self, p: Preset) -> GlassParams {
         let g = if self.plain { Preset::NoEffects.params() } else { p.params() };
@@ -179,10 +183,7 @@ pub fn bitmap(dc: &ID2D1DeviceContext, px: &[u8], w: u32, h: u32) -> Result<ID2D
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     assert!(px.len() >= (w * h * 4) as usize);
     let p = D2D1_BITMAP_PROPERTIES1 {
-        pixelFormat: D2D1_PIXEL_FORMAT {
-            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-        },
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
         dpiX: 96.0,
         dpiY: 96.0,
         ..Default::default()

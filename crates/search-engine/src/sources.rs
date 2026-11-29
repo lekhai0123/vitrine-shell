@@ -92,8 +92,7 @@ fn lit(s: &str) -> String {
 
 /// SQL for tokens; `contains` uses the word index, otherwise a substring scan of indexed names.
 pub fn sql(q: &Query, contains: bool) -> String {
-    // Windows Search is accent-sensitive for CONTAINS depending on the catalog setting, so send
-    // what the user typed and let local scoring decide the order.
+    // Measured here: CONTAINS ignores diacritics ("bao*" finds "Báo"), LIKE does not.
     let preds: Vec<String> = q
         .raw
         .split_whitespace()

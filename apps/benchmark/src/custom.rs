@@ -41,6 +41,19 @@ impl Out {
     }
 }
 
+const WORDS: [&str; 10] =
+    ["module", "icon", "vendor", "cache", "thư mục", "component", "kernel", "assets", "index", "layout"];
+
+fn catalog_items() -> Option<usize> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Search::*;
+    // SAFETY: COM initialised by the caller.
+    unsafe {
+        let m: ISearchManager = CoCreateInstance(&CSearchManager, None, CLSCTX_ALL).ok()?;
+        usize::try_from(m.GetCatalog(w!("SystemIndex")).ok()?.NumberOfItems().ok()?).ok()
+    }
+}
+
 /// User-visible query text for each native SQL case.
 fn text(case: &str) -> &'static str {
     match case {
@@ -84,9 +97,37 @@ fn index(o: &Opts, dir: &Path, names: &[String], state: &Path, out: &mut Out) ->
         }
         out.add(case, "duration", "s", v, &format!("{} files, warm file cache, crawl + write + fsync", names.len()));
     }
+    // Same population as the native side: pad with unrelated names up to the live catalog size.
+    let total = catalog_items().unwrap_or(400_000).max(names.len());
+    let (mut b, _) = crawl(&scope, false, &AtomicBool::new(false)).ok_or("stopped")?;
+    let filler = b.push("C:\\filler", ROOT, true).ok_or("builder full")?;
+    let mut r = crate::stats::Rng(o.seed ^ 0xF111);
+    while b.len() < total {
+        let (x, y) = (r.next(), r.below(WORDS.len()));
+        b.push(
+            &format!(
+                "{}_{}{:08x}.{}",
+                WORDS[y],
+                WORDS[r.below(WORDS.len())],
+                x as u32,
+                ["dll", "js", "png", "py"][x as usize % 4]
+            ),
+            filler,
+            false,
+        )
+        .ok_or("builder full")?;
+    }
+    println!("custom index population: {total} (live Windows Search catalog size)");
+    b.write(&file)?;
     let idx = Index::open(&file)?;
     let size = std::fs::metadata(&file)?.len() as f64 / 1048576.0;
-    out.add("index", "coverage", "ratio", vec![idx.len().saturating_sub(names.len().div_ceil(1000) + 1) as f64 / names.len() as f64], "entries minus directories / files");
+    let sample = names.len().min(1000);
+    let found = names
+        .iter()
+        .take(sample)
+        .filter(|n| idx.search(&Query::new(n), 1, &|| false).first().is_some_and(|m| idx.name(m.id) == n.as_str()));
+    let cover = found.count() as f64 / sample as f64;
+    out.add("index", "coverage", "ratio", vec![cover], &format!("share of {sample} names found by exact query"));
     out.add("index", "storage", "MiB", vec![size], "memory-mapped file");
     for (case, _, truth) in queries() {
         let q = Query::new(text(case));
@@ -103,7 +144,7 @@ fn index(o: &Opts, dir: &Path, names: &[String], state: &Path, out: &mut Out) ->
         }
         let hit = expect.iter().filter(|e| got.contains(**e)).count();
         let note = format!(
-            "filename query, local index, complete result set with names; expected {}, correct {hit}, extra {} (tokens match anywhere, so extras are legitimate fuzzy supersets)",
+            "filename query, local index of {total} entries, complete result set with names; expected {}, correct {hit}, extra {} (tokens match anywhere, so extras are legitimate fuzzy supersets)",
             expect.len(),
             got.len() - hit
         );
@@ -120,7 +161,13 @@ fn index(o: &Opts, dir: &Path, names: &[String], state: &Path, out: &mut Out) ->
         lat.push(ms_since(t));
     }
     let want = names.iter().filter(|n| n.contains("design") && n.contains("archive")).count();
-    out.add("fuzzy", "complete_result_latency", "ms", lat, &format!("one transposition; {n} results, {want} intended"));
+    out.add(
+        "fuzzy",
+        "complete_result_latency",
+        "ms",
+        lat,
+        &format!("one transposition, index of {total}; {n} results, {want} intended"),
+    );
     out.add("fuzzy", "recall", "ratio", vec![n.min(want) as f64 / want.max(1) as f64], "result count / intended count");
     Ok(())
 }
@@ -154,7 +201,13 @@ fn engine(o: &Opts, dir: &Path, names: &[String], state: &Path, out: &mut Out) -
                 }
             }
         }
-        out.add(case, "engine_first_results", "ms", v, "query() to reply callback: calculator, apps, settings, index, top 40, existence verified on disk");
+        out.add(
+            case,
+            "engine_first_results",
+            "ms",
+            v,
+            "query() to reply callback: calculator, apps, settings, index, top 40, existence verified on disk",
+        );
     }
     // Rapid typing: 12 keystrokes, 5 ms apart; only the last must answer.
     let (mut v, mut replies) = (vec![], 0usize);
@@ -174,7 +227,13 @@ fn engine(o: &Opts, dir: &Path, names: &[String], state: &Path, out: &mut Out) -
             }
         }
     }
-    out.add("rapid-typing", "last_query_latency", "ms", v, &format!("12 keystrokes 5 ms apart; {replies} replies over {} bursts", o.iterations));
+    out.add(
+        "rapid-typing",
+        "last_query_latency",
+        "ms",
+        v,
+        &format!("12 keystrokes 5 ms apart; {replies} replies over {} bursts", o.iterations),
+    );
     // Freshness: file creation to first query that returns it.
     let mut v = vec![];
     for i in 0..o.iterations.min(30) {
@@ -222,7 +281,13 @@ fn scale(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
         let idx = Index::open(&f)?;
         out.add(&case, "open_and_verify", "ms", vec![ms_since(t)], "checksum over the whole file; single observation");
         out.add(&case, "storage", "MiB", vec![idx.file_size() as f64 / 1048576.0], "");
-        for (name, q) in [("rare", "archive 0000001"), ("common", "vtrb"), ("vietnamese", "bao cao"), ("none", "zzqx"), ("typo", "archvie 0000001")] {
+        for (name, q) in [
+            ("rare", "archive 0000001"),
+            ("common", "vtrb"),
+            ("vietnamese", "bao cao"),
+            ("none", "zzqx"),
+            ("typo", "archvie 0000001"),
+        ] {
             let q = Query::new(q);
             let mut v = vec![];
             for _ in 0..o.iterations {
@@ -235,7 +300,13 @@ fn scale(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
         if let (Some(a), Some(b)) = (before, sample_process(std::process::id()))
             && let (Some(x), Some(y)) = (a.private_bytes, b.private_bytes)
         {
-            out.add(&case, "private_bytes_delta", "MiB", vec![(y as f64 - x as f64) / 1048576.0], "harness process; mapped pages are not private");
+            out.add(
+                &case,
+                "private_bytes_delta",
+                "MiB",
+                vec![(y as f64 - x as f64) / 1048576.0],
+                "harness process; mapped pages are not private",
+            );
         }
     }
     Ok(())
@@ -287,11 +358,23 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
         if !found {
             return Err("search window not found".into());
         }
-        out.add("ui", "process_start_to_window", "ms", vec![ms_since(t)], "process-cold, warm OS cache; single observation");
+        out.add(
+            "ui",
+            "process_start_to_window",
+            "ms",
+            vec![ms_since(t)],
+            "process-cold, warm OS cache; single observation",
+        );
         std::thread::sleep(Duration::from_secs(3));
         let pid = child.id();
         let mem = |p: u32| sample_process(p).and_then(|s| s.private_working_set).map(|x| x as f64 / 1048576.0);
-        out.add("ui", "private_ws_hidden_before_use", "MiB", mem(pid).into_iter().collect(), "Windows Search runs in its own service and is not included");
+        out.add(
+            "ui",
+            "private_ws_hidden_before_use",
+            "MiB",
+            mem(pid).into_iter().collect(),
+            "Windows Search runs in its own service and is not included",
+        );
         let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_F11];
         let (mut vis, mut fails) = (vec![], 0);
         for _ in 0..o.iterations.max(30) {
@@ -313,9 +396,21 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
             pump_until(2000.0, || !unsafe { IsWindowVisible(hwnd) }.as_bool());
             std::thread::sleep(Duration::from_millis(80));
         }
-        out.add("ui", "key_to_visible", "ms", vis, &format!("SendInput to IsWindowVisible, about 1 ms polling, software-estimated; failures {fails}"));
+        out.add(
+            "ui",
+            "key_to_visible",
+            "ms",
+            vis,
+            &format!("SendInput to IsWindowVisible, about 1 ms polling, software-estimated; failures {fails}"),
+        );
         std::thread::sleep(Duration::from_secs(2));
-        out.add("ui", "private_ws_hidden_after_use", "MiB", mem(pid).into_iter().collect(), "after the activation loop, hidden");
+        out.add(
+            "ui",
+            "private_ws_hidden_after_use",
+            "MiB",
+            mem(pid).into_iter().collect(),
+            "after the activation loop, hidden",
+        );
         let a = sample_process(pid).ok_or("process gone")?;
         std::thread::sleep(Duration::from_secs(10));
         let b = sample_process(pid).ok_or("process gone")?;
@@ -341,8 +436,20 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
     r?;
     let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&stats)?)?;
     let arr = |k: &str| -> Vec<f64> { j[k].as_array().into_iter().flatten().filter_map(|x| x.as_f64()).collect() };
-    out.add("ui", "activation", "ms", arr("activation_ms"), "hotkey message to panel composed (DwmFlush), software-estimated");
-    out.add("ui", "keystroke_first_reply", "ms", arr("first_result_ms"), "engine-side latency of the first reply per query, real catalog");
+    out.add(
+        "ui",
+        "activation",
+        "ms",
+        arr("activation_ms"),
+        "hotkey message to panel composed (DwmFlush), software-estimated",
+    );
+    out.add(
+        "ui",
+        "keystroke_first_reply",
+        "ms",
+        arr("first_result_ms"),
+        "engine-side latency of the first reply per query, real catalog",
+    );
     out.add("ui", "keystroke_complete", "ms", arr("complete_ms"), "both backends replied, real Windows Search catalog");
     Ok(())
 }

@@ -1,10 +1,11 @@
 //! Minimal UI Automation provider: an edit field whose value is the query, plus notifications that
 //! announce the selected result. Results are not exposed as separate elements yet.
+#![allow(non_upper_case_globals)] // UIA constants are used as match patterns.
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_NOTIMPL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{BOOL, BSTR, ComObject, IUnknown, Interface, PCWSTR, Result, implement};
+use windows::core::{BOOL, BSTR, ComObject, ComObjectInterface, IUnknown, Interface, PCWSTR, Result, implement};
 
 #[derive(Default)]
 pub struct State {
@@ -22,7 +23,11 @@ impl IRawElementProviderSimple_Impl for Provider_Impl {
         Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
     }
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-        if id == UIA_ValuePatternId { self.to_interface::<IValueProvider>().cast() } else { Err(E_NOTIMPL.into()) }
+        if id == UIA_ValuePatternId {
+            ComObjectInterface::<IValueProvider>::as_interface_ref(self).to_owned().cast()
+        } else {
+            Err(E_NOTIMPL.into())
+        }
     }
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match id {

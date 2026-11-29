@@ -71,66 +71,85 @@ pub fn acronym(q: &Query, hay: &str) -> Option<i32> {
     if q.tokens.len() != 1 || q.folded.len() < 2 {
         return None;
     }
-    let initials: String = hay
-        .split(|c: char| !c.is_alphanumeric())
-        .filter_map(|w| w.chars().next())
-        .collect();
+    let initials: String = hay.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
     initials.starts_with(&q.folded).then(|| 500 - hay.len().min(100) as i32 / 2)
 }
 
-/// Optimal string alignment distance, abandoned above `max`.
+const MAX_WORD: usize = 32;
+
+/// Optimal string alignment distance, abandoned above `max`. Allocation free; long words never match.
 pub fn distance(a: &[char], b: &[char], max: usize) -> Option<usize> {
-    if a.len().abs_diff(b.len()) > max {
+    if a.len().abs_diff(b.len()) > max || a.len() >= MAX_WORD || b.len() >= MAX_WORD {
         return None;
     }
     let w = b.len() + 1;
-    let (mut p2, mut p1, mut cur) = (vec![0; w], (0..w).collect::<Vec<_>>(), vec![0; w]);
+    let mut rows = [[0u8; MAX_WORD + 1]; 3];
+    for (j, v) in rows[0].iter_mut().enumerate() {
+        *v = j as u8;
+    }
     for i in 1..=a.len() {
-        cur[0] = i;
-        let mut low = i;
+        let (p1, p2, cur) = ((i + 2) % 3, (i + 1) % 3, i % 3);
+        rows[cur][0] = i as u8;
+        let mut low = i as u8;
         for j in 1..w {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut v = (p1[j] + 1).min(cur[j - 1] + 1).min(p1[j - 1] + cost);
+            let cost = u8::from(a[i - 1] != b[j - 1]);
+            let mut v = (rows[p1][j] + 1).min(rows[cur][j - 1] + 1).min(rows[p1][j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                v = v.min(p2[j - 2] + 1);
+                v = v.min(rows[p2][j - 2] + 1);
             }
-            cur[j] = v;
+            rows[cur][j] = v;
             low = low.min(v);
         }
-        if low > max {
+        if low as usize > max {
             return None;
         }
-        std::mem::swap(&mut p2, &mut p1);
-        std::mem::swap(&mut p1, &mut cur);
     }
-    (p1[w - 1] <= max).then_some(p1[w - 1])
+    let d = rows[a.len() % 3][w - 1] as usize;
+    (d <= max).then_some(d)
 }
 
-/// One-typo tolerance per token of at least 4 letters; shorter tokens must match exactly.
+/// Typos are tolerated in words, not in numbers or short tokens.
+pub fn typo_tolerant(t: &str) -> bool {
+    t.chars().count() >= 4 && !t.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// One-typo tolerance per tolerant token; other tokens must occur exactly.
 pub fn typo(q: &Query, hay: &str) -> Option<i32> {
-    let words: Vec<Vec<char>> =
-        hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.chars().collect()).collect();
+    // Cheap rejections first: this runs for every candidate row.
+    if q.tokens.iter().any(|t| !typo_tolerant(t) && !hay.contains(t.as_str())) {
+        return None;
+    }
     let mut total = 0;
     for t in &q.tokens {
         if hay.contains(t.as_str()) {
             continue;
         }
-        let tc: Vec<char> = t.chars().collect();
-        if tc.len() < 4 {
+        let mut tc = ['\0'; MAX_WORD];
+        let mut n = 0;
+        for c in t.chars() {
+            if n == MAX_WORD {
+                return None;
+            }
+            tc[n] = c;
+            n += 1;
+        }
+        let tc = &tc[..n];
+        let close = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() + 1 >= n).any(|w| {
+            // Only the first n+1 letters matter: longer words are matched by prefix.
+            let mut wc = ['\0'; MAX_WORD];
+            let mut k = 0;
+            for c in w.chars().take((n + 1).min(MAX_WORD)) {
+                wc[k] = c;
+                k += 1;
+            }
+            (n - 1..=k).any(|len| len <= k && distance(tc, &wc[..len], 1).is_some())
+        });
+        if !close {
             return None;
         }
-        // Compare against the word and against word prefixes of similar length (typing in progress).
-        let d = words
-            .iter()
-            .flat_map(|w| {
-                let cut = (tc.len() + 1).min(w.len());
-                [&w[..], &w[..cut], &w[..tc.len().min(w.len())], &w[..(tc.len() - 1).min(w.len())]]
-            })
-            .filter_map(|w| distance(&tc, w, 1))
-            .min()?;
-        total += d;
+        total += 1;
     }
-    Some(250 - 50 * total as i32 - hay.len().min(120) as i32 / 2)
+    Some(250 - 50 * total - hay.len().min(120) as i32 / 2)
 }
 
 /// Pieces of which at least one survives any single edit (including a transposition).
@@ -156,8 +175,12 @@ mod tests {
     }
     #[test]
     fn ordering() {
-        let (exact, prefix, word, sub) =
-            (s("report", "report.txt"), s("report", "reporting.txt"), s("report", "my report.txt"), s("report", "xreport.txt"));
+        let (exact, prefix, word, sub) = (
+            s("report", "report.txt"),
+            s("report", "reporting.txt"),
+            s("report", "my report.txt"),
+            s("report", "xreport.txt"),
+        );
         assert!(exact > prefix && prefix > word && word > sub && sub.is_some());
         assert_eq!(s("report", "invoice"), None);
     }

@@ -27,7 +27,13 @@ impl Default for Scope {
         Self {
             roots: default_roots(),
             exclude_names: [
-                "$RECYCLE.BIN", "System Volume Information", ".git", "node_modules", "__pycache__", ".venv", ".toolchain",
+                "$RECYCLE.BIN",
+                "System Volume Information",
+                ".git",
+                "node_modules",
+                "__pycache__",
+                ".venv",
+                ".toolchain",
             ]
             .map(String::from)
             .to_vec(),
