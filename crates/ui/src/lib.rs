@@ -17,6 +17,7 @@ use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
@@ -35,6 +36,8 @@ pub struct Look {
     pub on_accent: Rgb,
     /// User disabled transparency or turned on high contrast.
     pub plain: bool,
+    /// On battery, and allowed to save it.
+    pub economical: bool,
 }
 
 impl Look {
@@ -62,11 +65,16 @@ impl Look {
             accent,
             on_accent: if white { [1.0; 3] } else { [0.0; 3] },
             plain: !transparent || high_contrast(),
+            economical: ap.save_battery && on_battery(),
             ap,
         }
     }
     pub fn params(&self, role: Role) -> GlassParams {
-        if self.plain { Preset::NoEffects.params() } else { self.ap.params(role) }
+        match (self.plain, self.economical) {
+            (true, _) => Preset::NoEffects.params(),
+            (_, true) => self.ap.params(role).economical(),
+            _ => self.ap.params(role),
+        }
     }
     /// Palette for text on glass. Stable unless the user asked for it to follow the background.
     pub fn on_glass(&self, backdrop_dark: Option<bool>) -> Palette {
@@ -81,6 +89,12 @@ impl Look {
             _ => self.palette,
         }
     }
+}
+
+fn on_battery() -> bool {
+    let mut p = SYSTEM_POWER_STATUS::default();
+    // SAFETY: out pointer. Desktops report mains power.
+    unsafe { GetSystemPowerStatus(&mut p).is_ok() && p.ACLineStatus == 0 }
 }
 
 fn high_contrast() -> bool {

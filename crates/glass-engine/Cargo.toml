@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 windows.workspace = true
 theme.workspace = true
+platform-windows.workspace = true
 
 [build-dependencies]
 windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D"] }

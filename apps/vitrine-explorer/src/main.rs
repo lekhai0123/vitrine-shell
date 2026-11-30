@@ -1861,8 +1861,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    platform_windows::log::start("vitrine-explorer", ui::appearance::data_dir());
     if let Err(e) = run() {
-        eprintln!("vitrine-explorer: {e}");
-        std::process::exit(1);
+        platform_windows::log::fail(&e);
     }
 }

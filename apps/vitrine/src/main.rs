@@ -63,21 +63,6 @@ impl Part {
     }
 }
 
-fn log(s: &str) {
-    use std::io::Write;
-    let d = ui::appearance::data_dir();
-    let _ = std::fs::create_dir_all(&d);
-    let p = d.join("vitrine.log");
-    // Bounded: start over at 256 KiB.
-    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 << 10) {
-        let _ = std::fs::remove_file(&p);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(f, "{t} {s}");
-    }
-}
-
 fn stop_all(parts: &mut [Part]) {
     for p in parts.iter() {
         ui::appearance::launch(p.exe, &["--quit"]);
@@ -133,7 +118,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         // Emergency exit, independent of every component's message loop.
         let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
         let hotkey = RegisterHotKey(None, 1, keys, VK_Q.0 as u32).is_ok();
-        log(&format!("started, safe={safe}, emergency hotkey={hotkey}"));
+        platform_windows::log::write(&format!("started, safe={safe}, emergency hotkey={hotkey}"));
         loop {
             let mut handles = vec![quit.0];
             let mut who = vec![];
@@ -144,7 +129,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if who.is_empty() {
-                log("no component left");
+                platform_windows::log::write("no component left");
                 break;
             }
             let r = MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT).0 as usize;
@@ -158,7 +143,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     out |= m.message == WM_HOTKEY || m.message == WM_QUIT;
                 }
                 if out {
-                    log("emergency hotkey");
+                    platform_windows::log::write("emergency hotkey");
                     break;
                 }
                 continue;
@@ -169,26 +154,26 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             p.child = None;
             // Exit code 0 is the user's own choice.
             if code == Some(0) {
-                log(&format!("{} exited", p.exe));
+                platform_windows::log::write(&format!("{} exited", p.exe));
                 continue;
             }
             let v = p.policy.crashed(Instant::now());
-            log(&format!("{} crashed with {code:?}: {v:?}", p.exe));
+            platform_windows::log::write(&format!("{} crashed with {code:?}: {v:?}", p.exe));
             if v != Verdict::GiveUp {
                 std::thread::sleep(Duration::from_millis(400));
                 p.start(safe);
             }
         }
         stop_all(&mut parts);
-        log("stopped");
+        platform_windows::log::write("stopped");
     }
     Ok(())
 }
 
 fn main() {
+    platform_windows::log::start("vitrine", ui::appearance::data_dir());
     if let Err(e) = run() {
-        eprintln!("vitrine: {e}");
-        std::process::exit(1);
+        platform_windows::log::fail(&e);
     }
 }
 

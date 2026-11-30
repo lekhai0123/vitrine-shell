@@ -30,3 +30,17 @@ After a DirectComposition opacity animation, setting the same constant (0) as be
 parked panel came back fully opaque until the fade began (as long as the wait for a live background takes).
 `examples/fade.rs` now keeps the window on screen for 120 ms before the fade: 5 of 6 openings flashed before, 0 of 6 after.
 Closing no longer hands the focus back while another window is taking it, and switching between panels keeps it.
+
+## Hidden dock, hover, menu bar memory (2026-11-30, GTX 1080 Ti, 1080p60, machine idle, live glass Ultra)
+
+| Case | Before | After |
+|---|---|---|
+| Dock hidden, text moving behind it, 12 s | 17.2% of one core | 0.13% |
+| Dock shown, same motion | 18.8% | 19.0% (unchanged, the glass really redraws) |
+| Hover with motion behind, balanced, P95 / P99 (n≈620, two runs each) | 19.2, 19.0 / 20.3, 19.7 ms | 18.0, 18.1 / 18.9, 19.2 ms |
+| Hover with motion behind, ultra, P95 / P99, frames over 25 ms | 19.2, 19.0 / 20.2, 20.8 ms, 3 | 18.1, 18.0 / 19.3, 18.9 ms, 0 |
+
+Causes: the capture only paused for full-screen apps; the glass comparison and the luminance readback waited for the GPU on the
+UI thread during animations. The 27–32 ms hover P99 noted earlier did not reproduce with either build.
+Menu bar after 550 openings of Control Center: 54–57 threads, 678–689 handles, commit 158.4 → 160.6 MiB, of that 0.3 MiB in the
+last 200. No leak found; the first opening loads the graphics device (14 → 26 MiB). Search, 50 openings: stable.

@@ -100,6 +100,9 @@ struct Dock {
     zoom: Spring,
     /// 0 = shown, 1 = hidden behind the screen edge.
     slide: Spring,
+    /// The capture is paused; see `doze`.
+    asleep: bool,
+    locked: bool,
     last: f64,
     /// Input is accepted in the whole magnified area.
     big: bool,
@@ -461,6 +464,22 @@ impl Dock {
         !settled(&self.zoom) || !settled(&self.slide) || !self.launching.is_empty()
     }
 
+    /// Nobody sees the glass of a hidden dock, so its background is not captured.
+    fn doze(&mut self) {
+        let out = self.slide.target >= 1.0 && self.slide.x >= 1.0;
+        let sleep = self.locked || self.fullscreen || out;
+        if sleep == self.asleep {
+            return;
+        }
+        self.asleep = sleep;
+        if sleep {
+            self.panel.set_paused(true);
+        } else {
+            // A current background before the first visible pixel, but never a noticeable delay.
+            self.panel.resume(std::time::Duration::from_millis(60));
+        }
+    }
+
     fn paint(&mut self) {
         let now = qpc();
         let raw = now - self.last;
@@ -472,6 +491,7 @@ impl Dock {
             self.slide.step(dt);
             if settled(&self.slide) {
                 self.slide.x = self.slide.target;
+                self.doze();
             }
             self.clip();
         }
@@ -699,13 +719,14 @@ impl Dock {
             }
             if full {
                 self.panel.park();
-                self.panel.set_paused(true);
             } else {
                 let _ = self.place();
+                self.asleep = false;
                 self.panel.resume(std::time::Duration::from_millis(150));
                 let _ = self.draw(qpc());
                 self.panel.reveal();
             }
+            self.doze();
         }
         let overlapped = || {
             let w = self.work();
@@ -751,6 +772,7 @@ impl Dock {
         let t = if hide { 1.0 } else { 0.0 };
         if self.slide.target != t {
             self.slide.target = t;
+            self.doze();
             self.last = qpc();
             self.dirty();
         }
@@ -791,6 +813,7 @@ impl Dock {
             let _ = KillTimer(Some(self.hwnd), T_LEAVE);
         }
         self.slide.target = 0.0;
+        self.doze();
         self.last = qpc();
         self.check_trash();
         if !self.big {
@@ -1255,7 +1278,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         unsafe {
                             let _ = SetTimer(Some(h), T_SNIP, 400, None);
                         }
-                    } else if d.exposed.take().is_some() && !d.fullscreen {
+                    } else if d.exposed.take().is_some() {
                         d.panel.expose(false);
                     }
                 }
@@ -1446,6 +1469,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 d.restyle();
             });
         }
+        WM_POWERBROADCAST => {
+            with(|d| {
+                if w.0 as u32 == PBT_APMPOWERSTATUSCHANGE && Look::current().economical != d.look.economical {
+                    d.restyle();
+                }
+            });
+            return LRESULT(1);
+        }
         WM_GETOBJECT => {
             let a = with(|d| d.access.clone());
             match a.and_then(|a| a.get_object(w, l)) {
@@ -1506,8 +1537,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_WTSSESSION_CHANGE => {
             with(|d| match w.0 {
-                7 => d.panel.set_paused(true),
-                8 => d.panel.set_paused(d.fullscreen),
+                7 | 8 => {
+                    d.locked = w.0 == 7;
+                    d.doze();
+                }
                 _ => {}
             });
         }
@@ -1684,6 +1717,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             inside: false,
             zoom: Spring::new(0.0, 22.0),
             slide: Spring::new(if hidden { 1.0 } else { 0.0 }, 14.0),
+            asleep: false,
+            locked: false,
             last: qpc(),
             big: false,
             region: None,
@@ -1723,6 +1758,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.panel.resume(std::time::Duration::from_millis(150));
                 let _ = d.draw(qpc());
                 d.panel.reveal();
+                d.doze();
                 let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
             }
             d.dirty()
@@ -1779,8 +1815,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    platform_windows::log::start("dock", ui::appearance::data_dir());
     if let Err(e) = run() {
-        eprintln!("dock: {e}");
-        std::process::exit(1);
+        platform_windows::log::fail(&e);
     }
 }

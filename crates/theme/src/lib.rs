@@ -199,6 +199,8 @@ pub struct Appearance {
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
+    /// Cheaper live glass while running on battery.
+    pub save_battery: bool,
     /// Top left, top right, bottom left, bottom right.
     pub corners: [Corner; 4],
     pub shortcuts: bool,
@@ -233,6 +235,7 @@ impl Default for Appearance {
             dock_reserve: false,
             in_screenshots: true,
             replace_taskbar: false,
+            save_battery: true,
             corners: [Corner::None; 4],
             shortcuts: true,
             bar_reserve: true,
@@ -240,6 +243,13 @@ impl Default for Appearance {
             bar_system: false,
             today_system: true,
         }
+    }
+}
+
+impl GlassParams {
+    /// Same look, less work: the background follows at 24 fps at most, and the colour fringes' extra samples go.
+    pub fn economical(self) -> Self {
+        Self { background_fps: self.background_fps.min(24), chroma_px: 0.0, ..self }
     }
 }
 

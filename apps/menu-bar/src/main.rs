@@ -630,7 +630,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_POWERBROADCAST => {
-            with(|b| b.dirty());
+            with(|b| {
+                if w.0 as u32 == PBT_APMPOWERSTATUSCHANGE && Look::current().economical != b.look.economical {
+                    b.restyle();
+                }
+                b.dirty();
+            });
             return LRESULT(1);
         }
         WM_TIMECHANGE => {
@@ -742,8 +747,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    platform_windows::log::start("menu-bar", ui::appearance::data_dir());
     if let Err(e) = run() {
-        eprintln!("menu-bar: {e}");
-        std::process::exit(1);
+        platform_windows::log::fail(&e);
     }
 }

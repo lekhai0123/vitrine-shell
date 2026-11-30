@@ -1,4 +1,5 @@
 //! Thin, RAII-oriented helpers over Win32 shared by every crate.
+pub mod log;
 pub mod metrics;
 pub mod registry;
 pub mod window;

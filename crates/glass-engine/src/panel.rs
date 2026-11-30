@@ -37,6 +37,10 @@ pub struct Panel {
     blurred: bool,
     /// Keeps the last background while a screenshot is being taken.
     frozen: bool,
+    /// See `set_animating`.
+    animating: bool,
+    /// The owner asked for no capture; survives a restart of the backend and a screenshot.
+    paused: std::cell::Cell<bool>,
     /// Panel rectangle inside the window; default is the window minus the shadow margin.
     rect: Option<([f32; 4], f32)>,
     radius: f32,
@@ -76,6 +80,8 @@ impl Panel {
             unchanged: 0,
             blurred: false,
             frozen: false,
+            animating: false,
+            paused: false.into(),
             rect: None,
             radius: metrics::RADIUS_PANEL,
             shadow: metrics::SHADOW_SIGMA,
@@ -106,10 +112,12 @@ impl Panel {
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
         let (rect, radius, shadow, backdrop, solid) = (self.rect, self.radius, self.shadow, self.backdrop, self.solid);
-        let (band, frame) = (self.band, self.frame);
+        let (band, frame, paused) = (self.band, self.frame, self.paused.get());
+        platform_windows::log::write("drawing failed, graphics rebuilt");
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
         (self.rect, self.radius, self.shadow, self.backdrop, self.solid) = (rect, radius, shadow, backdrop, solid);
         (self.band, self.frame) = (band, frame);
+        self.set_paused(paused);
         self.moved()
     }
     /// Places the glass on a part of the window (a sidebar) instead of all of it.
@@ -149,11 +157,10 @@ impl Panel {
             let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY), &mut mi);
             self.monitor = mi.rcMonitor;
         }
-        while self.try_backend(self.active).is_err() {
-            match self.active.downgrade() {
-                Some(b) => self.active = b,
-                None => return,
-            }
+        while let Err(e) = self.try_backend(self.active) {
+            let Some(b) = self.active.downgrade() else { return };
+            platform_windows::log::write(&format!("background {:?} unavailable ({e}), using {b:?}", self.active));
+            self.active = b;
         }
     }
 
@@ -173,6 +180,7 @@ impl Panel {
                 SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE)?;
                 let r = self.region()?;
                 self.capture = Some(Capture::start(&self.gpu, self.hwnd, self.msg, r, self.params.background_fps)?);
+                self.set_paused(self.paused.get());
                 return Ok(());
             }
             // Not capturing, so the window may appear in the user's screenshots again.
@@ -215,11 +223,12 @@ impl Panel {
         let p = &self.params;
         self.glass.prepare((r.right - r.left) as u32, (r.bottom - r.top) as u32, p.blur_passes)?;
         self.glass.downsample(t, r.left as f32, r.top as f32, p)?;
-        let changed = self.glass.accept_if_changed()?;
+        // Both the comparison and the measurement wait for the GPU, up to several milliseconds.
+        let changed = self.animating || self.glass.accept_if_changed()?;
         // chain[0] was overwritten by the downsample either way.
         self.glass.upsample(p)?;
         let due = self.measured.is_none_or(|t| t.elapsed() >= self.measure_every);
-        if (changed && due) || self.luminance.is_none() {
+        if (changed && due && !self.animating) || self.luminance.is_none() {
             self.measured = Some(Instant::now());
             let l = self.glass.luminance()?;
             self.luminance = Some(l);
@@ -264,7 +273,9 @@ impl Panel {
         }
         self.frozen = on;
         if on {
-            self.set_paused(true);
+            if let Some(c) = &self.capture {
+                c.set_paused(true);
+            }
             // SAFETY: own window.
             unsafe {
                 let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
@@ -273,20 +284,25 @@ impl Panel {
             self.shown();
             self.surface.wait_frame();
             self.surface.wait_frame();
-            self.set_paused(false);
+            self.set_paused(self.paused.get());
         }
     }
 
     pub fn set_paused(&self, on: bool) {
+        self.paused.set(on);
         if let Some(c) = &self.capture {
-            c.set_paused(on);
+            c.set_paused(on || self.frozen);
         }
     }
     /// Resumes with a background from now, waiting for it up to `limit`. Call before showing the window.
     pub fn resume(&mut self, limit: Duration) {
         self.set_paused(false);
-        if let Some(c) = &self.capture {
-            c.wait_frame(limit);
+        if let Some(c) = &self.capture
+            && !c.wait_frame(limit)
+            && self.glass.ready()
+        {
+            // Late: start from the last picture, the new one follows as an ordinary update.
+            return;
         }
         self.blurred = false;
     }
@@ -316,7 +332,8 @@ impl Panel {
 
     /// While the surface itself animates, its own frames matter more than a fresh background: at full rate
     /// the two compete and frames drop.
-    pub fn set_animating(&self, on: bool) {
+    pub fn set_animating(&mut self, on: bool) {
+        self.animating = on;
         if let Some(c) = &self.capture {
             let fps = self.params.background_fps;
             c.shared.fps.store(if on { fps.min(20) } else { fps }, Relaxed);

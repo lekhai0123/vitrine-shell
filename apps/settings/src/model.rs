@@ -448,6 +448,19 @@ pub fn pages() -> Vec<Page> {
                     ],
                 ),
                 group(
+                    "Energy",
+                    vec![
+                        row(
+                            "Save battery",
+                            "Simpler live glass while unplugged",
+                            Kind::Toggle,
+                            |a| a.save_battery as u8 as f32,
+                            |a, v| a.save_battery = v > 0.5,
+                        )
+                        .when(needs_live),
+                    ],
+                ),
+                group(
                     "Recovery",
                     vec![
                         act("Windows taskbar", "If it ever stays hidden", "Bring Back", |a, _| {

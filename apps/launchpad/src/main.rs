@@ -555,9 +555,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    platform_windows::log::start("launchpad", ui::appearance::data_dir());
     if let Err(e) = run() {
-        eprintln!("launchpad: {e}");
-        std::process::exit(1);
+        platform_windows::log::fail(&e);
     }
 }
 
