@@ -109,6 +109,9 @@ impl Surface {
     pub fn set_opacity(&self, a: f32) -> Result<()> {
         // SAFETY: live composition objects.
         unsafe {
+            // After an animation the old constant still counts as current, so setting the same constant again
+            // does nothing and the animation's end value stays. A different value first replaces it.
+            self.effect.SetOpacity2(if a > 0.5 { 0.0 } else { 1.0 })?;
             self.effect.SetOpacity2(a)?;
             self.comp.0.Commit()
         }

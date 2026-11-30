@@ -23,3 +23,10 @@ Chỉ ghi thay đổi có số đo trước và sau, cùng máy. "Busy" = đo kh
 | Menu Bar, RAM (private WS) | Giữ texture hình nền chỉ để làm nền kính | 21–22 MiB | 14,4 MiB (panel đã đóng hoặc chưa mở) | Một lần đo |
 
 Ghi chú: ở hai dòng typo và AND, quy tắc khớp cũng đổi (token chứa chữ số phải khớp chính xác), nên không chỉ là tối ưu mã.
+
+## Panel flash on reopening
+
+After a DirectComposition opacity animation, setting the same constant (0) as before the animation did nothing, so a
+parked panel came back fully opaque until the fade began (as long as the wait for a live background takes).
+`examples/fade.rs` now keeps the window on screen for 120 ms before the fade: 5 of 6 openings flashed before, 0 of 6 after.
+Closing no longer hands the focus back while another window is taking it, and switching between panels keeps it.

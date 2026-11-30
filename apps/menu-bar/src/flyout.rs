@@ -173,17 +173,22 @@ impl Flyout {
         let visible = with(|s| s.open).unwrap_or(false);
         // Clicking the bar already closed an open panel by taking the focus away.
         let same = with(|s| s.kind == kind && s.closed.is_some_and(|t| t.elapsed().as_millis() < 250)).unwrap_or(false);
-        if visible {
+        if visible && with(|s| s.kind) == Some(kind) {
             hide(self.0);
-            if with(|s| s.kind) == Some(kind) {
-                return;
-            }
+            return;
+        }
+        if visible {
+            // Straight to the other panel: the focus stays here.
+            close(self.0);
         } else if same {
             return;
         }
         with(|s| {
             // SAFETY: plain query.
-            s.before = unsafe { GetForegroundWindow() }.0 as isize;
+            let front = unsafe { GetForegroundWindow() };
+            if front != s.hwnd {
+                s.before = front.0 as isize;
+            }
             s.open(kind, right, bottom, st);
         });
         // SAFETY: own window; a click on the bar grants foreground rights.
@@ -225,12 +230,25 @@ impl Drop for Flyout {
     }
 }
 
+/// Closes and returns the focus to where it was.
 fn hide(h: HWND) {
+    let back = close(h);
+    // SAFETY: plain queries; a vanished window only fails.
+    unsafe {
+        if back != 0 && GetForegroundWindow() == h {
+            let _ = SetForegroundWindow(HWND(back as _));
+        }
+    }
+}
+
+/// Closes without touching the focus, for when another window is just taking it: handing it back at that moment
+/// makes the other window lose and regain it.
+fn close(h: HWND) -> isize {
     // SAFETY: own window.
     unsafe {
         let _ = KillTimer(Some(h), T_TICK);
     }
-    let back = with(|s| {
+    with(|s| {
         if !std::mem::take(&mut s.open) {
             return 0;
         }
@@ -246,13 +264,7 @@ fn hide(h: HWND) {
         s.closed = Some(Instant::now());
         s.before
     })
-    .unwrap_or(0);
-    // SAFETY: plain queries; a vanished window only fails.
-    unsafe {
-        if back != 0 && GetForegroundWindow() == h {
-            let _ = SetForegroundWindow(HWND(back as _));
-        }
-    }
+    .unwrap_or(0)
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -795,7 +807,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 s.dirty();
             });
         }
-        WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => hide(h),
+        WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
+            close(h);
+        }
         WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => hide(h),
         WM_LBUTTONDOWN => {
             with(|s| {

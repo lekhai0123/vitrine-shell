@@ -375,14 +375,29 @@ impl App {
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let clicked = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) as u16 & 0x8001 != 0);
-            clicked && WindowFromPoint(p) != self.hwnd
+            let at = WindowFromPoint(p);
+            (clicked && at != self.hwnd).then(|| GetWindowLongPtrW(GetAncestor(at, GA_ROOT), GWL_EXSTYLE) as u32)
         };
-        if away {
-            self.hide();
+        match away {
+            // A click on the Dock or the menu bar takes no focus, so it goes back to where it was.
+            Some(ex) if ex & WS_EX_NOACTIVATE.0 != 0 => self.hide(),
+            Some(_) => self.close(),
+            None => {}
         }
     }
 
+    /// Closes and returns the focus to where it was.
     fn hide(&mut self) {
+        self.close();
+        // SAFETY: plain queries; a vanished window only fails.
+        unsafe {
+            if GetForegroundWindow() == self.hwnd {
+                let _ = SetForegroundWindow(HWND(self.before as _));
+            }
+        }
+    }
+    /// Closes without touching the focus: another window is just taking it.
+    fn close(&mut self) {
         self.visible = false;
         self.hidden_at = qpc();
         self.snip = None;
@@ -399,9 +414,6 @@ impl App {
             self.panel.park();
             self.panel.expose(false);
             self.panel.set_paused(true);
-            if GetForegroundWindow() == self.hwnd {
-                let _ = SetForegroundWindow(HWND(self.before as _));
-            }
         }
     }
 
@@ -600,7 +612,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
             with(|a| {
                 if a.visible {
-                    a.hide()
+                    a.close()
                 }
             });
         }

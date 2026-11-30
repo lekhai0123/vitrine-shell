@@ -85,6 +85,8 @@ fn main() -> Result<()> {
                 let p = p.as_mut().ok_or_else(Error::empty)?;
                 let f = SWP_NOSIZE | SWP_NOACTIVATE;
                 let _ = SetWindowPos(g, Some(HWND_TOPMOST), 650, 400, 0, 0, f);
+                // Like a wait for a live background: the window is on screen for several frames before the fade.
+                std::thread::sleep(Duration::from_millis(120));
                 p.resume(Duration::from_millis(150));
                 p.render(|_| Ok(()))?;
                 p.reveal();
