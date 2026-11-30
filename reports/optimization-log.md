@@ -44,3 +44,14 @@ Causes: the capture only paused for full-screen apps; the glass comparison and t
 UI thread during animations. The 27–32 ms hover P99 noted earlier did not reproduce with either build.
 Menu bar after 550 openings of Control Center: 54–57 threads, 678–689 handles, commit 158.4 → 160.6 MiB, of that 0.3 MiB in the
 last 200. No leak found; the first opening loads the graphics device (14 → 26 MiB). Search, 50 openings: stable.
+
+## Counting folder sizes (2026-11-30)
+
+| Case | 1 walker | 8 walkers |
+|---|---|---|
+| SSD, 8,455 files, cached | 128–159 ms | 37–45 ms |
+| HDD, 218,625 files, cached by Windows | 1,612 ms | 337 ms |
+| HDD, same folder, first time (partly cached) | not measured | 22,755 ms |
+
+The first count of a big folder on a hard disk is limited by the disk. Results of folders with 2,000 items or more are remembered
+(`sizes.json`) and shown as "≈" while counting again.

@@ -458,6 +458,16 @@ pub fn pages() -> Vec<Page> {
                     ],
                 ),
                 group(
+                    "Launchpad",
+                    vec![row(
+                        "Frequently used apps",
+                        "Counted on this computer only",
+                        Kind::Toggle,
+                        |a| a.launchpad_frequent as u8 as f32,
+                        |a, v| a.launchpad_frequent = v > 0.5,
+                    )],
+                ),
+                group(
                     "Energy",
                     vec![
                         row(

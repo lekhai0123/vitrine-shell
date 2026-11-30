@@ -21,6 +21,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -35,6 +36,8 @@ const WM_REPLY: u32 = WM_APP + 2;
 const WM_ICON: u32 = WM_APP + 3;
 const WM_TOGGLE: u32 = WM_APP + 4;
 const WM_SNIP: u32 = WM_APP + 5;
+/// WM_COPYDATA: opens with this text.
+const QUERY: usize = 0x5145;
 const WIDTH: f32 = 680.0;
 const FIELD: f32 = 64.0;
 const ROW: f32 = 48.0;
@@ -246,6 +249,15 @@ impl App {
         })
     }
 
+    /// Opens with a text, as if it had been typed.
+    fn ask(&mut self, q: &str) {
+        if !self.visible {
+            self.show(qpc());
+        }
+        self.edit.select_all();
+        self.edit.insert(q);
+        self.changed();
+    }
     fn changed(&mut self) {
         self.generation = self.engine.query(&self.edit.text);
         self.waiting_first = true;
@@ -654,6 +666,20 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 a.draw();
             });
         }
+        WM_COPYDATA => {
+            // SAFETY: the sender's data is valid for the duration of the message; length checked.
+            let text = unsafe {
+                let c = &*(l.0 as *const COPYDATASTRUCT);
+                (c.dwData == QUERY && c.cbData <= 4096 && !c.lpData.is_null()).then(|| {
+                    let s = std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2);
+                    platform_windows::from_wide(s)
+                })
+            };
+            if let Some(q) = text {
+                with(|a| a.ask(&q));
+                return LRESULT(1);
+            }
+        }
         // Lock = 7, unlock = 8.
         WM_WTSSESSION_CHANGE if w.0 == 7 => {
             with(App::hide);
@@ -682,6 +708,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let mut pid = 0;
             GetWindowThreadProcessId(other, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
+            if let Some(q) = opt("--query") {
+                let s = platform_windows::wide(&q);
+                let c = COPYDATASTRUCT { dwData: QUERY, cbData: (s.len() * 2) as u32, lpData: s.as_ptr() as *mut _ };
+                let (f, l) = (SMTO_ABORTIFHUNG, LPARAM(&raw const c as isize));
+                SendMessageTimeoutW(other, WM_COPYDATA, WPARAM(0), l, f, 2000, None);
+                return Ok(());
+            }
             PostMessageW(Some(other), if has("--quit") { WM_CLOSE } else { WM_TOGGLE }, WPARAM(0), LPARAM(0))?;
             return Ok(());
         }
@@ -792,8 +825,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             before: 0,
             snip: None,
         }));
-        if has("--show") {
-            let _ = PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0));
+        match opt("--query") {
+            Some(q) => {
+                with(|a| a.ask(&q));
+            }
+            None if has("--show") => {
+                let _ = PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0));
+            }
+            None => {}
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

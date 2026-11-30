@@ -13,3 +13,5 @@ glass-engine.workspace = true
 ui.workspace = true
 windows-numerics = "0.3"
 search-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true

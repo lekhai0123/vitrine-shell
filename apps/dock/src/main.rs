@@ -1546,6 +1546,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_WTSSESSION_CHANGE => {
             with(|d| match w.0 {
+                // A remote session took over or ended: everything chooses its glass again.
+                1..=4 => ui::appearance::announce(),
                 7 | 8 => {
                     d.locked = w.0 == 7;
                     d.doze();

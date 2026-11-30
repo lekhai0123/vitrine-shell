@@ -22,7 +22,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    GetSystemMetrics, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{Interface, PCWSTR, Result, w};
 
@@ -40,12 +40,18 @@ pub struct Look {
     pub plain: bool,
     /// On battery, and allowed to save it.
     pub economical: bool,
+    /// Shown through Remote Desktop.
+    pub remote: bool,
 }
 
 impl Look {
     pub fn current() -> Self {
         const P: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-        let ap = appearance::load();
+        let mut ap = appearance::load();
+        // The remote picture is a capture: live glass would be missing from it. The setting itself stays.
+        // SAFETY: plain query.
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        ap.in_screenshots |= remote;
         lang::set(ap.language);
         let dark = match ap.mode {
             ColorMode::Auto => registry::dword(HKCU, P, "AppsUseLightTheme") == Some(0),
@@ -69,6 +75,7 @@ impl Look {
             on_accent: if white { [1.0; 3] } else { [0.0; 3] },
             plain: !transparent || high_contrast(),
             economical: ap.save_battery && on_battery(),
+            remote,
             ap,
         }
     }
@@ -321,6 +328,19 @@ impl Canvas<'_> {
     }
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgb, a: f32) -> Result<()> {
         self.rrect(rect(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)), 0.0, c, a)
+    }
+    /// Centred text on as many lines as fit.
+    pub fn wrapped(&mut self, slot: u64, font: Font, s: &str, r: D2D_RECT_F, c: Rgb) -> Result<()> {
+        let l = self.text.layout(slot, font, s, r.right - r.left, r.bottom - r.top)?;
+        let b = self.brush(c, 1.0)?;
+        // SAFETY: the layout belongs to this slot; inside BeginDraw/EndDraw.
+        unsafe {
+            l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            self.dc.DrawTextLayout(point(r.left, r.top), &l, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        Ok(())
     }
     pub fn label(&mut self, slot: u64, font: Font, s: &str, r: D2D_RECT_F, c: Rgb) -> Result<IDWriteTextLayout> {
         let l = self.text.layout(slot, font, s, r.right - r.left, r.bottom - r.top)?;

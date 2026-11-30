@@ -96,6 +96,8 @@ dependencies = [
  "glass-engine",
  "platform-windows",
  "search-engine",
+ "serde",
+ "serde_json",
  "theme",
  "ui",
  "windows",

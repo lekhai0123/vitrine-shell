@@ -72,6 +72,11 @@ khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút 
 | Ctrl+Alt+A | Launchpad (gõ để lọc, chuột phải để ghim vào Dock) |
 | Ctrl+Alt+D | Hiện desktop |
 
+**Launchpad**: kéo icon lên nhau để tạo nhóm, kéo để đổi chỗ (kéo sát mép để sang trang), bấm tên nhóm để đổi tên. Link web, trợ giúp, file cấu hình
+không hiện trên lưới nhưng gõ vẫn tìm ra. Chuột phải: quyền quản trị, vị trí tệp, ẩn, gỡ. Không có app khớp thì Enter chuyển sang Search. Lưu ở `launchpad.json`.
+
+Control Center có nút **Hiện khi chia sẻ màn hình**; vào phiên Remote Desktop của Windows thì tự bật tạm (chưa thử phiên thật).
+
 Góc nóng đặt trong Settings > Corners, mặc định tắt. Phím tắt và góc nóng chỉ hoạt động khi Dock đang chạy.
 
 ### Explorer: Overview và hai khung

@@ -49,6 +49,8 @@ enum Act {
     Mic,
     Awake,
     Mode,
+    /// Live glass or the look captures can see.
+    Share,
     Open(&'static str),
     Launch(&'static str, &'static [&'static str]),
     Media(Cmd),
@@ -107,6 +109,14 @@ struct State {
     before: isize,
 }
 
+/// Whether there is a live glass that could hide.
+fn sharable(l: &Look) -> bool {
+    !l.plain && l.ap.preset.params().backend == theme::Backend::Dda
+}
+fn share_row(l: &Look) -> f32 {
+    if sharable(l) { 52.0 } else { 0.0 }
+}
+
 /// What screen readers hear for each control.
 fn spoken(s: &State, a: Act) -> String {
     let on = |v: bool| t(if v { "On" } else { "Off" });
@@ -119,6 +129,7 @@ fn spoken(s: &State, a: Act) -> String {
             format!("{}, {}", t("Microphone"), muted.map_or(t("No device"), |m| if m { t("Muted") } else { t("On") }))
         }
         Act::Awake => format!("{}, {}", t("Stay awake"), on(s.st.awake)),
+        Act::Share => format!("{}, {}", t("Visible when sharing"), on(s.look.ap.in_screenshots)),
         Act::Mode => {
             let m = match s.look.ap.mode {
                 ColorMode::Auto => "Auto",
@@ -530,7 +541,7 @@ impl State {
         match self.kind {
             Kind::Control => {
                 let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
-                PAD + 112.0 + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
+                PAD + 112.0 + share_row(&self.look) + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
             }
             Kind::Today => {
                 let usage = if self.look.ap.today_system { 130.0 } else { 0.0 };
@@ -668,6 +679,13 @@ impl State {
                 }
             }
             Act::Awake => self.tell(WM_AWAKE, 0),
+            Act::Share => {
+                let mut a = ui::appearance::load();
+                a.in_screenshots = !a.in_screenshots;
+                if !ui::appearance::safe_mode() {
+                    let _ = ui::appearance::save(&a);
+                }
+            }
             Act::Mode => {
                 let mut a = ui::appearance::load();
                 a.mode = match a.mode {
@@ -725,7 +743,7 @@ fn control(
 ) -> Result<()> {
     let half = (IN - 8.0) / 2.0;
     let mut y = PAD;
-    f.card(rect(PAD, y, IN, 112.0))?;
+    f.card(rect(PAD, y, IN, 112.0 + share_row(look)))?;
     let net = match st.net {
         Net::Offline => t("Offline"),
         Net::Wired => t("Connected"),
@@ -749,7 +767,19 @@ fn control(
         Some(false) => (true, t("On")),
     };
     f.toggle(cell(3), if muted { "\u{E720}" } else { "\u{EC54}" }, "Microphone", mstate, muted, Act::Mic)?;
-    y += 120.0;
+    if sharable(look) {
+        let on = look.ap.in_screenshots;
+        let state = if look.remote {
+            t("On, remote session")
+        } else if on {
+            t("Panels show up in captures")
+        } else {
+            t("Live glass hides from captures")
+        };
+        let r = rect(PAD, cell(4).top, IN, cell(4).bottom - cell(4).top);
+        f.toggle(r, "\u{E7F7}", "Visible when sharing", state, on, Act::Share)?;
+    }
+    y += 120.0 + share_row(look);
     let w4 = (IN - 24.0) / 4.0;
     let at = |i: usize, y: f32| rect(PAD + i as f32 * (w4 + 8.0), y, w4, 62.0);
     let mode = match look.ap.mode {

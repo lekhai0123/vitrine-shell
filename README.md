@@ -18,7 +18,7 @@ No Electron. No WebView. No administrator rights. No code injected into Explorer
 | **Menu bar** | Control Center (network, microphone, stay awake, dark mode, per-app volume, media, screenshots), calendar and system stats |
 | **Search** | Spotlight-style launcher: apps, files, calculator, typo tolerance, accent-insensitive Vietnamese and CJK |
 | **Explorer** | Finder-style file manager: tabs, dual pane, folder compare and sync, Quick Look, column view, color tags, batch rename with undo, drive overview |
-| **Launchpad** | Every app on one screen, type to filter |
+| **Launchpad** | Apps without the clutter, even icons, groups by dragging, most used first, type to filter |
 | **Overview** | Mission Control-style view of all windows with live thumbnails, plus hot corners |
 | **Glass engine** | Real-time blur, refraction, dispersion and highlights of whatever is behind the panel |
 | **Settings** | Live preview of the material; every change applies at once to every component. English and Vietnamese |

@@ -39,11 +39,16 @@ pub fn save(a: &Appearance) -> std::io::Result<()> {
     let tmp = d.join("appearance.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(a)?)?;
     std::fs::rename(tmp, d.join("appearance.json"))?;
+    announce();
+    Ok(())
+}
+
+/// Tells every component to read the appearance again.
+pub fn announce() {
     // SAFETY: registered message without pointers.
     unsafe {
         let _ = PostMessageW(Some(HWND_BROADCAST), changed(), WPARAM(0), LPARAM(0));
     }
-    Ok(())
 }
 
 /// Window message announcing a new appearance.

@@ -13,21 +13,30 @@ pub enum Action {
     Open,
     Reveal,
     Properties,
+    /// Windows asks for consent.
+    Admin,
+    /// The program behind an entry of the apps folder, shown in its folder.
+    Location,
 }
 
 /// Open and Reveal run on a short-lived thread (handlers may block); the property sheet needs the
 /// caller's message loop.
 pub fn run(action: Action, target: String) {
     if action == Action::Properties {
-        exec(&HSTRING::from(target), true);
+        exec(&HSTRING::from(target), w!("properties"));
         return;
     }
     let _ = std::thread::Builder::new().name("shell-action".into()).spawn(move || {
         let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return };
-        let t = HSTRING::from(target);
-        if action == Action::Open {
-            exec(&t, false);
-            return;
+        let mut t = HSTRING::from(target);
+        match action {
+            Action::Open => return exec(&t, PCWSTR::null()),
+            Action::Admin => return exec(&t, w!("runas")),
+            Action::Location => match program(&t) {
+                Some(p) => t = HSTRING::from(p),
+                None => return,
+            },
+            _ => {}
         }
         // SAFETY: PIDL freed.
         unsafe {
@@ -40,11 +49,29 @@ pub fn run(action: Action, target: String) {
     });
 }
 
-fn exec(t: &HSTRING, props: bool) {
+/// File an entry of the apps folder starts.
+fn program(t: &HSTRING) -> Option<String> {
+    // SAFETY: COM on this thread; shell strings freed once.
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(t, None).ok()?;
+        // System.Link.TargetParsingPath
+        let key = windows::Win32::Foundation::PROPERTYKEY {
+            fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+            pid: 2,
+        };
+        let p = i.GetString(&key).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0.cast()));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+fn exec(t: &HSTRING, verb: PCWSTR) {
+    let props = !verb.is_null();
     let mut i = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: if props { SEE_MASK_INVOKEIDLIST } else { SEE_MASK_NOASYNC },
-        lpVerb: if props { w!("properties") } else { PCWSTR::null() },
+        fMask: if props { SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC } else { SEE_MASK_NOASYNC },
+        lpVerb: verb,
         lpFile: PCWSTR(t.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()

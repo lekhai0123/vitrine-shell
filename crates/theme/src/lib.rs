@@ -208,6 +208,8 @@ pub struct Appearance {
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
+    /// Row of most used apps in Launchpad.
+    pub launchpad_frequent: bool,
     /// Cheaper live glass while running on battery.
     pub save_battery: bool,
     /// Top left, top right, bottom left, bottom right.
@@ -246,6 +248,7 @@ impl Default for Appearance {
             in_screenshots: true,
             replace_taskbar: false,
             save_battery: true,
+            launchpad_frequent: true,
             corners: [Corner::None; 4],
             shortcuts: true,
             bar_reserve: true,
