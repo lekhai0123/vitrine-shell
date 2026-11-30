@@ -117,7 +117,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         // Emergency exit, independent of every component's message loop.
         let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-        let hotkey = RegisterHotKey(None, 1, keys, VK_Q.0 as u32).is_ok();
+        let hotkey = RegisterHotKey(None, 1, keys, VK_BACK.0 as u32).is_ok();
         platform_windows::log::write(&format!("started, safe={safe}, emergency hotkey={hotkey}"));
         loop {
             let mut handles = vec![quit.0];

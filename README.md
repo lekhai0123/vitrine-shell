@@ -28,7 +28,7 @@ No Electron. No WebView. No administrator rights. No code injected into Explorer
 - **Coexists instead of replacing.** Explorer and the Windows shell keep running. Hiding the taskbar is opt-in, and a guard
   process puts it back even if the Dock crashes or is killed.
 - **Public Windows APIs.** No DLL injection, no patched system files, no kernel driver.
-- **Safe by default.** A supervisor restarts crashed components, falls back to a safe mode, and **Ctrl+Alt+Shift+Q** closes
+- **Safe by default.** A supervisor restarts crashed components, falls back to a safe mode, and **Ctrl+Alt+Shift+Backspace** closes
   everything.
 - **Private.** Screen pixels used for the glass stay in GPU and process memory; they are never written to disk or sent anywhere.
 - **Measured, not claimed.** The repository contains the benchmark harness and its raw data. Outliers are kept, and what could
@@ -72,7 +72,7 @@ cargo build --release --workspace
 | Ctrl+Alt+A | Launchpad |
 | Ctrl+Alt+Up / Down | All windows / windows of the current app |
 | Ctrl+Alt+D | Show desktop |
-| Ctrl+Alt+Shift+Q | Emergency quit |
+| Ctrl+Alt+Shift+Backspace | Emergency quit |
 
 Nothing starts with Windows unless *Settings > General > Start with Windows* is on. Settings live in `%LOCALAPPDATA%\Vitrine`.
 

@@ -78,6 +78,10 @@ fn params(l: &Look) -> GlassParams {
     }
 }
 
+fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
 /// Uninstallers and documentation clutter the grid; search still finds them.
 fn clutter(folded: &str) -> bool {
     ["uninstall", "readme", "release notes", "user guide", "documentation", "go bo "].iter().any(|w| folded.contains(w))
@@ -163,6 +167,20 @@ impl App {
         (i < c && j < r && p < self.shown.len()).then_some(p)
     }
 
+    /// The search field, logical.
+    fn field(&self) -> D2D_RECT_F {
+        rect((self.size.0 - 280.0) / 2.0, 52.0, 280.0, 34.0)
+    }
+    /// Page whose dot is under the pointer. Larger than the dot, to be easy to hit.
+    fn dot(&self, x: f32, y: f32) -> Option<usize> {
+        let (n, (w, h)) = (self.pages(), self.size);
+        let i = (x - (w - n as f32 * 18.0) / 2.0) / 18.0;
+        (n > 1 && (y - (h - 68.0)).abs() < 14.0 && i >= 0.0 && (i as usize) < n).then_some(i as usize)
+    }
+    fn logical(&self, l: LPARAM) -> (f32, f32) {
+        ((l.0 & 0xFFFF) as i16 as f32 / self.scale, (l.0 >> 16 & 0xFFFF) as i16 as f32 / self.scale)
+    }
+
     fn draw(&mut self) -> Result<()> {
         let pal = self.look.on_glass(self.panel.backdrop_dark());
         self.panel.set_palette(pal);
@@ -194,17 +212,19 @@ impl App {
         }
         let (s, (w, h), fg, accent) = (self.scale, self.size, pal.text, self.look.accent);
         let (sel, pages, page, loaded) = (self.sel, self.pages(), self.page, self.loaded);
+        let f = self.field();
         let (edit, bitmaps, text) = (&self.edit, &self.bitmaps, &mut self.text);
         self.panel.render(|dc| {
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(s, s)) };
             let mut c = Canvas { dc, text };
-            let f = rect((w - 280.0) / 2.0, 52.0, 280.0, 34.0);
             c.rrect(f, 17.0, fg, 0.12)?;
             c.label(1, Font::Icon, "\u{E721}", rect(f.left + 12.0, f.top, 20.0, 34.0), fg)?;
             let inner = rect(f.left + 38.0, f.top, 228.0, 34.0);
             if edit.text.is_empty() && edit.composing().is_none() {
                 c.label(2, Font::Body, t("Search apps"), inner, fg)?;
+                // Typing always goes here, so the field always shows where.
+                c.rrect(rect(inner.left - 3.0, f.top + 8.0, 1.5, 18.0), 0.0, accent, 1.0)?;
             } else {
                 ui::field(&mut c, 3, edit, inner, fg, accent)?;
             }
@@ -286,6 +306,12 @@ impl App {
             VK_BACK => {
                 self.edit.backspace(ctrl);
                 self.refilter();
+            }
+            VK_V if ctrl => {
+                if let Some(s) = ui::clip::paste(self.hwnd) {
+                    self.edit.insert(&s);
+                    self.refilter();
+                }
             }
             VK_A if ctrl && !shift => {
                 self.edit.select_all();
@@ -393,9 +419,9 @@ fn menu(h: HWND, pos: usize) {
     // SAFETY: menu destroyed; owner is ours.
     let id = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(m, MF_STRING, 1, w!("Open"));
+        let _ = AppendMenuW(m, MF_STRING, 1, &HSTRING::from(t("Open")));
         let f = if ui::appearance::find("VitrineDock").is_some() { MF_STRING } else { MF_STRING | MF_GRAYED };
-        let _ = AppendMenuW(m, f, 2, w!("Keep in Dock"));
+        let _ = AppendMenuW(m, f, 2, &HSTRING::from(t("Keep in Dock")));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let r = TrackPopupMenuEx(m, TPM_RETURNCMD.0, p.x, p.y, h, None);
@@ -466,6 +492,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
+        WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 => {
+            let mut p = POINT::default();
+            // SAFETY: own window; system cursors.
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+                let _ = ScreenToClient(h, &mut p);
+                let over = with(|a| inside(&a.field(), p.x as f32 / a.scale, p.y as f32 / a.scale));
+                if let Ok(c) = LoadCursorW(None, if over == Some(true) { IDC_IBEAM } else { IDC_ARROW }) {
+                    SetCursor(Some(c));
+                }
+            }
+            return LRESULT(1);
+        }
         WM_MOUSEWHEEL => {
             with(|a| {
                 let p = if (w.0 >> 16) as i16 > 0 { a.page.saturating_sub(1) } else { a.page + 1 };
@@ -473,12 +512,20 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         WM_LBUTTONUP => {
-            match with(|a| a.at(l)).flatten() {
-                Some(i) => {
-                    with(|a| a.open(i));
+            with(|a| {
+                let (x, y) = a.logical(l);
+                if inside(&a.field(), x, y) {
+                    // Always ready for typing; a click there must not leave.
+                    a.edit.end(false);
+                    a.dirty();
+                } else if let Some(p) = a.dot(x, y) {
+                    a.go(p);
+                } else if let Some(i) = a.at(l) {
+                    a.open(i);
+                } else {
+                    quit(0);
                 }
-                None => quit(0),
-            };
+            });
         }
         WM_RBUTTONUP => {
             if let Some(i) = with(|a| a.at(l)).flatten() {

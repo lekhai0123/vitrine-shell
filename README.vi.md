@@ -33,7 +33,7 @@ cargo test --release --workspace
 .\target\release\vitrine.exe --safe     # không kính, không capture
 ```
 
-**Ctrl+Alt+Shift+Q**: phím khẩn cấp, tắt toàn bộ Vitrine. Explorer gốc luôn còn nguyên; taskbar nếu đang bị ẩn sẽ hiện lại.
+**Ctrl+Alt+Shift+Backspace**: phím khẩn cấp, tắt toàn bộ Vitrine. Explorer gốc luôn còn nguyên; taskbar nếu đang bị ẩn sẽ hiện lại.
 Mọi thành phần ghi lỗi, panic và crash vào cùng nhật ký (không ghi tên file hay tiêu đề cửa sổ). Component crash 3 lần trong một phút thì chuyển sang safe mode, thêm 3 lần nữa thì dừng. Nhật ký: `%LOCALAPPDATA%\Vitrine\vitrine.log`.
 Không có gì tự chạy cùng Windows, trừ khi bật Settings > General > Start with Windows (một shortcut trong thư mục Startup).
 

@@ -418,7 +418,7 @@ pub fn pages() -> Vec<Page> {
                     "Always",
                     vec![
                         row("Search", "Set in search.json", Kind::Text(search_key), |_| 0.0, |_, _| {}),
-                        keys("Emergency: quit Vitrine", "Ctrl+Alt+Shift+Q"),
+                        keys("Emergency: quit Vitrine", "Ctrl+Alt+Shift+Backspace"),
                     ],
                 ),
                 group(
