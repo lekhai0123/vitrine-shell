@@ -10,7 +10,9 @@ use platform_windows::window::on_taskbar;
 use platform_windows::{ComApartment, Handle, from_wide, qpc};
 use std::cell::RefCell;
 use theme::{Backend, GlassParams, Role};
+use ui::lang::t;
 use ui::shell::{self, Icons};
+use ui::uia;
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -28,6 +30,7 @@ const CLASS: PCWSTR = w!("VitrineOverview");
 /// Transparent window above the panel; thumbnails are always drawn over the window that hosts them.
 const STAGE: PCWSTR = w!("VitrineOverviewStage");
 const WM_BG: u32 = WM_APP + 1;
+const WM_UIA: u32 = WM_APP + 60;
 const WM_ICON: u32 = WM_APP + 2;
 const TIME: f64 = 0.20;
 const LABEL: f32 = 34.0;
@@ -222,7 +225,7 @@ impl App {
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::scale(s, s)) };
             let mut c = Canvas { dc, text };
             if wins.is_empty() {
-                let t = "No open windows";
+                let t = t("No open windows");
                 let w = c.measure(1, Font::Search, t)?;
                 c.label(2, Font::Search, t, rect((size.0 - w) / 2.0, size.1 / 2.0 - 20.0, w + 4.0, 40.0), fg)?;
             }
@@ -392,6 +395,66 @@ fn thumbnail(host: HWND, h: HWND) -> Option<isize> {
     }
 }
 
+struct Access(HWND);
+impl uia::Source for Access {
+    fn name(&self) -> String {
+        t("Overview").into()
+    }
+    fn is_list(&self) -> bool {
+        true
+    }
+    fn ids(&self) -> Vec<u64> {
+        with(|a| a.wins.iter().map(|w| w.hwnd.0 as u64).collect()).unwrap_or_default()
+    }
+    fn info(&self, id: u64) -> Option<uia::Info> {
+        with(|a| {
+            let k = a.wins.iter().position(|w| w.hwnd.0 as u64 == id)?;
+            let r = a.wins[k].to;
+            let mut o = POINT::default();
+            // SAFETY: own window.
+            unsafe {
+                let _ = ClientToScreen(a.hwnd, &mut o);
+            }
+            let px = |v: f32, d: i32| (v * a.scale) as i32 + d;
+            let on = a.sel == Some(k);
+            Some(uia::Info {
+                name: a.wins[k].title.clone(),
+                rect: RECT {
+                    left: px(r.x, o.x),
+                    top: px(r.y, o.y),
+                    right: px(r.x + r.w, o.x),
+                    bottom: px(r.y + r.h, o.y),
+                },
+                selected: on,
+                focused: on,
+                offscreen: false,
+                place: (k + 1, a.wins.len()),
+                help: String::new(),
+            })
+        })
+        .flatten()
+    }
+    fn at(&self, x: i32, y: i32) -> Option<u64> {
+        let mut p = POINT { x, y };
+        // SAFETY: own window.
+        unsafe {
+            let _ = ScreenToClient(self.0, &mut p);
+        }
+        let l = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
+        with(|a| a.at(l).map(|i| a.wins[i].hwnd.0 as u64)).flatten()
+    }
+    fn focus(&self) -> Option<u64> {
+        with(|a| a.sel.map(|i| a.wins[i].hwnd.0 as u64)).flatten()
+    }
+    fn act(&self, id: u64, act: uia::Act) {
+        // SAFETY: own window.
+        unsafe {
+            let w = WPARAM((act == uia::Act::Invoke) as usize);
+            let _ = PostMessageW(Some(self.0), WM_UIA, w, LPARAM(id as isize));
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_PAINT => {
@@ -448,8 +511,31 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
+        WM_GETOBJECT => {
+            if let Some(r) = uia::List::new(h, Access(h)).get_object(w, l) {
+                return r;
+            }
+            // SAFETY: forwarding.
+            return unsafe { DefWindowProcW(h, m, w, l) };
+        }
+        WM_DESTROY => uia::List::release(h),
+        WM_UIA => {
+            with(|a| {
+                let Some(k) = a.wins.iter().position(|x| x.hwnd.0 as isize == l.0) else { return };
+                a.sel = Some(k);
+                a.dirty();
+                if w.0 == 1 {
+                    let h = a.wins[k].hwnd;
+                    a.close(Some(h));
+                }
+            });
+        }
         WM_KEYDOWN => {
+            let before = with(|a| a.sel).flatten();
             with(|a| a.key(VIRTUAL_KEY(w.0 as u16)));
+            if with(|a| a.sel).flatten() != before {
+                uia::List::new(h, Access(h)).focus_changed();
+            }
         }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
             with(|a| {
@@ -541,7 +627,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Some(inst),
             None,
         )?;
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, pw as u32, ph as u32, params(&look), look.palette, WM_BG)?;
         panel.set_shape(0.0, 0.0);

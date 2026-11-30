@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use theme::{Edge, Hide, Role, Spring};
 use track::{Item, Pin, Tracker};
+use ui::lang::{fill, t};
 use ui::shell::{self, Action, Icons};
 use ui::uia::{self, Act, Info};
 use ui::{Canvas, Font, Look, Text, rect};
@@ -138,6 +139,11 @@ fn with<T>(f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
     DOCK.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+/// Pinned Vitrine apps and the bin carry their English name in the file.
+fn shown(i: &Item) -> &str {
+    if i.target == track::TRASH || ui::own_icon(&i.target).is_some() { ui::lang::own(&i.name) } else { &i.name }
+}
+
 fn item_id(i: &Item) -> u64 {
     uia::id_of(&format!("{}|{}", i.target, i.pinned))
 }
@@ -167,12 +173,12 @@ impl uia::Source for Access {
             }
             let side = (c.size * d.scale) as i32;
             let help = match it.windows.len() {
-                0 => "Not running".into(),
-                1 => "1 window".into(),
-                n => format!("{n} windows"),
+                0 => t("Not running").into(),
+                1 => t("1 window").into(),
+                n => fill("{} windows", &[&n]),
             };
             Some(Info {
-                name: it.name.clone(),
+                name: shown(it).to_string(),
                 rect: RECT { left: p.x, top: p.y, right: p.x + side, bottom: p.y + side },
                 selected: false,
                 focused: false,
@@ -199,7 +205,11 @@ impl uia::Source for Access {
     fn focus(&self) -> Option<u64> {
         None
     }
-    fn act(&self, id: u64, _: Act) {
+    fn act(&self, id: u64, act: Act) {
+        // Clients focus an element before invoking it.
+        if act != Act::Invoke {
+            return;
+        }
         // SAFETY: own window.
         unsafe {
             let _ = PostMessageW(Some(self.0), WM_INVOKE, WPARAM(0), LPARAM(id as isize));
@@ -569,7 +579,7 @@ impl Dock {
                 it.windows.len(),
                 it.windows.contains(&self.foreground),
                 it.windows.iter().any(|w| self.attention.contains(w)),
-                it.name.clone(),
+                shown(it).to_string(),
                 self.hover == Some(i),
                 self.dragging == Some(i),
                 ui::own_icon(&it.target),
@@ -1105,28 +1115,28 @@ fn menu(h: HWND, i: Option<usize>) {
                 line();
             }
             if it.target == track::TRASH {
-                add(EMPTY, "Empty Recycle Bin…");
+                add(EMPTY, t("Empty Recycle Bin…"));
             } else if it.tail {
-                add(REVEAL, "Show in folder");
+                add(REVEAL, t("Show in folder"));
             }
-            add(NEW, if it.windows.is_empty() { "Open" } else { "New window" });
+            add(NEW, if it.windows.is_empty() { t("Open") } else { t("New window") });
             let keep = !(it.target == track::TRASH);
             if keep {
-                add(PIN, if it.pinned || it.tail { "Remove from Dock" } else { "Keep in Dock" });
+                add(PIN, if it.pinned || it.tail { t("Remove from Dock") } else { t("Keep in Dock") });
             }
             if !it.windows.is_empty() {
-                add(CLOSE, if it.windows.len() == 1 { "Close window" } else { "Close all windows" });
+                add(CLOSE, if it.windows.len() == 1 { t("Close window") } else { t("Close all windows") });
             }
             line();
         }
         if replaced {
-            add(START, "Start menu");
+            add(START, t("Start menu"));
         }
         if !ui::appearance::safe_mode() {
-            add(TASKBAR, if replaced { "Show Windows taskbar" } else { "Hide Windows taskbar" });
+            add(TASKBAR, if replaced { t("Show Windows taskbar") } else { t("Hide Windows taskbar") });
         }
-        add(SETTINGS, "Appearance settings…");
-        add(QUIT, "Quit Dock");
+        add(SETTINGS, t("Appearance settings…"));
+        add(QUIT, t("Quit Dock"));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(h);
@@ -1463,8 +1473,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|d| {
                 d.corners.reset();
-                // SAFETY: own window.
-                d.scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+                d.scale = ui::dpi(h) as f32 / 96.0;
                 d.panel.reset_background();
                 d.restyle();
             });
@@ -1680,7 +1689,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             CreateWindowExW(base, SENSOR, w!("Dock"), WS_POPUP, 0, 0, 1, 1, Some(hwnd), None, Some(inst), None)?;
         // Invisible, but alpha 0 would let the pointer through.
         SetLayeredWindowAttributes(sensor, COLORREF(0), 1, LWA_ALPHA)?;
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
         panel.set_shape(look.ap.radius, 8.0);

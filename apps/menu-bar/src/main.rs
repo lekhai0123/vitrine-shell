@@ -13,6 +13,7 @@ use platform_windows::{ComApartment, Handle, wide};
 use std::cell::RefCell;
 use sys::{Audio, Load, Net, NetWatch, Wake};
 use theme::{Backend, GlassParams, Palette, Role};
+use ui::lang::t;
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*; // a null locale name means the user default
@@ -100,9 +101,9 @@ fn clock(seconds: bool) -> String {
         let t = GetLocalTime();
         let (mut d, mut c) = ([0u16; 64], [0u16; 64]);
         let pat = w!("ddd d MMM");
-        GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), pat, Some(&mut d), None);
+        GetDateFormatEx(ui::lang::locale(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), pat, Some(&mut d), None);
         GetTimeFormatEx(
-            PCWSTR::null(),
+            ui::lang::locale(),
             if seconds { TIME_FORMAT_FLAGS(0) } else { TIME_NOSECONDS },
             Some(&t),
             None,
@@ -361,7 +362,7 @@ fn app_name(h: HWND) -> String {
         let k = GetClassNameW(h, &mut cls);
         let cls = platform_windows::from_wide(&cls[..k.max(0) as usize]);
         if matches!(cls.as_str(), "Progman" | "WorkerW") {
-            return "Desktop".into();
+            return t("Desktop").into();
         }
         if cls.is_empty() || cls.starts_with("Shell_") || cls == "VitrineDock" || cls.starts_with("VitrineMenuBar") {
             return String::new();
@@ -374,8 +375,8 @@ fn app_name(h: HWND) -> String {
             return platform_windows::from_wide(&t[..k.max(0) as usize]);
         }
         match cls.as_str() {
-            "VitrineExplorer" => return "Files".into(),
-            "VitrineSettings" => return "Settings".into(),
+            "VitrineExplorer" => return t("Files").into(),
+            "VitrineSettings" => return t("Settings").into(),
             _ if cls.starts_with("Vitrine") => return String::new(),
             _ => {}
         }
@@ -442,7 +443,7 @@ fn logo_menu(h: HWND) {
     let id = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         for (id, s) in items {
-            let w = wide(s);
+            let w = wide(t(s));
             let f = if id == 0 { MF_SEPARATOR } else { MF_STRING };
             let _ = AppendMenuW(m, f, id, PCWSTR(w.as_ptr()));
         }
@@ -471,13 +472,20 @@ fn logo_menu(h: HWND) {
         },
         9..=11 => {
             let (arg, what) = match id {
-                9 => ("/l", w!("Sign out now? Unsaved work may be lost.")),
-                10 => ("/r", w!("Restart this computer now? Unsaved work may be lost.")),
-                _ => ("/s", w!("Shut down this computer now? Unsaved work may be lost.")),
+                9 => ("/l", "Sign out now? Unsaved work may be lost."),
+                10 => ("/r", "Restart this computer now? Unsaved work may be lost."),
+                _ => ("/s", "Shut down this computer now? Unsaved work may be lost."),
             };
+            let what = wide(t(what));
             // SAFETY: modal box owned by the bar.
-            let ok =
-                unsafe { MessageBoxW(Some(h), what, w!("Vitrine"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) };
+            let ok = unsafe {
+                MessageBoxW(
+                    Some(h),
+                    PCWSTR(what.as_ptr()),
+                    w!("Vitrine"),
+                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+                )
+            };
             if ok == IDOK {
                 let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
                 let mut c = std::process::Command::new(format!("{root}\\System32\\shutdown.exe"));
@@ -646,8 +654,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|b| {
-                // SAFETY: own window.
-                b.scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+                b.scale = ui::dpi(h) as f32 / 96.0;
                 b.restyle();
             });
         }
@@ -705,7 +712,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             panel,
             look,
             text: Text::new()?,
-            scale: GetDpiForWindow(hwnd) as f32 / 96.0,
+            scale: ui::dpi(hwnd) as f32 / 96.0,
             audio: Audio::new(wake).ok(),
             net: sys::network(),
             app: app_name(GetForegroundWindow()),

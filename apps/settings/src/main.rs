@@ -12,6 +12,7 @@ use std::time::Instant;
 use theme::Appearance;
 use ui::chrome::{self, BAR, CORNER, INSET, Ink};
 use ui::edit::{Edit, Utf16};
+use ui::lang::t;
 use ui::uia::{self, Act, Info};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
@@ -165,16 +166,19 @@ impl App {
                 let rows: Vec<usize> = (0..g.rows.len())
                     .filter(|i| {
                         let r = &g.rows[*i];
-                        q.is_empty() || [p.name, g.title, r.label, r.help].iter().any(|s| search_key(s).contains(&q))
+                        q.is_empty()
+                            || [p.name, g.title, r.label, r.help]
+                                .iter()
+                                .any(|s| search_key(s).contains(&q) || search_key(t(s)).contains(&q))
                     })
                     .collect();
                 if rows.is_empty() {
                     continue;
                 }
                 let title = match (q.is_empty(), g.title.is_empty()) {
-                    (true, _) => g.title.to_string(),
-                    (_, true) => p.name.to_string(),
-                    _ => format!("{}  ›  {}", p.name, g.title),
+                    (true, _) => t(g.title).to_string(),
+                    (_, true) => t(p.name).to_string(),
+                    _ => format!("{}  ›  {}", t(p.name), t(g.title)),
                 };
                 if !title.is_empty() {
                     put(Item::Title(title), 26.0, 2.0);
@@ -188,7 +192,7 @@ impl App {
             }
         }
         if out.is_empty() {
-            out.push((Item::Note("No settings found"), 60.0, 40.0));
+            out.push((Item::Note(t("No settings found")), 60.0, 40.0));
         }
         out
     }
@@ -266,7 +270,7 @@ impl App {
         // Restored the next time the window opens.
         let name = pages()[page].name;
         let _ = std::fs::write(ui::appearance::data_dir().join("settings.page"), name);
-        let t = wide(&format!("{name} - Vitrine Settings"));
+        let t = wide(&format!("{} - Vitrine Settings", t(name)));
         // SAFETY: own window.
         unsafe {
             let _ = SetWindowTextW(self.hwnd, PCWSTR(t.as_ptr()));
@@ -508,7 +512,7 @@ impl App {
             if me.searching || !me.edit.text.is_empty() {
                 ui::field(&mut c, 2, &me.edit, field, ink.fg, ink.accent)?;
             } else {
-                c.label(3, Font::Body, "Search", field, ink.dim)?;
+                c.label(3, Font::Body, t("Search"), field, ink.dim)?;
             }
             for (i, p) in all.iter().enumerate() {
                 let y = BAR + 48.0 + i as f32 * PLACE;
@@ -523,10 +527,10 @@ impl App {
                 let up = col.map(|x| x + (1.0 - x) * 0.2);
                 c.tile(10 + i as u64, rect(16.0, y + 5.0, 22.0, 22.0), p.glyph, up, col)?;
                 let f = if on { Font::Title } else { Font::Body };
-                c.label(30 + i as u64, f, p.name, rect(48.0, y, SIDE - 70.0, PLACE - 4.0), ink.fg)?;
+                c.label(30 + i as u64, f, t(p.name), rect(48.0, y, SIDE - 70.0, PLACE - 4.0), ink.fg)?;
             }
             // Title
-            let title = if me.edit.text.is_empty() { all[me.page].name } else { "Results" };
+            let title = if me.edit.text.is_empty() { t(all[me.page].name) } else { t("Results") };
             c.label(50, Font::Heading, title, rect(cx, 0.0, cw, BAR), ink.fg)?;
             if !me.error.is_empty() {
                 c.label(51, Font::Small, &me.error, rect(cx + 150.0, 0.0, cw - 150.0, BAR), [0.85, 0.2, 0.2])?;
@@ -615,13 +619,13 @@ impl App {
         let cr = Self::control(&r, &row.kind);
         let lw = cr.left - r.left - 28.0;
         // A setting without effect says why instead of what it would do.
-        let help = blocked.unwrap_or(row.help);
+        let help = t(blocked.unwrap_or(row.help));
         let x = r.left + 16.0;
         if help.is_empty() {
-            c.label(slot, Font::Body, row.label, rect(x, r.top, lw, h), fg)?;
+            c.label(slot, Font::Body, t(row.label), rect(x, r.top, lw, h), fg)?;
         } else {
             let mid = (r.top + r.bottom) / 2.0;
-            c.label(slot, Font::Body, row.label, rect(x, mid - 20.0, lw, 22.0), fg)?;
+            c.label(slot, Font::Body, t(row.label), rect(x, mid - 20.0, lw, 22.0), fg)?;
             c.label(slot + 1, Font::Small, help, rect(x, mid + 1.0, lw, 18.0), ink.dim)?;
         }
         self.draw_control(c, ink, slot + 2, row, cr, a, fg)
@@ -661,6 +665,7 @@ impl App {
                 let sw = w / o.len() as f32;
                 c.rrect(rect(r.left, mid - 15.0, w, 30.0), 9.0, ink.fg, soft * a)?;
                 for (k, n) in o.iter().enumerate() {
+                    let n = t(n);
                     let x = r.left + k as f32 * sw;
                     let on = v as usize == k;
                     if on {
@@ -676,7 +681,7 @@ impl App {
             }
             Kind::Menu(o) => {
                 c.rrect(rect(r.left, mid - 15.0, w, 30.0), 9.0, ink.fg, soft * a)?;
-                let t = o.get(v as usize).copied().unwrap_or("");
+                let t = t(o.get(v as usize).copied().unwrap_or(""));
                 c.label(slot, Font::Body, t, rect(r.left + 12.0, mid - 15.0, w - 44.0, 30.0), fg)?;
                 c.glyph(slot + 1, rect(r.right - 26.0, mid - 8.0, 16.0, 16.0), 0.66, "\u{E70D}", ink.dim, a)?;
             }
@@ -706,6 +711,7 @@ impl App {
                 }
             }
             Kind::Button(n) => {
+                let n = t(n);
                 c.rrect(rect(r.left, mid - 15.0, w, 30.0), 9.0, ink.fg, soft)?;
                 let tw = c.measure(slot, Font::Body, n)?;
                 c.label(slot + 1, Font::Body, n, rect(r.left + (w - tw) / 2.0, mid - 15.0, tw + 2.0, 30.0), fg)?;
@@ -749,14 +755,10 @@ fn menu(h: HWND) {
     let all = pages();
     let row = &all[id.0].groups[id.1].rows[id.2];
     if let Kind::Button(_) = row.kind {
+        let ask = wide(t("Set every Vitrine setting back to its default?"));
         // SAFETY: modal box owned by our window.
         let ok = unsafe {
-            MessageBoxW(
-                Some(h),
-                w!("Set every Vitrine setting back to its default?"),
-                w!("Vitrine"),
-                MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
-            )
+            MessageBoxW(Some(h), PCWSTR(ask.as_ptr()), w!("Vitrine"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)
         };
         if ok == IDOK {
             with(|a| a.change(id, 1.0, true));
@@ -793,7 +795,7 @@ fn code(i: Id) -> u64 {
 
 impl uia::Source for Access {
     fn name(&self) -> String {
-        with(|a| pages()[a.page].name.to_string()).unwrap_or_default()
+        with(|a| t(pages()[a.page].name).to_string()).unwrap_or_default()
     }
     fn is_list(&self) -> bool {
         true
@@ -812,8 +814,8 @@ impl uia::Source for Access {
             let value = match row.kind {
                 Kind::Slider { unit: "%", .. } => format!("{:.0}%", v * 100.0),
                 Kind::Slider { unit, .. } => format!("{v:.1} {unit}"),
-                Kind::Segments(o) | Kind::Menu(o) => o.get(v as usize).copied().unwrap_or("").into(),
-                Kind::Toggle => if v > 0.5 { "on" } else { "off" }.into(),
+                Kind::Segments(o) | Kind::Menu(o) => t(o.get(v as usize).copied().unwrap_or("")).into(),
+                Kind::Toggle => t(if v > 0.5 { "on" } else { "off" }).into(),
                 Kind::Keys(k) => k.into(),
                 Kind::Text(f) => f(),
                 _ => String::new(),
@@ -826,7 +828,7 @@ impl uia::Source for Access {
             }
             let px = |x: f32, d: i32| (x * s) as i32 + d;
             Some(Info {
-                name: if value.is_empty() { row.label.into() } else { format!("{}, {value}", row.label) },
+                name: if value.is_empty() { t(row.label).into() } else { format!("{}, {value}", t(row.label)) },
                 rect: RECT {
                     left: px(r.left + INSET, o.x),
                     top: px(r.top, o.y),
@@ -837,7 +839,7 @@ impl uia::Source for Access {
                 focused: a.focus == Some(i),
                 offscreen: r.bottom < BAR || r.top > a.size().1,
                 place: (k + 1, rows.len()),
-                help: (row.blocked)(&a.ap).unwrap_or(row.help).into(),
+                help: t((row.blocked)(&a.ap).unwrap_or(row.help)).into(),
             })
         })
         .flatten()
@@ -915,7 +917,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_GETMINMAXINFO => {
             // SAFETY: valid MINMAXINFO for this message.
             unsafe {
-                let k = GetDpiForWindow(h) as f32 / 96.0;
+                let k = ui::dpi(h) as f32 / 96.0;
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (760.0 * k) as i32, y: (440.0 * k) as i32 };
             }
         }
@@ -1104,7 +1106,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Some(inst),
             None,
         )?;
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = ui::dpi(hwnd) as f32 / 96.0;
         let (pw, ph) = (((SIZE.0 + 2.0 * INSET) * scale) as i32, ((SIZE.1 + INSET) * scale) as i32);
         SetWindowPos(hwnd, None, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED)?;
         let mut rc = RECT::default();

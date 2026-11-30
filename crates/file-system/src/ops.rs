@@ -60,7 +60,17 @@ impl Outcome {
     pub fn inverse(&self) -> Option<Vec<Op>> {
         let mut out = vec![];
         let mut created = vec![];
+        // Strictly backwards: what a later step created may stand where an earlier one took something away.
+        let flush = |created: &mut Vec<PathBuf>, out: &mut Vec<Op>| {
+            if !created.is_empty() {
+                // Undoing a copy goes to the Recycle Bin, never permanent.
+                out.push(Op::Delete { items: std::mem::take(created), recycle: true });
+            }
+        };
         for d in self.done.iter().rev() {
+            if !matches!(d, Done::Created(_)) {
+                flush(&mut created, &mut out);
+            }
             match d {
                 Done::Created(p) => created.push(p.clone()),
                 Done::Moved { from, to } if from.parent() == to.parent() => {
@@ -74,10 +84,7 @@ impl Outcome {
                 Done::Gone => return None,
             }
         }
-        if !created.is_empty() {
-            // Undoing a copy goes to the Recycle Bin, never permanent.
-            out.push(Op::Delete { items: created, recycle: true });
-        }
+        flush(&mut created, &mut out);
         (!out.is_empty()).then_some(out)
     }
 }

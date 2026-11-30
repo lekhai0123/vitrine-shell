@@ -2,6 +2,7 @@
 //! Live glass is approximated: what lies behind is shown softened, without refraction.
 use theme::{Appearance, Backend, Preset, Role, srgb_to_linear};
 use ui::chrome::Ink;
+use ui::lang::t;
 use ui::{Canvas, Font, Look, Rgb, rect};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::core::Result;
@@ -74,10 +75,10 @@ pub fn draw(c: &mut Canvas, ink: &Ink, look: &Look, a: &Appearance, r: D2D_RECT_
         let rim = 0.35 * a.highlight;
         c.rrect(rect(s.left + rad * 0.6, s.top, s.right - s.left - rad * 1.2, 1.2), 0.6, [1.0; 3], rim)?;
         if role == Role::Text {
-            let t = if live { "Live glass" } else { "Aa  Panel text" };
+            let word = if live { t("Live glass") } else { t("Aa  Panel text") };
             let col = look.palette.text;
-            c.label(slot, Font::Title, t, rect(s.left + 18.0, s.top, 200.0, s.bottom - s.top), col)?;
-            let sub = if live { "approximate" } else { "Fixed" };
+            c.label(slot, Font::Title, word, rect(s.left + 18.0, s.top, 200.0, s.bottom - s.top), col)?;
+            let sub = if live { t("approximate") } else { t("Fixed") };
             let tw = c.measure(slot + 1, Font::Small, sub)?;
             let tr = rect(s.right - tw - 18.0, s.top, tw + 2.0, s.bottom - s.top);
             c.label(slot + 2, Font::Small, sub, tr, col)?;

@@ -1,4 +1,5 @@
 //! Directory listing, sorting and shell file operations. No UI drawing here.
+pub mod compare;
 pub mod ops;
 pub mod transfer;
 

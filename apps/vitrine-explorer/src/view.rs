@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use theme::Spring;
 use ui::chrome::{self, BAR, Button, CORNER, INSET, Ink, background, sidebar};
+use ui::lang::{fill, t as tr};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -58,6 +59,8 @@ pub enum Hot {
     Crumb(PathBuf),
     /// Breadcrumb bar of the inactive pane.
     OtherUp,
+    Sheet(crate::compare::Button),
+    Compare,
     Address,
     Filter,
     Field,
@@ -395,6 +398,10 @@ impl Ui {
     pub fn hit(&self, s: &Win, x: i32, y: i32) -> Hot {
         let (x, y) = self.local(x, y);
         let (w, h) = self.size();
+        if s.sheet.is_some() {
+            let hit = self.hits.iter().rev().find(|t| matches!(t.1, Hot::Sheet(_)) && inside(&t.0, x, y));
+            return hit.map_or(Hot::None, |t| t.1.clone());
+        }
         if s.quick {
             return Hot::Quick;
         }
@@ -572,11 +579,11 @@ fn column_first(p: &Path, s: &Win, e: &[Entry], o: &[u32], g: &Geo) -> usize {
 
 pub fn kind(e: &Entry) -> String {
     match (e.is_dir(), e.is_link()) {
-        (true, true) => "Link".into(),
-        (true, false) => "Folder".into(),
+        (true, true) => tr("Link").into(),
+        (true, false) => tr("Folder").into(),
         _ => {
             let x = e.ext();
-            if x.is_empty() { "File".into() } else { x.to_uppercase() }
+            if x.is_empty() { tr("File").into() } else { x.to_uppercase() }
         }
     }
 }
@@ -662,6 +669,7 @@ fn draw(s: &mut Win) -> Result<()> {
     let (active, zoomed) = unsafe { (GetForegroundWindow() == s.hwnd, IsZoomed(s.hwnd).as_bool()) };
     let mut hits = vec![];
     let mut crumbs = vec![];
+    let mut sheet_view = None;
     let mut over_height = s.ui.over_height;
     let side = s.ui.side();
     let result;
@@ -688,7 +696,7 @@ fn draw(s: &mut Win) -> Result<()> {
             }
             let over = matches!(hot, Hot::Close | Hot::Minimize | Hot::Maximize);
             chrome::lights(&mut c, over, active, zoomed, true, dark)?;
-            toolbar(&mut c, win, &ink, &hot, (lw, side, overview), &mut hits)?;
+            toolbar(&mut c, win, &ink, &hot, (lw, side), &mut hits)?;
             if ntabs > 1 {
                 tab_bar(&mut c, win, &ink, &hot, side, lw)?;
             }
@@ -738,7 +746,7 @@ fn draw(s: &mut Win) -> Result<()> {
             if win.field == Field::Batch {
                 let y = lh - STATUS - 46.0;
                 c.rrect(rect(left, y, g.w, 46.0), 0.0, ink.control, 1.0)?;
-                let hint = "New name   # number   * old name   old=>new replaces";
+                let hint = tr("New name   # number   * old name   old=>new replaces");
                 let hw = c.measure(1960, Font::Small, hint)?;
                 c.label(1961, Font::Small, hint, rect(left + g.w - hw - 18.0, y, hw + 4.0, 46.0), ink.dim)?;
                 let fw = (g.w - hw - 60.0).max(120.0);
@@ -759,6 +767,10 @@ fn draw(s: &mut Win) -> Result<()> {
                 }
                 .draw(&mut c)?;
             }
+            if let Some(s) = &win.sheet {
+                let radius = if inset > 0.0 { CORNER } else { 0.0 };
+                sheet_view = Some(s.draw(&mut c, &ink, &hot, (lw, lh), radius, &mut hits)?);
+            }
             // SAFETY: inside BeginDraw/EndDraw.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
             Ok(())
@@ -769,6 +781,9 @@ fn draw(s: &mut Win) -> Result<()> {
     s.ui.crumbs = crumbs;
     s.ui.hits = hits;
     s.ui.over_height = over_height;
+    if let (Some(c), Some(v)) = (&mut s.sheet, sheet_view) {
+        c.drawn(v);
+    }
     result
 }
 
@@ -799,7 +814,7 @@ fn draw_side(
                 Row::Head(name) => {
                     let r = rect(8.0, y, w - 16.0, 24.0);
                     hits.push((clipped(r), Hot::Section(name)));
-                    c.label(slot, Font::SmallBold, name, rect(18.0, y, w - 60.0, 24.0), ink.dim)?;
+                    c.label(slot, Font::SmallBold, tr(name), rect(18.0, y, w - 60.0, 24.0), ink.dim)?;
                     if *hot == Hot::Section(name) || u.layout.collapsed.contains(name) {
                         let g = if u.layout.collapsed.contains(name) { "\u{E76C}" } else { "\u{E70D}" };
                         c.glyph(slot + 60, rect(w - 34.0, y + 4.0, 16.0, 16.0), 0.62, g, ink.dim, 1.0)?;
@@ -868,7 +883,7 @@ fn toolbar(
     win: &Win,
     ink: &Ink,
     hot: &Hot,
-    (lw, side, overview): (f32, f32, bool),
+    (lw, side): (f32, f32),
     hits: &mut Vec<(D2D_RECT_F, Hot)>,
 ) -> Result<()> {
     let t = win.tab();
@@ -930,7 +945,7 @@ fn toolbar(
         hits.push((rect(tx - 4.0, cy, room, 32.0), Hot::Field));
         ui::field(c, 1600, &win.edit, r, ink.fg, ink.accent)?;
     } else {
-        let title = if overview { "Overview".into() } else { t.title() };
+        let title = t.title();
         c.label(1601, Font::Heading, &title, rect(tx, 0.0, room, BAR), ink.fg)?;
     }
     c.label(1700, Font::Icon, "\u{E721}", rect(filter + 12.0, cy, 24.0, 32.0), ink.dim)?;
@@ -940,7 +955,7 @@ fn toolbar(
         ui::field(c, 1701, &win.edit, fi, ink.fg, ink.accent)?;
     } else {
         hits.push((rect(filter, cy, 186.0, 32.0), Hot::Filter));
-        let f = if t.view.filter.is_empty() { "Filter" } else { &t.view.filter };
+        let f = if t.view.filter.is_empty() { tr("Filter") } else { &t.view.filter };
         c.label(1702, Font::Body, f, fi, ink.dim)?;
     }
     Ok(())
@@ -1013,6 +1028,8 @@ fn pane_headers(
             button(c, 2, "\u{E8AB}", Hot::SwapPanes, true)?;
             button(c, 3, "\u{E8DE}", Hot::MoveAcross, any)?;
             button(c, 4, "\u{E8C8}", Hot::CopyAcross, any)?;
+            let both = !places::is_overview(&t.path) && !places::is_overview(&peer.path);
+            button(c, 5, "\u{E89A}", Hot::Compare, both)?;
         } else {
             button(c, 2, "\u{E711}", Hot::ClosePane, true)?;
             button(c, 3, "\u{E74A}", Hot::OtherUp, peer.up().is_some())?;
@@ -1075,7 +1092,7 @@ fn list(c: &mut Canvas, win: &Win, ink: &Ink, hot: &Hot, l: &List) -> Result<()>
             let x = left + cols[i] + if i == 0 { 20.0 } else { 4.0 };
             let f = if on { Font::SmallBold } else { Font::Small };
             let r = rect(x, top - HEAD, (end - cols[i] - 6.0).min(150.0), HEAD);
-            c.label(l.slot - 200 + i as u64, f, &format!("{n}{arrow}"), r, ink.dim)?;
+            c.label(l.slot - 200 + i as u64, f, &format!("{}{arrow}", tr(n)), r, ink.dim)?;
         }
         c.line(left + 12.0, top - 1.0, left + g.w - 12.0, top, ink.fg, 0.08)?;
     }
@@ -1102,9 +1119,9 @@ fn list(c: &mut Canvas, win: &Win, ink: &Ink, hot: &Hot, l: &List) -> Result<()>
     if t.len() == 0 {
         let m = match (&t.error, t.loading, t.view.filter.is_empty()) {
             (Some(e), ..) => e.as_str(),
-            (_, true, _) => "Loading…",
-            (_, _, false) => "No matching items",
-            _ => "This folder is empty",
+            (_, true, _) => tr("Loading…"),
+            (_, _, false) => tr("No matching items"),
+            _ => tr("This folder is empty"),
         };
         let slot = l.slot - 190;
         let mw = c.measure(slot, Font::Heading, m)?.min(g.w - 20.0);
@@ -1250,7 +1267,7 @@ fn info(
     for (i, (k, v)) in [("Kind", kind(e)), ("Size", size), ("Modified", local_time(e.modified))].into_iter().enumerate()
     {
         let yy = y + 34.0 + i as f32 * 24.0;
-        c.label(1911 + i as u64, Font::Small, k, rect(x + 20.0, yy, 70.0, 22.0), ink.dim)?;
+        c.label(1911 + i as u64, Font::Small, tr(k), rect(x + 20.0, yy, 70.0, 22.0), ink.dim)?;
         c.label(1921 + i as u64, Font::Small, &v, rect(x + 92.0, yy, 150.0, 22.0), ink.fg)?;
     }
     Ok(())
@@ -1282,8 +1299,8 @@ fn draw_overview(
     let card = ink.card();
     let mut body = || -> Result<f32> {
         let mut y = top + 12.0 - u.over_scroll;
-        let head = |c: &mut Canvas, slot: u64, s: &str, y: f32| -> Result<()> {
-            c.label(slot, Font::Heading, s, rect(x0, y, w, 30.0), ink.fg)?;
+        let head = |c: &mut Canvas, slot: u64, s: &'static str, y: f32| -> Result<()> {
+            c.label(slot, Font::Heading, tr(s), rect(x0, y, w, 30.0), ink.fg)?;
             Ok(())
         };
         // Drives
@@ -1306,11 +1323,11 @@ fn draw_overview(
             c.label(slot + 1, Font::Title, &p.label, rect(cx + 66.0, cy + 12.0, cw - 80.0, 22.0), ink.fg)?;
             let (line, sub) = match p.space {
                 Some((f, t)) => (
-                    format!("{} free of {}", human_size(f), human_size(t)),
+                    fill("{} free of {}", &[&human_size(f), &human_size(t)]),
                     format!("{:.0}%", 100.0 - f as f64 * 100.0 / t as f64),
                 ),
-                None if p.kind == Kind::Network => ("Network drive".into(), String::new()),
-                None => ("Not ready".into(), String::new()),
+                None if p.kind == Kind::Network => (tr("Network drive").into(), String::new()),
+                None => (tr("Not ready").into(), String::new()),
             };
             c.label(slot + 2, Font::Small, &line, rect(cx + 66.0, cy + 34.0, cw - 80.0, 20.0), ink.dim)?;
             if let Some((f, t)) = p.space {
@@ -1397,26 +1414,26 @@ fn status(
     } else if overview {
         let n = win.ui.data.drives().count();
         let free: u64 = win.ui.data.drives().filter_map(|d| d.space).map(|s| s.0).sum();
-        format!("{n} drives, {} free", human_size(free))
+        fill("{} drives, {} free", &[&n, &human_size(free)])
     } else {
         let mut m = match t.len() {
-            1 => "1 item".to_string(),
-            n => format!("{n} items"),
+            1 => tr("1 item").to_string(),
+            n => fill("{} items", &[&n]),
         };
         if !t.selected.is_empty() {
-            m = format!("{} of {m} selected, {}", t.selected.len(), human_size(t.selected_bytes()));
+            m = fill("{} of {} selected, {}", &[&t.selected.len(), &m, &human_size(t.selected_bytes())]);
         }
         // What is left on this drive.
         let root = t.path.ancestors().last().map(|p| p.to_string_lossy().to_lowercase());
         let d = win.ui.data.drives().find(|d| Some(d.path.to_string_lossy().to_lowercase()) == root);
         if let Some((f, _)) = d.and_then(|d| d.space) {
-            m += &format!("  •  {} free", human_size(f));
+            m += &fill("  •  {} free", &[&human_size(f)]);
         }
         if t.loading {
-            m += "  •  Loading…";
+            m += tr("  •  Loading…");
         }
         if win.running > 0 {
-            m += "  •  Working…";
+            m += tr("  •  Working…");
         }
         m
     };
@@ -1425,7 +1442,7 @@ fn status(
     if overview {
         return Ok(());
     }
-    let mut parts = vec![("Overview".to_string(), PathBuf::from(places::OVERVIEW))];
+    let mut parts = vec![(tr("Overview").to_string(), PathBuf::from(places::OVERVIEW))];
     parts.extend(file_system::crumbs(&t.path));
     let mut widths = vec![];
     for (i, p) in parts.iter().enumerate() {
@@ -1494,7 +1511,7 @@ impl Overlay<'_> {
         let info = match (self.e.is_dir(), peek.and_then(|p| p.folder)) {
             (false, _) => format!("{}  •  {}", kind(self.e), human_size(self.e.size)),
             (true, Some(f)) => folder_size(f),
-            (true, None) => "Counting…".into(),
+            (true, None) => tr("Counting…").into(),
         };
         let iw = c.measure(1971, Font::Small, &info)?;
         c.label(1972, Font::Small, &info, rect(x + bw - iw - 20.0, y, iw + 4.0, 46.0), ink.dim)?;

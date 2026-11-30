@@ -8,6 +8,8 @@ use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use theme::{ColorMode, Role, metrics};
+use ui::lang::t;
+use ui::uia;
 use ui::{Canvas, Font, Look, Rgb, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*; // a null locale name means the user default
@@ -103,6 +105,121 @@ struct State {
     open: bool,
     /// Gets the focus back when the panel closes by itself.
     before: isize,
+}
+
+/// What screen readers hear for each control.
+fn spoken(s: &State, a: Act) -> String {
+    let on = |v: bool| t(if v { "On" } else { "Off" });
+    let vol = |v: f32| format!("{:.0}%", v * 100.0);
+    match a {
+        Act::Volume => format!("{}, {}", t("Sound"), s.st.vol.map_or(t("No device").into(), |v| vol(v.0))),
+        Act::Mute => format!("{}, {}", t("Mute sound"), on(s.st.vol.is_some_and(|v| v.1))),
+        Act::Mic => {
+            let muted = s.mic.as_ref().map(Mic::muted);
+            format!("{}, {}", t("Microphone"), muted.map_or(t("No device"), |m| if m { t("Muted") } else { t("On") }))
+        }
+        Act::Awake => format!("{}, {}", t("Stay awake"), on(s.st.awake)),
+        Act::Mode => {
+            let m = match s.look.ap.mode {
+                ColorMode::Auto => "Auto",
+                ColorMode::Light => "Light",
+                ColorMode::Dark => "Dark",
+            };
+            format!("{}, {}", t("Appearance"), t(m))
+        }
+        Act::AppVolume(i) => s.apps.get(i).map_or(String::new(), |x| format!("{}, {}", x.name, vol(x.get().0))),
+        Act::AppMute(i) => {
+            s.apps.get(i).map_or(String::new(), |x| format!("{}, {}, {}", t("Mute sound"), x.name, on(x.get().1)))
+        }
+        Act::Media(Cmd::Toggle) => {
+            t(if s.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" }).into()
+        }
+        Act::Media(Cmd::Next) => t("Next track").into(),
+        Act::Media(_) => t("Previous track").into(),
+        Act::Month(d) => t(if d < 0 { "Previous month" } else { "Next month" }).into(),
+        Act::Today => t("Today").into(),
+        Act::Launch("overview.exe", _) => t("Overview").into(),
+        Act::Launch(..) => t("Settings").into(),
+        Act::Open(u) => t(match u {
+            "ms-settings:bluetooth" => "Bluetooth",
+            "ms-settings:quiethours" => "Focus",
+            "ms-settings:nightlight" => "Night light",
+            "ms-settings:display" => "Display",
+            "ms-screenclip:" => "Screenshot",
+            "lock:" => "Lock",
+            "ms-actioncenter:" => "Open Windows notifications",
+            _ => "Network",
+        })
+        .into(),
+    }
+}
+
+struct Access(HWND);
+impl uia::Source for Access {
+    fn name(&self) -> String {
+        t(if with(|s| s.kind) == Some(Kind::Today) { "Today" } else { "Control Center" }).into()
+    }
+    fn is_list(&self) -> bool {
+        false
+    }
+    fn ids(&self) -> Vec<u64> {
+        with(|s| if s.open { (1..=s.hits.len() as u64).collect() } else { vec![] }).unwrap_or_default()
+    }
+    fn info(&self, id: u64) -> Option<uia::Info> {
+        with(|s| {
+            let k = (id as usize).checked_sub(1)?;
+            let (r, a) = *s.hits.get(k)?;
+            let (m, z) = (metrics::SHADOW_MARGIN, s.scale);
+            let mut o = POINT::default();
+            // SAFETY: own window.
+            unsafe {
+                let _ = ClientToScreen(s.hwnd, &mut o);
+            }
+            let px = |x: f32, d: i32| (x * z) as i32 + d;
+            Some(uia::Info {
+                name: spoken(s, a),
+                rect: RECT {
+                    left: px(r.left, o.x + m),
+                    top: px(r.top, o.y + TOP),
+                    right: px(r.right, o.x + m),
+                    bottom: px(r.bottom, o.y + TOP),
+                },
+                selected: false,
+                focused: false,
+                offscreen: !s.open,
+                place: (k + 1, s.hits.len()),
+                help: String::new(),
+            })
+        })
+        .flatten()
+    }
+    fn at(&self, x: i32, y: i32) -> Option<u64> {
+        self.ids().into_iter().rev().find(|i| {
+            self.info(*i)
+                .is_some_and(|n| (n.rect.left..n.rect.right).contains(&x) && (n.rect.top..n.rect.bottom).contains(&y))
+        })
+    }
+    fn focus(&self) -> Option<u64> {
+        None
+    }
+    /// The same path as a click, so nothing can behave differently. Sliders have no "press".
+    fn act(&self, id: u64, act: uia::Act) {
+        // Clients focus an element before invoking it.
+        if act != uia::Act::Invoke {
+            return;
+        }
+        let slider = with(|s| s.hits.get((id as usize).wrapping_sub(1)).is_some_and(|h| h.1.slider()));
+        let Some(n) = self.info(id) else { return };
+        if slider == Some(false) {
+            let mut p = POINT { x: (n.rect.left + n.rect.right) / 2, y: (n.rect.top + n.rect.bottom) / 2 };
+            // SAFETY: own window.
+            unsafe {
+                let _ = ScreenToClient(self.0, &mut p);
+                let l = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
+                let _ = PostMessageW(Some(self.0), WM_LBUTTONUP, WPARAM(0), l);
+            }
+        }
+    }
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -278,21 +395,21 @@ fn gb(b: u64) -> f64 {
 fn locale(kind: u32) -> String {
     let mut b = [0u16; 80];
     // SAFETY: buffer carries its length.
-    unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut b)) };
+    unsafe { GetLocaleInfoEx(ui::lang::locale(), kind, Some(&mut b)) };
     platform_windows::from_wide(&b)
 }
 
 fn date(t: &SYSTEMTIME, pat: PCWSTR) -> String {
     let mut b = [0u16; 96];
     // SAFETY: buffer carries its length.
-    unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(t), pat, Some(&mut b), None) };
+    unsafe { GetDateFormatEx(ui::lang::locale(), ENUM_DATE_FORMATS_FLAGS(0), Some(t), pat, Some(&mut b), None) };
     platform_windows::from_wide(&b)
 }
 
 fn time(t: &SYSTEMTIME) -> String {
     let mut b = [0u16; 64];
     // SAFETY: buffer carries its length.
-    unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(t), None, Some(&mut b)) };
+    unsafe { GetTimeFormatEx(ui::lang::locale(), TIME_NOSECONDS, Some(t), None, Some(&mut b)) };
     platform_windows::from_wide(&b)
 }
 
@@ -333,7 +450,7 @@ impl Frame<'_> {
         self.hot == Some(a)
     }
     /// Round toggle with a title and a state line next to it.
-    fn toggle(&mut self, r: D2D_RECT_F, glyph: &str, name: &str, state: &str, on: bool, a: Act) -> Result<()> {
+    fn toggle(&mut self, r: D2D_RECT_F, glyph: &str, name: &'static str, state: &str, on: bool, a: Act) -> Result<()> {
         let hot = self.hit(r, a);
         if hot {
             self.c.rrect(r, 14.0, self.fg, 0.08)?;
@@ -346,10 +463,10 @@ impl Frame<'_> {
         let x = o.right + 9.0;
         let w = r.right - x - 4.0;
         let mid = (r.top + r.bottom) / 2.0;
-        self.text(Font::SmallBold, name, rect(x, mid - 17.0, w, 17.0))?;
+        self.text(Font::SmallBold, t(name), rect(x, mid - 17.0, w, 17.0))?;
         self.text(Font::Small, state, rect(x, mid, w, 17.0))
     }
-    fn small(&mut self, r: D2D_RECT_F, glyph: &str, name: &str, on: bool, a: Act) -> Result<()> {
+    fn small(&mut self, r: D2D_RECT_F, glyph: &str, name: &'static str, on: bool, a: Act) -> Result<()> {
         let hot = self.hit(r, a);
         let ink = if on { self.on } else { self.fg };
         if on {
@@ -358,7 +475,7 @@ impl Frame<'_> {
             self.lift(r, 16.0, if hot { 0.14 } else { 0.0 })?;
         }
         self.center(Font::Glyph, glyph, rect(r.left, r.top + 8.0, r.right - r.left, 26.0), ink)?;
-        self.center(Font::Small, name, rect(r.left + 2.0, r.top + 36.0, r.right - r.left - 4.0, 18.0), ink)
+        self.center(Font::Small, t(name), rect(r.left + 2.0, r.top + 36.0, r.right - r.left - 4.0, 18.0), ink)
     }
     fn slider(&mut self, r: D2D_RECT_F, v: f32, a: Act) -> Result<()> {
         let (w, mid) = (r.right - r.left, (r.top + r.bottom) / 2.0);
@@ -368,8 +485,8 @@ impl Frame<'_> {
         self.c.rrect(rect(r.left + w * v - 8.0, mid - 8.0, 16.0, 16.0), 8.0, [0.0; 3], 0.12)?;
         self.c.rrect(rect(r.left + w * v - 7.5, mid - 7.5, 15.0, 15.0), 7.5, [1.0; 3], 1.0)
     }
-    fn meter(&mut self, r: D2D_RECT_F, name: &str, value: &str, k: f32) -> Result<()> {
-        self.text(Font::SmallBold, name, rect(r.left, r.top, 80.0, 18.0))?;
+    fn meter(&mut self, r: D2D_RECT_F, name: &'static str, value: &str, k: f32) -> Result<()> {
+        self.text(Font::SmallBold, t(name), rect(r.left, r.top, 80.0, 18.0))?;
         self.slot += 1;
         let w = self.c.measure(5000 + self.slot, Font::Small, value)?;
         self.c.label(self.slot, Font::Small, value, rect(r.right - w, r.top, w + 2.0, 18.0), self.fg)?;
@@ -381,7 +498,7 @@ impl Frame<'_> {
         let r = rect(PAD, y, IN, 64.0);
         self.card(r)?;
         self.text(Font::SmallBold, &p.title, rect(PAD + 14.0, y + 12.0, IN - 138.0, 20.0))?;
-        let artist = if p.artist.is_empty() { "Unknown artist" } else { &p.artist };
+        let artist = if p.artist.is_empty() { t("Unknown artist") } else { &p.artist };
         self.text(Font::Small, artist, rect(PAD + 14.0, y + 32.0, IN - 138.0, 18.0))?;
         let keys = [
             ("\u{E892}", Cmd::Previous, p.previous),
@@ -610,8 +727,8 @@ fn control(
     let mut y = PAD;
     f.card(rect(PAD, y, IN, 112.0))?;
     let net = match st.net {
-        Net::Offline => "Offline",
-        Net::Wired => "Connected",
+        Net::Offline => t("Offline"),
+        Net::Wired => t("Connected"),
         Net::Wireless => "Wi-Fi",
     };
     let cell = |i: usize| rect(PAD + (i % 2) as f32 * (half + 8.0), PAD + 4.0 + (i / 2) as f32 * 52.0, half, 52.0);
@@ -623,22 +740,22 @@ fn control(
         st.net != Net::Offline,
         Act::Open("ms-settings:network-status"),
     )?;
-    let (awake, astate) = (st.awake, if st.awake { "Screen stays on" } else { "Off" });
+    let (awake, astate) = (st.awake, if st.awake { t("Screen stays on") } else { t("Off") });
     f.toggle(cell(1), "\u{E7E8}", "Stay awake", astate, awake, Act::Awake)?;
-    f.toggle(cell(2), "\u{E702}", "Bluetooth", "Settings", false, Act::Open("ms-settings:bluetooth"))?;
+    f.toggle(cell(2), "\u{E702}", "Bluetooth", t("Settings"), false, Act::Open("ms-settings:bluetooth"))?;
     let (muted, mstate) = match mic {
-        None => (false, "No device"),
-        Some(true) => (false, "Muted"),
-        Some(false) => (true, "On"),
+        None => (false, t("No device")),
+        Some(true) => (false, t("Muted")),
+        Some(false) => (true, t("On")),
     };
     f.toggle(cell(3), if muted { "\u{E720}" } else { "\u{EC54}" }, "Microphone", mstate, muted, Act::Mic)?;
     y += 120.0;
     let w4 = (IN - 24.0) / 4.0;
     let at = |i: usize, y: f32| rect(PAD + i as f32 * (w4 + 8.0), y, w4, 62.0);
     let mode = match look.ap.mode {
-        ColorMode::Auto => "Auto",
-        ColorMode::Light => "Light",
-        ColorMode::Dark => "Dark",
+        ColorMode::Auto => t("Auto"),
+        ColorMode::Light => t("Light"),
+        ColorMode::Dark => t("Dark"),
     };
     let custom = look.ap.mode != ColorMode::Auto;
     f.small(at(0, y), "\u{E708}", "Focus", false, Act::Open("ms-settings:quiethours"))?;
@@ -647,8 +764,9 @@ fn control(
     f.small(at(3, y), "\u{E7F4}", "Display", false, Act::Open("ms-settings:display"))?;
     y += 70.0;
     f.card(rect(PAD, y, IN, 78.0))?;
-    f.text(Font::SmallBold, "Sound", rect(PAD + 14.0, y + 8.0, 120.0, 20.0))?;
-    let pct = st.vol.map_or("No device".into(), |v| if v.1 { "Muted".into() } else { format!("{:.0}%", v.0 * 100.0) });
+    f.text(Font::SmallBold, t("Sound"), rect(PAD + 14.0, y + 8.0, 120.0, 20.0))?;
+    let pct =
+        st.vol.map_or(t("No device").into(), |v| if v.1 { t("Muted").into() } else { format!("{:.0}%", v.0 * 100.0) });
     f.center(Font::Small, &pct, rect(PAD + IN - 84.0, y + 8.0, 70.0, 20.0), f.fg)?;
     let g = rect(PAD + 10.0, y + 34.0, 32.0, 32.0);
     if f.hit(g, Act::Mute) {
@@ -665,7 +783,7 @@ fn control(
     if !apps.is_empty() {
         let h = 30.0 + 34.0 * apps.len() as f32;
         f.card(rect(PAD, y, IN, h))?;
-        f.text(Font::SmallBold, "Apps playing sound", rect(PAD + 14.0, y + 6.0, 220.0, 20.0))?;
+        f.text(Font::SmallBold, t("Apps playing sound"), rect(PAD + 14.0, y + 6.0, 220.0, 20.0))?;
         for (i, a) in apps.iter().enumerate() {
             let (v, muted) = a.get();
             let r = y + 28.0 + i as f32 * 34.0;
@@ -709,7 +827,8 @@ fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Opt
     let cell = |k: u32| rect(PAD + 10.0 + (k % 7) as f32 * cw, y + 70.0 + (k / 7) as f32 * 34.0, cw, 34.0);
     for d in 0..7u32 {
         // LOCALE_SSHORTESTDAYNAME1 = Monday.
-        let n = locale(0x60 + (start + d) % 7);
+        // Vietnamese one-letter names repeat; its abbreviations (T2 to CN) do not.
+        let n = locale(if ui::lang::vietnamese() { 0x31 } else { 0x60 } + (start + d) % 7);
         f.center(Font::Small, &n, rect(PAD + 10.0 + d as f32 * cw, y + 44.0, cw, 22.0), f.fg)?;
     }
     let lead = calendar::lead(month.0, month.1, start);
@@ -735,7 +854,8 @@ fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Opt
         f.meter(row(0), "CPU", &pct(usage.map(|u| u.0)), usage.map_or(0.0, |u| u.0 as f32 / 100.0))?;
         f.meter(row(1), "Memory", &pct(usage.map(|u| u.1)), usage.map_or(0.0, |u| u.1 as f32 / 100.0))?;
         if let Some((used, total)) = sys::disk() {
-            let s = format!("{:.0} of {:.0} GB", gb(used), gb(total));
+            let n = |v| format!("{:.0}", gb(v));
+            let s = ui::lang::fill("{} of {} GB", &[&n(used), &n(total)]);
             f.meter(row(2), "Disk", &s, used as f32 / total.max(1) as f32)?;
         }
         y += 130.0;
@@ -743,11 +863,19 @@ fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Opt
     let r = rect(PAD, y, IN, 44.0);
     let hot = f.hit(r, Act::Open("ms-actioncenter:"));
     f.lift(r, 16.0, if hot { 0.14 } else { 0.0 })?;
-    f.center(Font::SmallBold, "Open Windows notifications", r, f.fg)
+    f.center(Font::SmallBold, t("Open Windows notifications"), r, f.fg)
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
+        WM_GETOBJECT => {
+            if let Some(r) = uia::List::new(h, Access(h)).get_object(w, l) {
+                return r;
+            }
+            // SAFETY: forwarding.
+            return unsafe { DefWindowProcW(h, m, w, l) };
+        }
+        WM_DESTROY => uia::List::release(h),
         WM_PAINT => {
             with(State::paint);
             // SAFETY: own window.

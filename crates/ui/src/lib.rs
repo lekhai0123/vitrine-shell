@@ -5,6 +5,7 @@ pub mod chrome;
 pub mod clip;
 pub mod edit;
 pub mod ime;
+pub mod lang;
 pub mod shell;
 pub mod snip;
 pub mod uia;
@@ -13,12 +14,13 @@ use platform_windows::registry::{self, HKCU};
 use platform_windows::wide;
 use std::collections::HashMap;
 use theme::{Appearance, ColorMode, DARK, GlassParams, LIGHT, Palette, Preset, Role, metrics};
-use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
@@ -44,6 +46,7 @@ impl Look {
     pub fn current() -> Self {
         const P: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
         let ap = appearance::load();
+        lang::set(ap.language);
         let dark = match ap.mode {
             ColorMode::Auto => registry::dword(HKCU, P, "AppsUseLightTheme") == Some(0),
             ColorMode::Light => false,
@@ -89,6 +92,15 @@ impl Look {
             _ => self.palette,
         }
     }
+}
+
+/// Dots per inch of the window's screen. `VITRINE_DPI` replaces it, to check layouts at scales this machine
+/// does not have.
+pub fn dpi(h: HWND) -> u32 {
+    static TEST: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let set = TEST.get_or_init(|| std::env::var("VITRINE_DPI").ok()?.parse().ok().filter(|d| (96..=480).contains(d)));
+    // SAFETY: plain query.
+    set.unwrap_or_else(|| unsafe { GetDpiForWindow(h) })
 }
 
 fn on_battery() -> bool {

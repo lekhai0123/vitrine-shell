@@ -131,6 +131,14 @@ pub enum ColorMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Language {
+    Auto,
+    English,
+    Vietnamese,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Edge {
     Bottom,
     Left,
@@ -170,6 +178,7 @@ impl Corner {
 #[serde(default)]
 pub struct Appearance {
     pub mode: ColorMode,
+    pub language: Language,
     /// Every surface switches between light and dark with what is behind it. Off: one stable look.
     pub adaptive: bool,
     pub preset: Preset,
@@ -215,6 +224,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             mode: ColorMode::Auto,
+            language: Language::Auto,
             adaptive: false,
             preset: Preset::Balanced,
             clarity: 0.85,

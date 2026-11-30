@@ -65,14 +65,14 @@ pub fn problem(new: &[String], others: &HashSet<String>) -> Option<String> {
     let mut seen = HashSet::new();
     for n in new {
         if let Some(e) = file_system::name_error(n) {
-            return Some(e.into());
+            return Some(ui::lang::t(e).into());
         }
         let k = n.to_lowercase();
         if others.contains(&k) {
-            return Some(format!("“{n}” already exists here"));
+            return Some(ui::lang::fill("“{}” already exists here", &[&n]));
         }
         if !seen.insert(k) {
-            return Some(format!("“{n}” would be used twice"));
+            return Some(ui::lang::fill("“{}” would be used twice", &[&n]));
         }
     }
     None

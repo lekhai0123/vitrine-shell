@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, channel};
 use theme::{Role, metrics};
 use ui::clip::{copy, paste};
 use ui::edit::{Edit, Utf16};
+use ui::lang::{fill, t};
 use ui::shell::{self, Action};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
@@ -204,7 +205,7 @@ impl App {
                 c.rrect(rect(area.left + xa - scroll, m + 46.0, xb - xa, 1.0), 0.0, pal.text, 1.0)?;
             }
             if edit.text.is_empty() {
-                c.label(3, Font::Search, "Search", area, pal.text)?;
+                c.label(3, Font::Search, t("Search"), area, pal.text)?;
             }
             let br = c.brush(pal.text, 1.0)?;
             // SAFETY: as above.
@@ -220,7 +221,7 @@ impl App {
             c.rrect(rect(m + 16.0, y - 1.0, WIDTH - 32.0, 1.0), 0.0, pal.text, 0.15)?;
             y += 4.0;
             if hits.is_empty() {
-                let s = if pending { "Searching…" } else { "No results" };
+                let s = if pending { t("Searching…") } else { t("No results") };
                 c.label(4, Font::Body, s, rect(m + 20.0, y, WIDTH - 40.0, ROW), pal.text)?;
             }
             let first = (sel + 1).saturating_sub(ROWS);
@@ -298,7 +299,7 @@ impl App {
             Some(h) => {
                 self.a11y.announce(&format!("{}, {}, {} of {}", h.title, h.subtitle, self.sel + 1, self.hits.len()))
             }
-            None if !self.edit.text.trim().is_empty() => self.a11y.announce("No results"),
+            None if !self.edit.text.trim().is_empty() => self.a11y.announce(t("No results")),
             None => {}
         }
     }
@@ -486,18 +487,18 @@ fn reset(dc: &ID2D1DeviceContext) -> Result<()> {
 fn footer(h: Option<&Hit>, e: &Engine, hotkey: &str) -> String {
     let st = e.status();
     let mut s = match h.map(|h| h.kind) {
-        Some(Kind::Calc) => "Enter: copy result".to_string(),
+        Some(Kind::Calc) => t("Enter: copy result").to_string(),
         Some(Kind::File | Kind::Folder) => {
-            "Enter: open   Ctrl+Enter: show in folder   Alt+Enter: properties   Ctrl+C: copy path".into()
+            t("Enter: open   Ctrl+Enter: show in folder   Alt+Enter: properties   Ctrl+C: copy path").into()
         }
-        Some(_) => "Enter: open".into(),
-        None => format!("{hotkey} to toggle"),
+        Some(_) => t("Enter: open").into(),
+        None => fill("{} to toggle", &[&hotkey]),
     };
     if st.building {
-        s += "   •   Indexing…";
+        s += t("   •   Indexing…");
     }
     if st.windows_search_error.is_some() {
-        s += "   •   Windows Search unavailable";
+        s += t("   •   Windows Search unavailable");
     }
     s
 }
@@ -647,8 +648,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|a| {
-                // SAFETY: own window.
-                a.scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+                a.scale = ui::dpi(h) as f32 / 96.0;
                 a.panel.reset_background();
                 a.panel.set_paused(!a.visible);
                 a.draw();
@@ -722,7 +722,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
         let hwnd =
             CreateWindowExW(ex, CLASS, w!("Vitrine Search"), WS_POPUP, 0, 0, 100, 100, None, None, Some(inst), None)?;
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let m = 2 * metrics::SHADOW_MARGIN;
         let (pw, ph) = ((WIDTH * scale) as i32 + m, (FIELD * scale) as i32 + m);

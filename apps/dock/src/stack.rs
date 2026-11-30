@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use theme::{Backend, Edge, GlassParams, Role, metrics};
+use ui::lang::{fill, t};
 use ui::shell::{self, Action, Icons};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
@@ -259,14 +260,14 @@ impl State {
         }
         let state = match (&self.items, &self.error) {
             (_, Some(e)) => e.clone(),
-            (None, _) => "Loading…".into(),
-            (Some(v), _) if v.is_empty() => "Empty folder".into(),
+            (None, _) => t("Loading…").into(),
+            (Some(v), _) if v.is_empty() => t("Empty folder").into(),
             _ => String::new(),
         };
         let more = if self.total > cells.len() {
-            format!("Open {} ({} items)", self.name, self.total)
+            fill("Open {} ({} items)", &[&self.name, &self.total])
         } else {
-            format!("Open {}", self.name)
+            fill("Open {}", &[&self.name])
         };
         let (hot, n, text) = (self.hot, cells.len(), &mut self.text);
         self.panel.render(|dc| {

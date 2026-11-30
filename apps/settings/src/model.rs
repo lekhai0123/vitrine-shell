@@ -1,5 +1,5 @@
 //! Every setting: where it lives, what it says, how it reads and writes. No drawing.
-use theme::{Appearance, ColorMode, Corner, Edge, Hide, Preset};
+use theme::{Appearance, ColorMode, Corner, Edge, Hide, Language, Preset};
 use ui::Rgb;
 use windows::core::{HSTRING, Interface, Result};
 
@@ -165,6 +165,16 @@ pub fn pages() -> Vec<Page> {
                             Kind::Segments(&["Auto", "Light", "Dark"]),
                             |a| a.mode as usize as f32,
                             |a, v| a.mode = [ColorMode::Auto, ColorMode::Light, ColorMode::Dark][(v as usize).min(2)],
+                        ),
+                        row(
+                            "Language",
+                            "Auto follows the Windows display language",
+                            Kind::Segments(&["Auto", "English", "Tiếng Việt"]),
+                            |a| a.language as usize as f32,
+                            |a, v| {
+                                a.language =
+                                    [Language::Auto, Language::English, Language::Vietnamese][(v as usize).min(2)]
+                            },
                         ),
                         row(
                             "Accent color",
@@ -414,7 +424,7 @@ pub fn pages() -> Vec<Page> {
                 group(
                     "Files",
                     vec![
-                        keys("Split view", "F3"),
+                        keys("Split view / compare panes", "F3 / F9"),
                         keys("Copy / move to the other pane", "F7 / F8"),
                         keys("Quick Look", "Space"),
                         keys("Rename one or many", "F2"),
@@ -541,5 +551,36 @@ mod tests {
         assert!(find("Blur")(&fixed).is_some() && find("Blur")(&live).is_none());
         assert!(find("Dispersion")(&live).is_some());
         assert!(find("Clarity")(&fixed).is_none());
+    }
+
+    /// Product names and keys stay as they are.
+    #[test]
+    fn everything_is_translated() {
+        const SAME: &[&str] = &["", "Dock", "Launchpad", "Vitrine", "English", "Tiếng Việt", "px", "%"];
+        let mut missing = vec![];
+        let mut check = |s: &'static str| {
+            if !SAME.contains(&s) && !ui::lang::translated(s) {
+                missing.push(s);
+            }
+        };
+        for p in pages() {
+            check(p.name);
+            for g in &p.groups {
+                check(g.title);
+                for r in &g.rows {
+                    check(r.label);
+                    check(r.help);
+                    match r.kind {
+                        Kind::Segments(o) | Kind::Menu(o) => o.iter().for_each(|s| check(s)),
+                        Kind::Button(s) => check(s),
+                        _ => {}
+                    }
+                    if let Some(s) = (r.blocked)(&Appearance { preset: Preset::NoEffects, ..Default::default() }) {
+                        check(s);
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

@@ -4,6 +4,7 @@ use platform_windows::{ComApartment, wide};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use ui::lang::t;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoTaskMemFree, IPersistFile, STGM_READ};
 use windows::Win32::UI::Shell::*;
@@ -70,14 +71,14 @@ fn place(label: &str, path: impl Into<PathBuf>, kind: Kind, section: Section) ->
 
 pub fn gather() -> Data {
     let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return Data::default() };
-    let mut v = vec![place("Overview", OVERVIEW, Kind::Overview, Section::Top)];
+    let mut v = vec![place(t("Overview"), OVERVIEW, Kind::Overview, Section::Top)];
     if let Some(a) = std::env::var_os("APPDATA") {
         let p = PathBuf::from(a).join("Microsoft\\Windows\\Recent");
-        v.push(place("Recent", p, Kind::Recent, Section::Top));
+        v.push(place(t("Recent"), p, Kind::Recent, Section::Top));
     }
     for (k, id) in &icons::FOLDERS {
         if let Some(p) = icons::known(id).map(PathBuf::from).filter(|p| p.is_dir()) {
-            v.push(place(&format!("{k:?}"), p, *k, Section::Favorites));
+            v.push(place(ui::lang::own(&format!("{k:?}")), p, *k, Section::Favorites));
         }
     }
     for p in quick_access().unwrap_or_default().into_iter().take(12) {
@@ -93,7 +94,7 @@ pub fn gather() -> Data {
         v.push(place("OneDrive", p, Kind::Cloud, Section::Locations));
     }
     v.extend(drives());
-    v.push(place("Recycle Bin", TRASH, Kind::Trash, Section::Locations));
+    v.push(place(t("Recycle Bin"), TRASH, Kind::Trash, Section::Locations));
     Data { places: v, recent: recent(12) }
 }
 
@@ -132,7 +133,7 @@ fn drives() -> Vec<Place> {
             let l = platform_windows::from_wide(&name);
             let label = match (l.is_empty(), kind) {
                 (false, _) => format!("{l} ({})", &root[..2]),
-                (true, Kind::Drive) => format!("Local Disk ({})", &root[..2]),
+                (true, Kind::Drive) => format!("{} ({})", t("Local Disk"), &root[..2]),
                 _ => root[..2].to_string(),
             };
             out.push(Place {

@@ -4,6 +4,7 @@
 //! vitrine-explorer [PATH] [--safe] [--exit-with-last]
 mod access;
 mod batch;
+mod compare;
 mod drop;
 mod icons;
 mod model;
@@ -24,6 +25,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use ui::chrome;
 use ui::edit::{Edit, Utf16};
+use ui::lang::{fill, t as tr};
 use ui::shell::{self, Action};
 use ui::uia;
 use view::{Field, Hot, Ui};
@@ -49,6 +51,7 @@ const WM_MODAL: u32 = WM_APP + 6;
 const WM_PLACES: u32 = WM_APP + 7;
 const WM_COLUMN: u32 = WM_APP + 8;
 const WM_PEEK: u32 = WM_APP + 9;
+const WM_COMPARE: u32 = WM_APP + 30;
 // Own context menu commands.
 const M_TAB: u32 = transfer::OWN;
 const M_PATH: u32 = transfer::OWN + 1;
@@ -58,6 +61,7 @@ const M_QUICK: u32 = transfer::OWN + 4;
 const M_PEER: u32 = transfer::OWN + 5;
 const M_COPY: u32 = transfer::OWN + 6;
 const M_MOVE: u32 = transfer::OWN + 7;
+const M_COMPARE: u32 = transfer::OWN + 71;
 const M_UNTAG: u32 = transfer::OWN + 10;
 const M_TAG: u32 = transfer::OWN + 11;
 const COPYDATA_OPEN: usize = 0x5654_5831;
@@ -120,6 +124,8 @@ pub struct Win {
     /// Rubber band: start and end in list content coordinates, and the selection it extends.
     band: Option<Band>,
     quick: bool,
+    /// Comparison of the two panes, over everything else.
+    sheet: Option<compare::Sheet>,
     peek: Option<peek::Peek>,
     job: Option<(PathBuf, peek::Job)>,
     peek_tx: Sender<peek::Peek>,
@@ -277,18 +283,43 @@ impl Win {
         self.sync();
         self.dirty();
     }
+    /// Compares the folders of the two panes.
+    fn compare(&mut self) {
+        let t = self.tab();
+        let pair = t.peer.as_ref().map(|p| (t.path.clone(), p.path.clone(), t.right));
+        match pair {
+            Some((a, b, right)) if a != b && !places::is_overview(&a) && !places::is_overview(&b) => {
+                let (l, r) = if right { (b, a) } else { (a, b) };
+                self.sheet = Some(compare::Sheet::start(&l, &r, self.wake(WM_COMPARE)));
+            }
+            Some((a, b, _)) if a == b => self.status = tr("Both panes show the same folder.").into(),
+            _ => self.status = tr("Compare needs two folders side by side (F3).").into(),
+        }
+        self.dirty();
+    }
+    fn sheet_press(&mut self, b: compare::Button) {
+        let Some(s) = &mut self.sheet else { return };
+        let ops = s.press(b);
+        if ops.is_some() || b == compare::Button::Close {
+            self.sheet = None;
+        }
+        if let Some(o) = ops {
+            self.run_ops(o, false);
+        }
+        self.dirty();
+    }
     /// Copies or moves the selection into the folder of the other pane.
     fn across(&mut self, mv: bool) {
         let items = self.tab().selection();
         let Some(to) = self.tab().peer.as_ref().map(|p| p.path.clone()) else {
-            self.status = "Split view is off. F3 opens it.".into();
+            self.status = tr("Split view is off. F3 opens it.").into();
             return;
         };
         if places::is_overview(&to) || items.is_empty() {
             return;
         }
         if items.iter().all(|i| i.parent() == Some(to.as_path())) {
-            self.status = "Both panes show the same folder.".into();
+            self.status = tr("Both panes show the same folder.").into();
             return;
         }
         self.drop_files(items, to, mv);
@@ -469,7 +500,7 @@ impl Win {
             }
         }
         if clash {
-            self.status = "A new name is still used by another selected item. Try another pattern.".into();
+            self.status = tr("A new name is still used by another selected item. Try another pattern.").into();
             return self.dirty();
         }
         self.close_field();
@@ -506,7 +537,7 @@ impl Win {
     fn reopen(&mut self) {
         match self.closed.pop() {
             Some(p) => self.open_tab(&p),
-            None => self.status = "No closed tab".into(),
+            None => self.status = tr("No closed tab").into(),
         }
     }
     /// Pointer position in list content coordinates.
@@ -567,9 +598,9 @@ impl Win {
             match r {
                 Ok(o) => {
                     self.status = if o.failed > 0 {
-                        format!("{} item(s) could not be processed", o.failed)
+                        fill("{} item(s) could not be processed", &[&o.failed])
                     } else if undoing {
-                        "Undone".into()
+                        tr("Undone").into()
                     } else {
                         String::new()
                     };
@@ -615,7 +646,7 @@ impl Win {
 
     pub fn drop_files(&mut self, items: Vec<PathBuf>, to: PathBuf, mv: bool) {
         if transfer::into_itself(&items, &to) {
-            self.status = "A folder can't be moved or copied into itself.".into();
+            self.status = tr("A folder can't be moved or copied into itself.").into();
             self.dirty();
             return;
         }
@@ -692,7 +723,7 @@ impl Win {
                     return self.close_field();
                 };
                 if let Some(e) = file_system::name_error(&text) {
-                    self.status = e.into();
+                    self.status = tr(e).into();
                     self.dirty();
                     return;
                 }
@@ -708,7 +739,7 @@ impl Win {
                 if p.is_absolute() {
                     self.navigate(&p);
                 } else {
-                    self.status = "Enter a full path.".into();
+                    self.status = tr("Enter a full path.").into();
                 }
                 self.close_field();
             }
@@ -798,7 +829,7 @@ impl Win {
             return;
         }
         let dir = self.tab().path.clone();
-        let name = file_system::free_name(&dir, "New folder");
+        let name = file_system::free_name(&dir, tr("New folder"));
         self.tab_mut().pending = Some(name.clone());
         self.run_ops(vec![Op::NewFolder { dir, name }], false);
     }
@@ -863,6 +894,19 @@ impl Win {
     fn key(&mut self, w: WPARAM) -> bool {
         let (k, ctrl, shift, alt) = ui::key(w);
         let k = VIRTUAL_KEY(k);
+        if let Some(s) = &mut self.sheet {
+            match k {
+                VK_ESCAPE | VK_F9 => self.sheet = None,
+                VK_RETURN => self.sheet_press(compare::Button::Copy),
+                VK_DOWN => s.scroll(30.0),
+                VK_UP => s.scroll(-30.0),
+                VK_NEXT => s.scroll(300.0),
+                VK_PRIOR => s.scroll(-300.0),
+                _ => {}
+            }
+            self.dirty();
+            return true;
+        }
         if self.field != Field::None && !alt && self.field_key(k, ctrl, shift) {
             return true;
         }
@@ -893,6 +937,7 @@ impl Win {
             VK_TAB if !ctrl && !alt && self.tab().peer.is_some() => self.focus_peer(),
             VK_F7 => self.across(false),
             VK_F8 => self.across(true),
+            VK_F9 => self.compare(),
             VK_B if ctrl => self.toggle_sidebar(),
             VK_HOME if alt => self.navigate(Path::new(places::OVERVIEW)),
             VK_F5 => {
@@ -950,7 +995,7 @@ impl Win {
             VK_V if ctrl => self.paste(),
             VK_Z if ctrl => match self.undo.pop() {
                 Some(o) => self.run_ops(o, true),
-                None => self.status = "Nothing to undo".into(),
+                None => self.status = tr("Nothing to undo").into(),
             },
             VK_N if ctrl && shift => self.new_folder(),
             VK_N if ctrl => {
@@ -1082,6 +1127,8 @@ impl Win {
                 }
             }
             Hot::Quick => self.quick = false,
+            Hot::Compare if !right => self.compare(),
+            Hot::Sheet(b) if !right => self.sheet_press(b),
             _ if right => {}
             Hot::Close => chrome::press(self.hwnd, chrome::Button::Close),
             Hot::Minimize => chrome::press(self.hwnd, chrome::Button::Minimize),
@@ -1321,29 +1368,30 @@ fn run_modal(h: HWND) {
             let tag = with(h, |w| (n == 1).then(|| w.tags.get(&items[0])).flatten()).flatten();
             if n > 0 && !place {
                 let mut own: Vec<(u32, &str)> =
-                    tags::COLORS.iter().enumerate().map(|(i, c)| (M_TAG + i as u32, c.0)).collect();
-                own.push((M_UNTAG, "None"));
-                menu.submenu("Tag", &own, tag.map(|t| M_TAG + t as u32));
+                    tags::COLORS.iter().enumerate().map(|(i, c)| (M_TAG + i as u32, tr(c.0))).collect();
+                own.push((M_UNTAG, tr("None")));
+                menu.submenu(tr("Tag"), &own, tag.map(|t| M_TAG + t as u32));
             }
             let mut own = vec![];
             if n == 1 && !place {
-                own.push((M_QUICK, "Quick Look\tSpace"));
+                own.push((M_QUICK, tr("Quick Look\tSpace")));
                 if items[0].is_dir() {
-                    own.push((M_TAB, "Open in new tab"));
+                    own.push((M_TAB, tr("Open in new tab")));
                 }
             }
             if place || (n == 1 && items[0].is_dir()) {
-                own.push((M_PEER, "Open in other pane"));
+                own.push((M_PEER, tr("Open in other pane")));
             }
             if n > 0 && !place && with(h, |w| w.tab().peer.is_some()) == Some(true) {
-                own.push((M_COPY, "Copy to other pane\tF7"));
-                own.push((M_MOVE, "Move to other pane\tF8"));
+                own.push((M_COPY, tr("Copy to other pane\tF7")));
+                own.push((M_MOVE, tr("Move to other pane\tF8")));
+                own.push((M_COMPARE, tr("Compare panes…\tF9")));
             }
             if n > 1 {
-                own.push((M_BATCH, "Rename items…\tF2"));
+                own.push((M_BATCH, tr("Rename items…\tF2")));
             }
-            own.push((M_PATH, "Copy path\tCtrl+Shift+C"));
-            own.push((M_TERMINAL, "Open terminal here\tF4"));
+            own.push((M_PATH, tr("Copy path\tCtrl+Shift+C")));
+            own.push((M_TERMINAL, tr("Open terminal here\tF4")));
             menu.prepend(&own);
             let menu = Rc::new(menu);
             MENU.set(Some(menu.clone()));
@@ -1365,6 +1413,7 @@ fn run_modal(h: HWND) {
                         }
                         M_COPY => w.across(false),
                         M_MOVE => w.across(true),
+                        M_COMPARE => w.compare(),
                         M_PATH => w.copy_paths(),
                         M_TERMINAL => w.terminal(),
                         M_BATCH => w.rename(),
@@ -1479,6 +1528,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 x.dirty();
             });
         }
+        WM_COMPARE => {
+            with(h, |s| {
+                if let Some(c) = &mut s.sheet {
+                    c.receive();
+                }
+                s.dirty();
+            });
+        }
         WM_PEEK => {
             with(h, Win::on_peek);
         }
@@ -1582,7 +1639,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             let (x, y) = xy(l);
             let (x, y) = client(h, POINTL { x, y });
             with(h, |s| {
-                if s.ui.over_sidebar(x, y) {
+                if let Some(c) = &mut s.sheet {
+                    c.scroll(d);
+                } else if s.ui.over_sidebar(x, y) {
                     let n = s.tags.used().len();
                     s.ui.scroll_side(d, n);
                 } else if matches!(s.ui.hit(s, x, y), Hot::Other(_)) {
@@ -1680,7 +1739,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             // A running copy keeps its own progress dialog; its owner must stay until it ends.
             if busy > 0 {
                 with(h, |x| {
-                    x.status = "A file operation is still running.".into();
+                    x.status = tr("A file operation is still running.").into();
                     x.dirty();
                 });
                 return LRESULT(0);
@@ -1746,7 +1805,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             hwnd,
             rc.right as u32,
             rc.bottom as u32,
-            GetDpiForWindow(hwnd) as f32 / 96.0,
+            ui::dpi(hwnd) as f32 / 96.0,
             work::Images::start(itx, wake(WM_IMAGE)),
             (ptx, wake(WM_PLACES)),
         )?;
@@ -1790,6 +1849,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             closed: vec![],
             band: None,
             quick: false,
+            sheet: None,
             peek: None,
             job: None,
             peek_tx,

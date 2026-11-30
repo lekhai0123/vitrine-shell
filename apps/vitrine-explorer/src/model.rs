@@ -40,7 +40,7 @@ impl Tab {
     }
     pub fn title(&self) -> String {
         if crate::places::is_overview(&self.path) {
-            return "Overview".into();
+            return ui::lang::t("Overview").into();
         }
         self.path
             .file_name()

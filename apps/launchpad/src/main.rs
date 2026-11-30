@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
 use theme::{Backend, GlassParams, Role, Spring};
 use ui::edit::{Edit, Utf16};
+use ui::lang::t;
 use ui::shell::{self, Action, Icons};
+use ui::uia;
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -26,6 +28,7 @@ use windows::core::*;
 
 const CLASS: PCWSTR = w!("VitrineLaunchpad");
 const WM_BG: u32 = WM_APP + 1;
+const WM_UIA: u32 = WM_APP + 60;
 const WM_ICON: u32 = WM_APP + 2;
 const WM_APPS: u32 = WM_APP + 3;
 const ICON: f32 = 76.0;
@@ -201,12 +204,12 @@ impl App {
             c.label(1, Font::Icon, "\u{E721}", rect(f.left + 12.0, f.top, 20.0, 34.0), fg)?;
             let inner = rect(f.left + 38.0, f.top, 228.0, 34.0);
             if edit.text.is_empty() && edit.composing().is_none() {
-                c.label(2, Font::Body, "Search apps", inner, fg)?;
+                c.label(2, Font::Body, t("Search apps"), inner, fg)?;
             } else {
                 ui::field(&mut c, 3, edit, inner, fg, accent)?;
             }
             if cells.is_empty() {
-                let t = if loaded { "No apps found" } else { "Loading…" };
+                let t = if loaded { t("No apps found") } else { t("Loading…") };
                 let tw = c.measure(4, Font::Search, t)?;
                 c.label(5, Font::Search, t, rect((w - tw) / 2.0, h / 2.0 - 20.0, tw + 4.0, 40.0), fg)?;
             }
@@ -289,6 +292,69 @@ impl App {
                 self.dirty();
             }
             _ => {}
+        }
+    }
+}
+
+struct Access(HWND);
+impl uia::Source for Access {
+    fn name(&self) -> String {
+        "Launchpad".into()
+    }
+    fn is_list(&self) -> bool {
+        true
+    }
+    fn ids(&self) -> Vec<u64> {
+        with(|a| (1..=a.shown.len() as u64).collect()).unwrap_or_default()
+    }
+    fn info(&self, id: u64) -> Option<uia::Info> {
+        with(|a| {
+            let k = (id as usize).checked_sub(1)?;
+            let app = a.apps.get(*a.shown.get(k)?)?;
+            let (c, r, gx, gy) = a.grid();
+            let per = c * r;
+            let (x, y) = (gx + (k % per % c) as f32 * CELL.0, gy + (k % per / c) as f32 * CELL.1);
+            let mut o = POINT::default();
+            // SAFETY: own window.
+            unsafe {
+                let _ = ClientToScreen(a.hwnd, &mut o);
+            }
+            let px = |v: f32, d: i32| (v * a.scale) as i32 + d;
+            let on = a.sel == Some(k);
+            Some(uia::Info {
+                name: app.name.clone(),
+                rect: RECT {
+                    left: px(x, o.x),
+                    top: px(y, o.y),
+                    right: px(x + CELL.0, o.x),
+                    bottom: px(y + CELL.1, o.y),
+                },
+                selected: on,
+                focused: on,
+                offscreen: k / per != a.page,
+                place: (k + 1, a.shown.len()),
+                help: String::new(),
+            })
+        })
+        .flatten()
+    }
+    fn at(&self, x: i32, y: i32) -> Option<u64> {
+        let mut p = POINT { x, y };
+        // SAFETY: own window.
+        unsafe {
+            let _ = ScreenToClient(self.0, &mut p);
+        }
+        let l = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
+        with(|a| a.at(l)).flatten().map(|i| i as u64 + 1)
+    }
+    fn focus(&self) -> Option<u64> {
+        with(|a| a.sel).flatten().map(|i| i as u64 + 1)
+    }
+    fn act(&self, id: u64, act: uia::Act) {
+        // SAFETY: own window.
+        unsafe {
+            let w = WPARAM((act == uia::Act::Invoke) as usize);
+            let _ = PostMessageW(Some(self.0), WM_UIA, w, LPARAM(id as isize));
         }
     }
 }
@@ -437,8 +503,32 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
+        WM_GETOBJECT => {
+            if let Some(r) = uia::List::new(h, Access(h)).get_object(w, l) {
+                return r;
+            }
+            // SAFETY: forwarding.
+            return unsafe { DefWindowProcW(h, m, w, l) };
+        }
+        WM_DESTROY => uia::List::release(h),
+        WM_UIA => {
+            with(|a| {
+                let k = (l.0 as usize).wrapping_sub(1);
+                if k < a.shown.len() {
+                    a.sel = Some(k);
+                    a.go(k / a.per_page());
+                    if w.0 == 1 {
+                        a.open(k);
+                    }
+                }
+            });
+        }
         WM_KEYDOWN => {
+            let before = with(|a| a.sel).flatten();
             with(|a| a.key(w));
+            if with(|a| a.sel).flatten() != before {
+                uia::List::new(h, Access(h)).focus_changed();
+            }
         }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
             if with(|a| a.armed) == Some(true) {
@@ -505,7 +595,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 post(WM_APPS);
             }
         });
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, pw as u32, ph as u32, params(&look), look.palette, WM_BG)?;
         panel.set_shape(0.0, 0.0);
