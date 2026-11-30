@@ -18,6 +18,8 @@ pub enum Cmd {
     Toggle,
     Next,
     Previous,
+    /// Report again even if nothing changed.
+    Refresh,
 }
 
 /// Dropping it ends the worker.
@@ -64,13 +66,14 @@ fn work(rx: &Receiver<Cmd>, done: &impl Fn(Option<Playing>)) -> windows::core::R
             last = now.clone();
             done(now.flatten());
         }
-        match rx.recv_timeout(Duration::from_millis(1000)) {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Cmd::Refresh) => last = None,
             Ok(c) => {
                 if let Ok(s) = m.GetCurrentSession() {
                     let _ = match c {
                         Cmd::Toggle => s.TryTogglePlayPauseAsync(),
                         Cmd::Next => s.TrySkipNextAsync(),
-                        Cmd::Previous => s.TrySkipPreviousAsync(),
+                        Cmd::Previous | Cmd::Refresh => s.TrySkipPreviousAsync(),
                     }
                     .and_then(|o| o.join());
                 }

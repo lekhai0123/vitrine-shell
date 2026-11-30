@@ -12,7 +12,7 @@ use glass_engine::panel::Panel;
 use platform_windows::{ComApartment, Handle, wide};
 use std::cell::RefCell;
 use sys::{Audio, Load, Net, NetWatch, Wake};
-use theme::{Backend, GlassParams, Role};
+use theme::{Backend, GlassParams, Palette, Role};
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*; // a null locale name means the user default
@@ -35,6 +35,8 @@ const WM_FG: u32 = WM_APP + 4;
 const T_CLOCK: usize = 1;
 const T_LOAD: usize = 2;
 pub const HEIGHT: f32 = 30.0;
+/// Width of the show-desktop strip.
+const DESKTOP: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hot {
@@ -43,6 +45,8 @@ enum Hot {
     Search,
     Status,
     Clock,
+    /// Narrow strip at the very end: show desktop.
+    Desktop,
 }
 
 pub struct Bar {
@@ -73,15 +77,14 @@ fn with<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
     BAR.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-/// The bar sits over nothing but wallpaper (its space is reserved), so no capture is needed.
+/// A plain milky strip: no background source at all, so nothing of the wallpaper's colours shows.
 fn params(l: &Look) -> GlassParams {
-    let p = l.params(Role::Text);
-    GlassParams {
-        backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper },
-        refraction_px: 0.0,
-        highlight: p.highlight * 0.3,
-        ..p
-    }
+    GlassParams { backend: Backend::Flat, highlight: 0.0, ..l.params(Role::Text) }
+}
+
+/// The bar's palette: almost opaque.
+fn milky(p: Palette) -> Palette {
+    Palette { flat_strength: 0.985, ..p }
 }
 
 unsafe extern "system" fn on_fg(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
@@ -227,7 +230,7 @@ impl Bar {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let pal = self.look.on_glass(self.panel.backdrop_dark());
+        let pal = milky(self.look.palette);
         self.panel.set_palette(pal);
         let (s, fg) = (self.scale, pal.text);
         let w = self.panel.size().0 as f32 / s;
@@ -255,8 +258,21 @@ impl Bar {
             c.label(2, Font::Title, &app, rect(54.0, 0.0, 420.0, HEIGHT), fg)?;
             // Right side, laid out from the edge inwards.
             let cw = c.measure(3, Font::Body, &time)?;
-            let mut x = w - 14.0 - cw;
-            mark(&c, x - 10.0, w - 4.0, Hot::Clock)?;
+            let end = w - DESKTOP;
+            hits.push((end, w + 1.0, Hot::Desktop));
+            if hot == Some(Hot::Desktop) {
+                c.rrect(rect(end, 0.0, DESKTOP, HEIGHT), 0.0, fg, 0.16)?;
+            }
+            c.rrect(rect(end, 6.0, 1.0, HEIGHT - 12.0), 0.0, fg, 0.35)?;
+            let mut mark = |c: &Canvas, l: f32, r: f32, what: Hot| -> Result<()> {
+                hits.push((l, r, what));
+                if hot == Some(what) {
+                    c.rrect(rect(l, 3.0, r - l, HEIGHT - 6.0), 7.0, fg, 0.14)?;
+                }
+                Ok(())
+            };
+            let mut x = end - 14.0 - cw;
+            mark(&c, x - 10.0, end - 4.0, Hot::Clock)?;
             c.label(3, Font::Body, &time, rect(x, 0.0, cw + 4.0, HEIGHT), fg)?;
             x -= 18.0;
             let right = x;
@@ -288,6 +304,7 @@ impl Bar {
                 c.label(9, Font::Small, &load, rect(x - 20.0 - lw, 0.0, lw + 4.0, HEIGHT), fg)?;
             }
             let _ = accent;
+            c.rrect(rect(0.0, HEIGHT - 1.0, w, 1.0), 0.0, fg, 0.10)?;
             // SAFETY: as above.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
             Ok(())
@@ -572,6 +589,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 Some(Hot::Status) => {
                     with(|b| b.flyout(Kind::Control));
                 }
+                Some(Hot::Desktop) => ui::actions::show_desktop(),
                 Some(Hot::Clock) => {
                     with(|b| b.flyout(Kind::Today));
                 }

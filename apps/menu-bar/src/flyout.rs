@@ -82,6 +82,8 @@ struct State {
     apps: Vec<Session>,
     playing: Option<Playing>,
     media: Option<Media>,
+    /// Until then the play state shown is the one the user just asked for: players report late.
+    asked: Option<(Instant, bool)>,
     tx: Sender<Option<Playing>>,
     rx: Receiver<Option<Playing>>,
     load: Load,
@@ -140,6 +142,7 @@ impl Flyout {
                 apps: vec![],
                 playing: None,
                 media: None,
+                asked: None,
                 tx,
                 rx,
                 load: Load::default(),
@@ -518,6 +521,11 @@ impl State {
                 if let Some(m) = &self.media {
                     m.send(c)
                 }
+                // Answer the click at once; the player's own report follows.
+                if let (Cmd::Toggle, Some(p)) = (c, &mut self.playing) {
+                    p.playing = !p.playing;
+                    self.asked = Some((Instant::now(), p.playing));
+                }
             }
             Act::AppMute(i) => {
                 if let Some(s) = self.apps.get(i) {
@@ -570,8 +578,8 @@ fn control(
         st.net != Net::Offline,
         Act::Open("ms-settings:network-status"),
     )?;
-    let (awake, astate) = (st.awake, if st.awake { "On" } else { "Off" });
-    f.toggle(cell(1), "\u{E7E8}", "Keep awake", astate, awake, Act::Awake)?;
+    let (awake, astate) = (st.awake, if st.awake { "Screen stays on" } else { "Off" });
+    f.toggle(cell(1), "\u{E7E8}", "Stay awake", astate, awake, Act::Awake)?;
     f.toggle(cell(2), "\u{E702}", "Bluetooth", "Settings", false, Act::Open("ms-settings:bluetooth"))?;
     let (muted, mstate) = match mic {
         None => (false, "No device"),
@@ -710,7 +718,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_MEDIA => {
             with(|s| {
                 let before = s.height();
-                while let Ok(p) = s.rx.try_recv() {
+                while let Ok(mut p) = s.rx.try_recv() {
+                    if let (Some((t, want)), Some(p)) = (s.asked, &mut p) {
+                        if p.playing == want || t.elapsed().as_millis() > 2500 {
+                            s.asked = None;
+                        } else {
+                            p.playing = want;
+                        }
+                    }
                     s.playing = p;
                 }
                 if s.height() != before {
@@ -721,6 +736,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_TIMER => {
             with(|s| {
+                // The player never did what was asked: show what it really does.
+                if s.asked.is_some_and(|a| a.0.elapsed().as_millis() > 2500) {
+                    s.asked = None;
+                    if let Some(m) = &s.media {
+                        m.send(Cmd::Refresh);
+                    }
+                }
                 if s.kind == Kind::Today {
                     s.usage = s.load.sample().or(s.usage);
                 } else if s.drag.is_none() {

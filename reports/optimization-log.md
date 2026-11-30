@@ -20,5 +20,6 @@ Chỉ ghi thay đổi có số đo trước và sau, cùng máy. "Busy" = đo kh
 | Dock, nền tĩnh | Chép và chờ GPU cả khi thay đổi ở chỗ khác | 6–7% một lõi (sau khi lên 60 Hz) | 0,4–0,8% một lõi | Như trên |
 | Dock, nội dung cuộn bên dưới | Vẽ lại 60 lần/s | 20% một lõi ở nhịp cũ | 21–24% một lõi | Như trên |
 | Dock Balanced, rê chuột | Capture tranh với animation | P99 39–50 ms, 13–48 khung > 25 ms (bản trung gian) | P99 27–32 ms, 6–17/627 khung > 25 ms | Performance: 18,5 ms, 0 khung |
+| Menu Bar, RAM (private WS) | Giữ texture hình nền chỉ để làm nền kính | 21–22 MiB | 14,4 MiB (panel đã đóng hoặc chưa mở) | Một lần đo |
 
 Ghi chú: ở hai dòng typo và AND, quy tắc khớp cũng đổi (token chứa chữ số phải khớp chính xác), nên không chỉ là tối ưu mã.

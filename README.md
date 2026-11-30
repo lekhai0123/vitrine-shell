@@ -61,8 +61,8 @@ Trạng thái cũ được ghi trước khi đổi; tiến trình canh trả tas
 
 ### Menu Bar
 
-Vùng trạng thái mở **Control Center**: mạng, giữ máy thức, micro, sáng/tối, âm lượng chung và từng app, media đang phát, chụp màn hình,
-khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút mở thông báo Windows. Menu góc trái có ngủ, đăng xuất, khởi động lại, tắt máy.
+Vùng trạng thái mở **Control Center**: mạng, Stay awake (màn hình và máy không tự ngủ), micro, sáng/tối, âm lượng chung và từng app, media đang phát, chụp màn hình,
+khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút mở thông báo Windows. Ô hẹp ở cuối thanh hiện hoặc khôi phục desktop như Win+D. Menu góc trái có ngủ, đăng xuất, khởi động lại, tắt máy.
 
 ### Overview, Launchpad, góc nóng
 
