@@ -25,7 +25,7 @@ impl Target {
         let files = self.files.borrow();
         let h = HWND(self.hwnd as _);
         let (x, y) = client(h, *pt);
-        let Some(dir) = with(h, |w| w.drop_dir(x, y)) else { return (DROPEFFECT_NONE, None) };
+        let Some(Some(dir)) = with(h, |w| w.drop_dir(x, y)) else { return (DROPEFFECT_NONE, None) };
         if files.is_empty() || transfer::into_itself(&files, &dir) {
             return (DROPEFFECT_NONE, None);
         }

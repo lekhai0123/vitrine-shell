@@ -176,7 +176,7 @@ impl Text {
         let t: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: slice carries its length.
         let l = unsafe { self.f.CreateTextLayout(&t, &f, w.max(1.0), h.max(1.0))? };
-        if self.cache.len() > 512 {
+        if self.cache.len() > 2048 {
             self.cache.clear();
         }
         self.cache.insert(slot, (s.into(), w, h, l.clone()));
@@ -238,13 +238,18 @@ impl Canvas<'_> {
             let edge = self.brush([1.0; 3], 0.35)?;
             self.dc.DrawRoundedRectangle(&rr, &edge, (side * 0.012).max(0.6), None);
         }
-        // Glyphs are laid out once at a fixed size and scaled, so magnification does not reshape text.
+        self.glyph(slot, r, 0.52, glyph, [1.0; 3], 1.0)
+    }
+    /// One symbol centred in `r`, `share` of its width tall, scaled from a fixed layout so that resizing does
+    /// not reshape text.
+    pub fn glyph(&mut self, slot: u64, r: D2D_RECT_F, share: f32, glyph: &str, c: Rgb, a: f32) -> Result<()> {
+        let side = r.right - r.left;
         let l = self.text.layout(slot, Font::Glyph, glyph, 100.0, 24.0)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: inside BeginDraw/EndDraw; transform restored.
         unsafe {
             l.GetMetrics(&mut m)?;
-            let k = side * 0.52 / 18.0;
+            let k = side * share / 18.0;
             let mut old = windows_numerics::Matrix3x2::identity();
             self.dc.GetTransform(&mut old);
             let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
@@ -257,11 +262,14 @@ impl Canvas<'_> {
                 M32: cy - 12.0 * k,
             };
             self.dc.SetTransform(&(t * old));
-            let w = self.brush([1.0; 3], 1.0)?;
+            let w = self.brush(c, a)?;
             self.dc.DrawTextLayout(point(0.0, 0.0), &l, &w, D2D1_DRAW_TEXT_OPTIONS_NONE);
             self.dc.SetTransform(&old);
         }
         Ok(())
+    }
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgb, a: f32) -> Result<()> {
+        self.rrect(rect(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)), 0.0, c, a)
     }
     pub fn label(&mut self, slot: u64, font: Font, s: &str, r: D2D_RECT_F, c: Rgb) -> Result<IDWriteTextLayout> {
         let l = self.text.layout(slot, font, s, r.right - r.left, r.bottom - r.top)?;

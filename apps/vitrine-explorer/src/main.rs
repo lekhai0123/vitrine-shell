@@ -5,8 +5,10 @@
 mod access;
 mod batch;
 mod drop;
+mod icons;
 mod model;
 mod peek;
+mod places;
 mod tags;
 mod view;
 mod work;
@@ -52,6 +54,9 @@ const M_PATH: u32 = transfer::OWN + 1;
 const M_TERMINAL: u32 = transfer::OWN + 2;
 const M_BATCH: u32 = transfer::OWN + 3;
 const M_QUICK: u32 = transfer::OWN + 4;
+const M_PEER: u32 = transfer::OWN + 5;
+const M_COPY: u32 = transfer::OWN + 6;
+const M_MOVE: u32 = transfer::OWN + 7;
 const M_UNTAG: u32 = transfer::OWN + 10;
 const M_TAG: u32 = transfer::OWN + 11;
 const COPYDATA_OPEN: usize = 0x5654_5831;
@@ -64,6 +69,8 @@ enum Modal {
         items: Vec<PathBuf>,
         dir: PathBuf,
         extended: bool,
+        /// The item is a sidebar entry, not the selection.
+        place: bool,
     },
     Drag(Vec<PathBuf>),
     /// Tagged items of one colour, to jump to.
@@ -88,12 +95,16 @@ pub struct Win {
     generation: u64,
     loader: Option<work::Loader>,
     watch: Option<work::Watch>,
+    /// Loader and watcher of the inactive pane.
+    peer_load: (Option<work::Loader>, Option<work::Watch>),
+    /// Divider being dragged.
+    edge: Option<Hot>,
     list_tx: Sender<work::Listing>,
     list_rx: Receiver<work::Listing>,
     image_rx: Receiver<work::Image>,
     op_tx: Sender<(Result<Outcome>, bool)>,
     op_rx: Receiver<(Result<Outcome>, bool)>,
-    place_rx: Receiver<Vec<work::Place>>,
+    place_rx: Receiver<places::Data>,
     col_tx: Sender<work::Column>,
     col_rx: Receiver<work::Column>,
     undo: Vec<Vec<Op>>,
@@ -162,9 +173,19 @@ impl Win {
         self.generation += 1;
         let g = self.generation;
         let (p, v) = (self.tab().path.clone(), self.tab().view.clone());
+        let over = places::is_overview(&p);
         let t = self.tab_mut();
         t.generation = g;
-        t.loading = true;
+        t.loading = !over;
+        if over {
+            // Nothing to list: drives and recent files are gathered instead.
+            t.set(vec![], vec![]);
+            (self.loader, self.watch) = (None, None);
+            self.ui.over_scroll = 0.0;
+            self.ui.reload_places();
+            self.set_title();
+            return self.dirty();
+        }
         if fresh {
             // The old watcher may be blocked in the kernel; its Drop cancels that.
             self.watch = None;
@@ -182,6 +203,124 @@ impl Win {
             self.load_columns();
         }
         self.dirty();
+    }
+
+    /// Loads the inactive pane.
+    fn reload_peer(&mut self, fresh: bool) {
+        self.generation += 1;
+        let (g, wake, tx) = (self.generation, self.wake(WM_LISTING), self.list_tx.clone());
+        let changed = self.wake(WM_CHANGED);
+        let Some(t) = self.tabs[self.cur].peer.as_mut() else {
+            self.peer_load = (None, None);
+            return;
+        };
+        if places::is_overview(&t.path) {
+            t.set(vec![], vec![]);
+            t.loading = false;
+            self.peer_load = (None, None);
+            return;
+        }
+        t.generation = g;
+        t.loading = true;
+        if fresh {
+            self.peer_load.1 = None;
+            self.peer_load.1 = work::Watch::start(&t.path, changed);
+        }
+        self.peer_load.0 = Some(work::load(&t.path, &t.view, g, tx, wake));
+        self.dirty();
+    }
+
+    /// Tells the layout about split view.
+    fn sync(&mut self) {
+        let t = &self.tabs[self.cur];
+        self.ui.split = t.peer.as_ref().map(|_| view::Split { right: t.right, ratio: self.ui.layout.ratio });
+    }
+    fn toggle_split(&mut self) {
+        self.close_field();
+        let t = &mut self.tabs[self.cur];
+        if t.peer.take().is_some() {
+            t.right = false;
+            self.peer_load = (None, None);
+        } else {
+            let mut p = Tab::new(&t.path);
+            p.view = t.view.clone();
+            p.view.filter.clear();
+            t.right = false;
+            t.peer = Some(Box::new(p));
+            self.reload_peer(true);
+        }
+        self.sync();
+        self.reveal();
+        self.dirty();
+    }
+    /// Makes the other pane the active one.
+    fn focus_peer(&mut self) {
+        self.close_field();
+        let t = &mut self.tabs[self.cur];
+        let Some(mut p) = t.peer.take() else { return };
+        p.right = !t.right;
+        std::mem::swap(t, &mut *p);
+        t.peer = Some(p);
+        std::mem::swap(&mut self.loader, &mut self.peer_load.0);
+        std::mem::swap(&mut self.watch, &mut self.peer_load.1);
+        self.sync();
+        self.ui.forget_queued();
+        self.set_title();
+        self.dirty();
+    }
+    /// Exchanges the folders of the two panes; the active side stays.
+    fn swap_panes(&mut self) {
+        self.focus_peer();
+        let t = &mut self.tabs[self.cur];
+        t.right = !t.right;
+        self.sync();
+        self.dirty();
+    }
+    /// Copies or moves the selection into the folder of the other pane.
+    fn across(&mut self, mv: bool) {
+        let items = self.tab().selection();
+        let Some(to) = self.tab().peer.as_ref().map(|p| p.path.clone()) else {
+            self.status = "Split view is off. F3 opens it.".into();
+            return;
+        };
+        if places::is_overview(&to) || items.is_empty() {
+            return;
+        }
+        if items.iter().all(|i| i.parent() == Some(to.as_path())) {
+            self.status = "Both panes show the same folder.".into();
+            return;
+        }
+        self.drop_files(items, to, mv);
+    }
+    fn open_in_peer(&mut self, p: &Path) {
+        if self.tab().peer.is_none() {
+            self.toggle_split();
+        }
+        if let Some(t) = self.tabs[self.cur].peer.as_mut()
+            && t.navigate(p)
+        {
+            self.reload_peer(true);
+        }
+        self.dirty();
+    }
+    fn toggle_sidebar(&mut self) {
+        self.ui.layout.sidebar = !self.ui.layout.sidebar;
+        self.ui.layout.save();
+        self.ui.place();
+        self.reveal();
+        self.dirty();
+    }
+    /// Opens a place of the sidebar or overview.
+    fn go_place(&mut self, i: usize) {
+        let Some(p) = self.ui.data.places.get(i).cloned() else { return };
+        if p.path.as_os_str() == places::TRASH {
+            return shell::run(Action::Open, places::TRASH.into());
+        }
+        self.navigate(&p.path);
+    }
+    /// Commands that need a real folder.
+    fn real(&self) -> bool {
+        !places::is_overview(&self.tab().path)
     }
 
     fn load_columns(&mut self) {
@@ -223,7 +362,14 @@ impl Win {
 
     fn on_listing(&mut self) {
         while let Ok(l) = self.list_rx.try_recv() {
-            let Some(t) = self.tabs.iter_mut().find(|t| t.generation == l.generation) else { continue };
+            let g = l.generation;
+            let found = self.tabs.iter_mut().find_map(|t| {
+                if t.generation == g {
+                    return Some(t);
+                }
+                t.peer.as_deref_mut().filter(|p| p.generation == g)
+            });
+            let Some(t) = found else { continue };
             // A refresh keeps showing the old list until the new one is complete.
             if !l.complete && !t.entries.is_empty() && t.len() > l.order.len() {
                 continue;
@@ -338,6 +484,9 @@ impl Win {
         self.dirty();
     }
     fn terminal(&self) {
+        if !self.real() {
+            return;
+        }
         let d = self.tab().path.clone();
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
         let ps = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -362,8 +511,8 @@ impl Win {
     /// Pointer position in list content coordinates.
     fn content(&self, x: i32, y: i32) -> (f32, f32) {
         let (l, t) = self.ui.list_origin(self);
-        let s = self.ui.scale;
-        (x as f32 / s - l, y as f32 / s - t + self.tab().scroll)
+        let (x, y) = self.ui.local(x, y);
+        (x - l, y - t + self.tab().scroll)
     }
     fn sweep(&mut self, x: i32, y: i32) {
         let to = self.content(x, y);
@@ -452,6 +601,9 @@ impl Win {
     }
 
     fn paste(&mut self) {
+        if !self.real() {
+            return;
+        }
         let Some((items, cut)) = transfer::from_clipboard() else { return };
         let to = self.tab().path.clone();
         if cut {
@@ -473,13 +625,24 @@ impl Win {
         self.run_ops(vec![if mv { Op::Move { items, to } } else { Op::Copy { items, to } }], false);
     }
 
-    /// Folder a drop at this client position goes to.
-    pub fn drop_dir(&self, x: i32, y: i32) -> PathBuf {
+    /// Folder a drop at this client position goes to. Never a pseudo path.
+    pub fn drop_dir(&self, x: i32, y: i32) -> Option<PathBuf> {
+        let p = self.drop_at(x, y);
+        (!places::is_overview(&p) && p.as_os_str() != places::TRASH).then_some(p)
+    }
+    fn drop_at(&self, x: i32, y: i32) -> PathBuf {
         match self.ui.hit(self, x, y) {
+            Hot::Other(i) => {
+                let Some(t) = &self.tab().peer else { return self.tab().path.clone() };
+                match i.filter(|i| t.at(*i).is_some_and(|e| e.is_dir())).and_then(|i| t.path_at(i)) {
+                    Some(p) => p,
+                    None => t.path.clone(),
+                }
+            }
             Hot::Item(i) if self.tab().at(i).is_some_and(|e| e.is_dir()) => {
                 self.tab().path_at(i).unwrap_or_else(|| self.tab().path.clone())
             }
-            Hot::Place(i) if !self.ui.places[i].header => self.ui.places[i].path.clone(),
+            Hot::Place(i) => self.ui.data.places.get(i).map(|p| p.path.clone()).unwrap_or_default(),
             Hot::Crumb(p) => p,
             _ => self.tab().path.clone(),
         }
@@ -572,13 +735,17 @@ impl Win {
         t.view.filter.clear();
         self.cur += 1;
         self.tabs.insert(self.cur, t);
+        self.sync();
         self.reload(true);
+        self.reload_peer(true);
     }
     fn switch(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.cur {
             self.close_field();
             self.cur = i;
+            self.sync();
             self.reload(true);
+            self.reload_peer(true);
         }
     }
     fn close_tab(&mut self, i: usize) {
@@ -598,8 +765,10 @@ impl Win {
         if self.cur > i || self.cur == self.tabs.len() {
             self.cur -= 1;
         }
+        self.sync();
         if was == i || self.cur != was {
             self.reload(true);
+            self.reload_peer(true);
         }
         self.dirty();
     }
@@ -624,6 +793,9 @@ impl Win {
         }
     }
     fn new_folder(&mut self) {
+        if !self.real() {
+            return;
+        }
         let dir = self.tab().path.clone();
         let name = file_system::free_name(&dir, "New folder");
         self.tab_mut().pending = Some(name.clone());
@@ -715,7 +887,18 @@ impl Win {
             }
             VK_BACK => self.go(false),
             VK_F2 => self.rename(),
-            VK_F5 => self.reload(true),
+            VK_F3 => self.toggle_split(),
+            VK_F6 => self.focus_peer(),
+            VK_TAB if !ctrl && !alt && self.tab().peer.is_some() => self.focus_peer(),
+            VK_F7 => self.across(false),
+            VK_F8 => self.across(true),
+            VK_B if ctrl => self.toggle_sidebar(),
+            VK_HOME if alt => self.navigate(Path::new(places::OVERVIEW)),
+            VK_F5 => {
+                self.reload(true);
+                self.reload_peer(true);
+                self.ui.reload_places();
+            }
             VK_DELETE => self.delete(!shift),
             VK_RETURN => {
                 let sel: Vec<usize> = self.tab().selected.iter().copied().collect();
@@ -798,7 +981,7 @@ impl Win {
                 v.hidden = !v.hidden;
                 self.rearrange();
             }
-            VK_E if ctrl => shell::run(Action::Reveal, self.tab().path.to_string_lossy().into_owned()),
+            VK_E if ctrl && self.real() => shell::run(Action::Reveal, self.tab().path.to_string_lossy().into_owned()),
             VK_1 if ctrl && !alt => self.set_mode(Mode::List),
             VK_2 if ctrl => self.set_mode(Mode::Grid),
             VK_3 if ctrl => self.set_mode(Mode::Columns),
@@ -815,7 +998,7 @@ impl Win {
         }
     }
     fn start_address(&mut self) {
-        let p = self.tab().path.to_string_lossy().into_owned();
+        let p = if self.real() { self.tab().path.to_string_lossy().into_owned() } else { String::new() };
         self.start_field(Field::Address, &p, p.len());
     }
 
@@ -855,6 +1038,11 @@ impl Win {
             if matches!(self.field, Field::Rename(_)) { self.commit() } else { self.set_field(Field::None) }
         }
         self.status.clear();
+        // A click in the other pane first makes it the active one, then means what it says.
+        if matches!(hot, Hot::Other(_)) {
+            self.focus_peer();
+            return self.press(x, y, right);
+        }
         match hot.clone() {
             Hot::Item(i) => {
                 let was = self.tab().selected.contains(&i);
@@ -924,12 +1112,55 @@ impl Win {
                 let p = self.tab().path.clone();
                 self.open_tab(&p);
             }
-            Hot::Place(i) if !self.ui.places[i].header => {
-                let p = self.ui.places[i].path.clone();
-                self.navigate(&p);
+            Hot::Place(i) => self.go_place(i),
+            Hot::Section(n) => {
+                let c = &mut self.ui.layout.collapsed;
+                if !c.remove(n) {
+                    c.insert(n.into());
+                }
+                self.ui.layout.save();
+            }
+            Hot::Recent(i) => {
+                if let Some(r) = self.ui.data.recent.get(i).cloned() {
+                    if r.path.is_dir() {
+                        self.navigate(&r.path)
+                    } else {
+                        shell::run(Action::Open, r.path.to_string_lossy().into_owned())
+                    }
+                }
+            }
+            Hot::Sidebar => self.toggle_sidebar(),
+            Hot::Split | Hot::ClosePane => self.toggle_split(),
+            Hot::SwapPanes => self.swap_panes(),
+            Hot::CopyAcross => self.across(false),
+            Hot::MoveAcross => self.across(true),
+            Hot::OtherUp => {
+                self.focus_peer();
+                self.up();
+            }
+            Hot::SideEdge | Hot::PaneEdge => {
+                self.edge = Some(hot.clone());
+                // SAFETY: own window; released on button up.
+                unsafe { SetCapture(self.hwnd) };
             }
             Hot::Column(p) => self.navigate(&p),
             _ => {}
+        }
+        if right
+            && let Hot::Place(i) = hot
+            && let Some(p) = self.ui.data.places.get(i).filter(|p| p.path.is_dir()).cloned()
+        {
+            let mut pt = POINT { x, y };
+            // SAFETY: own window.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut pt);
+            }
+            let dir = p.path.parent().map(Into::into).unwrap_or_else(|| p.path.clone());
+            self.modal = Some(Modal::Menu { x: pt.x, y: pt.y, items: vec![p.path], dir, extended: shift, place: true });
+            // SAFETY: own window.
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_MODAL, WPARAM(0), LPARAM(0));
+            }
         }
         if right && matches!(hot, Hot::Item(_) | Hot::Blank) {
             let mut pt = POINT { x, y };
@@ -957,6 +1188,7 @@ impl Win {
             items: self.tab().selection(),
             dir: self.tab().path.clone(),
             extended,
+            place: false,
         });
         // SAFETY: own window.
         unsafe {
@@ -965,6 +1197,15 @@ impl Win {
     }
 
     fn moved(&mut self, x: i32, y: i32, held: bool) {
+        if let Some(e) = self.edge.clone() {
+            if held {
+                self.ui.drag_edge(&e, x, self.preview);
+                self.sync();
+                self.reveal();
+                return self.dirty();
+            }
+            self.edge = None;
+        }
         if self.band.is_some() {
             if held {
                 let far = self.band.as_ref().is_some_and(|b| {
@@ -1000,6 +1241,14 @@ impl Win {
     }
 
     fn release(&mut self) {
+        if self.edge.take().is_some() {
+            self.ui.layout.save();
+            // SAFETY: capture taken in press.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return;
+        }
         if self.band.take().is_some() {
             // SAFETY: capture taken in start_band.
             unsafe {
@@ -1075,22 +1324,29 @@ fn run_modal(h: HWND) {
                 let _ = transfer::drag(h, &items);
             }
         }
-        Modal::Menu { x, y, items, dir, extended } => {
+        Modal::Menu { x, y, items, dir, extended, place } => {
             let Ok(menu) = transfer::Menu::new(h, &dir, &items, extended) else { return };
             let n = items.len();
             let tag = with(h, |w| (n == 1).then(|| w.tags.get(&items[0])).flatten()).flatten();
-            if n > 0 {
+            if n > 0 && !place {
                 let mut own: Vec<(u32, &str)> =
                     tags::COLORS.iter().enumerate().map(|(i, c)| (M_TAG + i as u32, c.0)).collect();
                 own.push((M_UNTAG, "None"));
                 menu.submenu("Tag", &own, tag.map(|t| M_TAG + t as u32));
             }
             let mut own = vec![];
-            if n == 1 {
+            if n == 1 && !place {
                 own.push((M_QUICK, "Quick Look\tSpace"));
                 if items[0].is_dir() {
                     own.push((M_TAB, "Open in new tab"));
                 }
+            }
+            if place || (n == 1 && items[0].is_dir()) {
+                own.push((M_PEER, "Open in other pane"));
+            }
+            if n > 0 && !place && with(h, |w| w.tab().peer.is_some()) == Some(true) {
+                own.push((M_COPY, "Copy to other pane\tF7"));
+                own.push((M_MOVE, "Move to other pane\tF8"));
             }
             if n > 1 {
                 own.push((M_BATCH, "Rename items…\tF2"));
@@ -1111,6 +1367,13 @@ fn run_modal(h: HWND) {
                                 w.open_tab(p)
                             }
                         }
+                        M_PEER => {
+                            if let Some(p) = items.first() {
+                                w.open_in_peer(p)
+                            }
+                        }
+                        M_COPY => w.across(false),
+                        M_MOVE => w.across(true),
                         M_PATH => w.copy_paths(),
                         M_TERMINAL => w.terminal(),
                         M_BATCH => w.rename(),
@@ -1123,7 +1386,7 @@ fn run_modal(h: HWND) {
                 return;
             }
             let verb = menu.verb(id).unwrap_or_default();
-            if with(h, |w| w.menu_verb(&verb)) == Some(true) {
+            if !place && with(h, |w| w.menu_verb(&verb)) == Some(true) {
                 return;
             }
             if let Err(e) = menu.invoke(h, id) {
@@ -1133,6 +1396,15 @@ fn run_modal(h: HWND) {
                 });
             }
         }
+    }
+}
+
+/// Width of the invisible resize border, physical.
+fn border(h: HWND) -> i32 {
+    // SAFETY: metrics of the window's own DPI.
+    unsafe {
+        let dpi = GetDpiForWindow(h);
+        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
     }
 }
 
@@ -1169,33 +1441,52 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(h, |x| access::act(x, w.0, l.0 as u64));
         }
         WM_ERASEBKGND => return LRESULT(1),
-        // The client area covers the caption; resize borders stay native so snapping keeps working.
+        // Everything is client area: we draw frame, shadow and rounded corners ourselves. The window rect keeps
+        // the invisible resize border, so snapping and maximising behave as usual.
         WM_NCCALCSIZE if w.0 != 0 => {
             // SAFETY: NCCALCSIZE_PARAMS for wparam TRUE.
             unsafe {
-                let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
-                let top = p.rgrc[0].top;
-                let _ = DefWindowProcW(h, m, w, l);
-                p.rgrc[0].top = top;
                 if IsZoomed(h).as_bool() {
-                    let dpi = GetDpiForWindow(h);
-                    p.rgrc[0].top +=
-                        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                    let b = border(h);
+                    p.rgrc[0].left += b;
+                    p.rgrc[0].right -= b;
+                    p.rgrc[0].top += b;
+                    p.rgrc[0].bottom -= b;
                 }
             }
             return LRESULT(0);
         }
+        // No classic frame may flash through on activation.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(h, m, w, LPARAM(-1)) },
+        WM_NCPAINT => return LRESULT(0),
         WM_NCHITTEST => {
-            let r = def();
-            if r.0 != HTCLIENT as isize {
-                return r;
-            }
             let (x, y) = xy(l);
             let (x, y) = client(h, POINTL { x, y });
-            // SAFETY: own window query.
-            let zoomed = unsafe { IsZoomed(h) }.as_bool();
-            if y < 5 && !zoomed {
-                return LRESULT(HTTOP as isize);
+            let mut rc = RECT::default();
+            // SAFETY: own window queries.
+            let zoomed = unsafe {
+                let _ = GetClientRect(h, &mut rc);
+                IsZoomed(h).as_bool()
+            };
+            if !zoomed {
+                let b = border(h) + 3;
+                let (l, r) = (x < b, x >= rc.right - b);
+                let (t, d) = (y < 5, y >= rc.bottom - b);
+                let hit = match (l, r, t, d) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (true, ..) => HTLEFT,
+                    (_, true, ..) => HTRIGHT,
+                    (_, _, true, _) => HTTOP,
+                    (_, _, _, true) => HTBOTTOM,
+                    _ => HTCLIENT,
+                };
+                if hit != HTCLIENT {
+                    return LRESULT(hit as isize);
+                }
             }
             let drag = with(h, |s| matches!(s.ui.hit(s, x, y), Hot::Drag));
             return LRESULT(if drag == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
@@ -1221,7 +1512,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(h, Win::on_listing);
         }
         WM_CHANGED => {
-            with(h, |x| x.reload(false));
+            with(h, |x| {
+                x.reload(false);
+                x.reload_peer(false);
+            });
         }
         WM_IMAGE => {
             with(h, |x| {
@@ -1233,8 +1527,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_PLACES => {
             with(h, |x| {
-                if let Ok(p) = x.place_rx.try_recv() {
-                    x.ui.places = p;
+                while let Ok(p) = x.place_rx.try_recv() {
+                    x.ui.data = p;
                     x.dirty();
                 }
             });
@@ -1266,7 +1560,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(h, |x| {
                 let (cw, ch) = ((l.0 & 0xFFFF) as u32, (l.0 >> 16 & 0xFFFF) as u32);
                 if cw > 0 && ch > 0 {
-                    x.ui.resize(cw, ch);
+                    // SAFETY: own window query.
+                    let zoomed = unsafe { IsZoomed(h) }.as_bool();
+                    x.ui.resize(cw, ch, zoomed);
                     x.reveal();
                     view::paint(x);
                 }
@@ -1346,13 +1642,39 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(h, |s| s.moved(x, y, w.0 & 1 != 0));
         }
         WM_MOUSEWHEEL => {
-            let d = (w.0 >> 16) as i16 as f32 / 120.0;
+            let d = (w.0 >> 16) as i16 as f32 / 120.0 * -84.0;
+            let (x, y) = xy(l);
+            let (x, y) = client(h, POINTL { x, y });
             with(h, |s| {
-                let g = s.ui.geo(s.mode, s.preview, s.tabs.len());
-                let n = s.tab().len();
-                s.ui.scroll_by(&mut s.tabs[s.cur], -d * 84.0, g.max_scroll(n));
+                if s.ui.over_sidebar(x, y) {
+                    let n = s.tags.used().len();
+                    s.ui.scroll_side(d, n);
+                } else if matches!(s.ui.hit(s, x, y), Hot::Other(_)) {
+                    let g = s.ui.other_geo(s);
+                    if let Some(t) = s.tabs[s.cur].peer.as_mut() {
+                        t.scroll = (t.scroll + d).clamp(0.0, g.max_scroll(t.len()));
+                    }
+                } else if !s.real() {
+                    s.ui.scroll_over(d);
+                } else {
+                    let g = s.ui.geo(s.mode, s.preview, s.tabs.len());
+                    let n = s.tab().len();
+                    s.ui.scroll_by(&mut s.tabs[s.cur], d, g.max_scroll(n));
+                }
                 s.dirty();
             });
+        }
+        // Dividers show that they can be dragged.
+        WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 => {
+            let hot = with(h, |s| s.edge.clone().unwrap_or_else(|| s.ui.hot.clone()));
+            if matches!(hot, Some(Hot::SideEdge | Hot::PaneEdge)) {
+                // SAFETY: system cursor.
+                unsafe {
+                    SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
+                }
+                return LRESULT(1);
+            }
+            return def();
         }
         WM_CONTEXTMENU if l.0 == -1 => {
             let mut p = POINT::default();
@@ -1414,7 +1736,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_GETMINMAXINFO => {
             // SAFETY: valid MINMAXINFO for this message.
             unsafe {
-                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 640, y: 360 };
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 760, y: 420 };
             }
         }
         WM_CLOSE => {
@@ -1476,9 +1798,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             Some(inst),
             None,
         )?;
-        // One-pixel frame keeps the DWM shadow; the frame change applies WM_NCCALCSIZE.
-        let m = windows::Win32::UI::Controls::MARGINS { cyTopHeight: 1, ..Default::default() };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        // The frame change applies WM_NCCALCSIZE.
         let frame = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         SetWindowPos(hwnd, None, 0, 0, 0, 0, frame)?;
         let mut rc = RECT::default();
@@ -1514,6 +1834,8 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             generation: 0,
             loader: None,
             watch: None,
+            peer_load: (None, None),
+            edge: None,
             list_tx,
             list_rx,
             image_rx,
@@ -1561,7 +1883,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = match args.iter().find(|a| !a.starts_with("--")) {
         Some(p) => std::path::absolute(p)?,
-        None => PathBuf::from(std::env::var("USERPROFILE")?),
+        None => PathBuf::from(places::OVERVIEW),
     };
     // SAFETY: OLE and all windows live on this thread.
     unsafe {

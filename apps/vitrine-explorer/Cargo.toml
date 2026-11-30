@@ -16,3 +16,4 @@ file-system.workspace = true
 windows-numerics = "0.3"
 windows-core = "0.62"
 serde_json.workspace = true
+serde.workspace = true

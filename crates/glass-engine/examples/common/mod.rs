@@ -52,6 +52,7 @@ pub fn render(p: GlassParams, pal: &Palette) -> Result<Shot> {
         solid: None,
         origin: (0.0, 0.0),
         region: (w as f32, h as f32),
+        frame: None,
     };
     // SAFETY: buffers match the texture sizes; staging texture mapped and unmapped.
     unsafe {

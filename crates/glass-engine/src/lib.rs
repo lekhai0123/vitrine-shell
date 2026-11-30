@@ -136,6 +136,8 @@ struct Constants {
     misc: [f32; 4],
     texel: [f32; 4],
     solid: [f32; 4],
+    frame: [f32; 4],
+    edge: [f32; 4],
 }
 
 pub struct Glass {
@@ -173,6 +175,17 @@ pub struct Placement {
     /// Target origin relative to the region origin, and region size.
     pub origin: (f32, f32),
     pub region: (f32, f32),
+    pub frame: Option<Frame>,
+}
+
+/// Rounded outline of a whole window, with its own shadow.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Frame {
+    /// x, y, w, h inside the target, physical pixels.
+    pub rect: [f32; 4],
+    pub radius: f32,
+    pub sigma: f32,
+    pub alpha: f32,
 }
 
 macro_rules! cso {
@@ -386,6 +399,8 @@ impl Glass {
             misc: [-0.6, -0.8, p.saturation, pal.luminance_limit()],
             texel: [p.legibility, p.frost, 0.0, 0.0],
             solid: pl.solid.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]),
+            frame: pl.frame.map_or([0.0; 4], |f| f.rect),
+            edge: pl.frame.map_or([0.0; 4], |f| [f.radius, f.sigma, f.alpha, 1.0]),
         }
     }
 

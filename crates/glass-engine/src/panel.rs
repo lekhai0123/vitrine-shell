@@ -2,7 +2,7 @@
 //! Dda -> Clear, Wallpaper -> Flat whenever a source is unavailable.
 use crate::capture::Capture;
 use crate::surface::Surface;
-use crate::{Glass, Gpu, Placement, Tex, missing, wallpaper};
+use crate::{Frame, Glass, Gpu, Placement, Tex, missing, wallpaper};
 use std::sync::atomic::Ordering::*;
 use std::time::{Duration, Instant};
 use theme::{Backend, GlassParams, Palette, metrics};
@@ -40,6 +40,7 @@ pub struct Panel {
     /// Fill the window with the sharp background behind the glass (preview surfaces).
     backdrop: bool,
     solid: Option<[f32; 3]>,
+    frame: Option<Frame>,
     /// Part of the window (x, y, w, h) the background is captured for; default is all of it.
     band: Option<[i32; 4]>,
     /// Mean luminance of the background, with hysteresis on the light/dark decision.
@@ -79,6 +80,7 @@ impl Panel {
             measure_every: Duration::from_millis(250),
             backdrop: false,
             solid: None,
+            frame: None,
             band: None,
         };
         p.start_backend();
@@ -99,10 +101,10 @@ impl Panel {
     /// Rebuilds everything after the GPU device was lost. D2D bitmaps made earlier become invalid.
     pub fn recreate(&mut self, w: u32, h: u32) -> Result<()> {
         let (rect, radius, shadow, backdrop, solid) = (self.rect, self.radius, self.shadow, self.backdrop, self.solid);
-        let band = self.band;
+        let (band, frame) = (self.band, self.frame);
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
         (self.rect, self.radius, self.shadow, self.backdrop, self.solid) = (rect, radius, shadow, backdrop, solid);
-        self.band = band;
+        (self.band, self.frame) = (band, frame);
         self.moved()
     }
     /// Places the glass on a part of the window (a sidebar) instead of all of it.
@@ -294,6 +296,10 @@ impl Panel {
     pub fn set_solid(&mut self, c: Option<[f32; 3]>) {
         self.solid = c;
     }
+    /// Rounded outline of the whole window.
+    pub fn set_frame(&mut self, f: Option<Frame>) {
+        self.frame = f;
+    }
     pub fn set_palette(&mut self, p: Palette) {
         self.palette = p;
     }
@@ -319,7 +325,15 @@ impl Panel {
         let radius = self.rect.map_or(self.radius, |r| r.1);
         let [bx, by] = self.band.map_or([0, 0], |b| [b[0], b[1]]);
         let origin = ((BLEED - bx) as f32, (BLEED - by) as f32);
-        let pl = Placement { rect, radius, shadow_sigma: self.shadow, solid: self.solid, origin, region: (rw, rh) };
+        let pl = Placement {
+            rect,
+            radius,
+            shadow_sigma: self.shadow,
+            solid: self.solid,
+            origin,
+            region: (rw, rh),
+            frame: self.frame,
+        };
         // UI-only frames reuse the cached blur.
         if !self.blurred {
             self.refresh()?;

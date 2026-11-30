@@ -69,6 +69,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             solid: None,
             origin: (0.0, 0.0),
             region: (W as f32, H as f32),
+            frame: None,
         };
         gl.composite(&dst.rtv, (W, H), &p, &pal, &pl, false)?;
         for (b, o) in read(&g, &dst.tex)?.chunks(4).zip(img.chunks_mut(4)) {

@@ -60,6 +60,7 @@ fn offscreen(o: &Opts, out: &mut Vec<Metric>) -> Res<()> {
             solid: None,
             origin: (0.0, 0.0),
             region: (w as f32, h as f32),
+            frame: None,
         };
         let case = format!("offscreen-{w}x{h}");
         for p in [Preset::NoEffects, Preset::Balanced, Preset::Quality, Preset::Ultra] {

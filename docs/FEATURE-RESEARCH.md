@@ -41,3 +41,28 @@ Nguồn đã đọc: Apple Mac User Guide ([Desktop & Dock](https://support.appl
 | Chia/tiling cửa sổ, desktop ảo có animation | Windows đã có Snap; API desktop ảo công khai quá hạn chế |
 | Thời tiết, AirDrop, đồng bộ điện thoại | Gọi mạng, hoặc phụ thuộc hệ sinh thái Apple |
 | Git, nén/giải nén, hai khung trong Explorer | Để dành; menu chuột phải gốc đã có nén |
+
+## Explorer, khảo sát lần hai (30/11/2026)
+
+Nguồn đọc được: [GeeksChalk về macOS 27](https://geekschalk.com/liquid-glass-macos/),
+[Macworld về macOS 27](https://www.macworld.com/article/3139330/macos-27-mac-features-siri-apple-intelligence-release-date-compatibility.html),
+[Apple HIG: Sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars.md),
+[Files: dual pane](https://files.community/docs/features/dual-pane), [Files: sidebar](https://files.community/docs/features/sidebar),
+[ForkLift](https://binarynights.com/), [Dolphin](https://userbase.kde.org/Dolphin/File_Management),
+[Eclectic Light: thư mục trong Tahoe](https://eclecticlight.co/2025/09/18/customising-folders-in-tahoe/).
+AppleInsider trả 403; trang Windows Central bị cắt trước phần nội dung. Không nguồn nào cho số đo bán kính góc.
+
+| Điều học được | Nguồn | Trong Vitrine |
+|---|---|---|
+| Sidebar ra sát mép cửa sổ, tách rõ khỏi nội dung | macOS 27 | Có |
+| Icon sidebar có màu; xám đi khi cửa sổ không ở trước | macOS 27 | Có |
+| Mọi góc cửa sổ cùng độ bo | macOS 27 | 12 px |
+| Nút ẩn/hiện sidebar; tối đa hai cấp, có tiêu đề nhóm gập được | HIG | Có, thêm kéo đổi độ rộng |
+| Trang Home có widget ổ đĩa, thư mục, gần đây | Files | Trang Overview |
+| F3 chia đôi, mỗi khung có đường dẫn riêng, nút đóng khung | Dolphin | Có |
+| Mở thư mục ở khung kia; thả vào sidebar để chuyển/chép | Files | Có |
+| Thư mục hệ thống có biểu tượng riêng | Finder | Hình vẽ riêng, mỗi loại một màu và ký hiệu |
+| Duyệt đồng bộ hai khung, so sánh/đồng bộ thư mục, chia ngang | ForkLift, Files | Chưa |
+
+Bo góc trên Windows 10: DWM không hỗ trợ (chỉ từ bản 22000). Cửa sổ Explorer là toàn vùng client, tự vẽ góc, viền và bóng bằng
+alpha từng pixel, giữ nguyên viền kéo giãn vô hình 8 px nên Snap và phóng to vẫn như thường.

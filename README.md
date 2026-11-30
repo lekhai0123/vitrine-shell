@@ -74,6 +74,15 @@ khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút 
 
 Góc nóng đặt trong Settings > Corners, mặc định tắt. Phím tắt và góc nóng chỉ hoạt động khi Dock đang chạy.
 
+### Explorer: Overview và hai khung
+
+Mở không kèm đường dẫn sẽ vào **Overview** (Alt+Home): dung lượng từng ổ (cam khi trên 85%, đỏ khi trên 95%), thư mục chính, mục gần đây.
+
+**F3** chia đôi cửa sổ thành hai cây thư mục. F6 hoặc Tab đổi khung, F7 chép và F8 chuyển mục đang chọn sang khung kia, nút ⇄ đổi chỗ;
+kéo thả qua lại cũng được, Ctrl+Z hoàn tác. Chuột phải thư mục: *Open in other pane*. Kéo vạch giữa để đổi tỉ lệ. Dạng cột không dùng được khi chia đôi.
+
+Ctrl+B ẩn/hiện sidebar; kéo mép để đổi độ rộng; bấm tiêu đề nhóm để gập. Chuột phải vào ổ đĩa hoặc mục sidebar mở menu Windows.
+
 ### Explorer: tính năng thêm
 
 Space: Quick Look. F2 khi chọn nhiều mục: đổi tên hàng loạt, xem trước ngay trong danh sách, Ctrl+Z hoàn tác. Ctrl+Alt+1..7: thẻ màu

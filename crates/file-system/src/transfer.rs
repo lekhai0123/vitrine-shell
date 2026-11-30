@@ -150,7 +150,11 @@ impl Menu {
                 f.CreateViewObject(hwnd)?
             } else {
                 let full: Vec<Pidl> = items.iter().map(|p| pidl(p)).collect::<Result<_>>()?;
-                let f: IShellFolder = item(dir)?.BindToHandler(None, &BHID_SFObject)?;
+                // A drive's parent is not a path, so the shell is asked for it.
+                let f: IShellFolder = match items[0].parent() {
+                    Some(_) => item(dir)?.BindToHandler(None, &BHID_SFObject)?,
+                    None => SHBindToParent(full[0].0, None)?,
+                };
                 let kids: Vec<*const ITEMIDLIST> = full.iter().map(|p| ILFindLastID(p.0) as *const _).collect();
                 f.GetUIObjectOf(hwnd, &kids, None)?
             };

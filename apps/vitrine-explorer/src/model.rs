@@ -29,6 +29,9 @@ pub struct Tab {
     pub generation: u64,
     /// Select this name once it shows up (rename, new folder, going up).
     pub pending: Option<String>,
+    /// The other pane in split view, and whether this (active) one is on the right.
+    pub peer: Option<Box<Tab>>,
+    pub right: bool,
 }
 
 impl Tab {
@@ -36,6 +39,9 @@ impl Tab {
         Self { path: p.into(), ..Default::default() }
     }
     pub fn title(&self) -> String {
+        if crate::places::is_overview(&self.path) {
+            return "Overview".into();
+        }
         self.path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -85,7 +91,12 @@ impl Tab {
         true
     }
     pub fn up(&self) -> Option<PathBuf> {
-        self.path.parent().filter(|p| !p.as_os_str().is_empty()).map(Into::into)
+        if crate::places::is_overview(&self.path) {
+            return None;
+        }
+        // Above a drive is the overview of all drives.
+        let up = self.path.parent().filter(|p| !p.as_os_str().is_empty());
+        Some(up.map_or_else(|| crate::places::OVERVIEW.into(), Into::into))
     }
     pub fn len(&self) -> usize {
         self.order.len()
@@ -268,7 +279,7 @@ mod tests {
         assert!(t.go_forward() && !t.go_forward());
         t.navigate(Path::new("D:\\"));
         assert!(!t.can_forward());
-        assert_eq!(t.up(), None);
+        assert_eq!(t.up(), Some(crate::places::OVERVIEW.into()));
         assert_eq!(t.title(), "D:\\");
     }
     #[test]
