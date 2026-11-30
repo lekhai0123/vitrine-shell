@@ -34,7 +34,7 @@ cargo test --release --workspace
 ```
 
 **Ctrl+Alt+Shift+Q**: phím khẩn cấp, tắt toàn bộ Vitrine. Explorer gốc luôn còn nguyên; taskbar nếu đang bị ẩn sẽ hiện lại.
-Component crash 3 lần trong một phút thì chuyển sang safe mode, thêm 3 lần nữa thì dừng. Nhật ký: `%LOCALAPPDATA%\Vitrine\vitrine.log`.
+Mọi thành phần ghi lỗi, panic và crash vào cùng nhật ký (không ghi tên file hay tiêu đề cửa sổ). Component crash 3 lần trong một phút thì chuyển sang safe mode, thêm 3 lần nữa thì dừng. Nhật ký: `%LOCALAPPDATA%\Vitrine\vitrine.log`.
 Không có gì tự chạy cùng Windows, trừ khi bật Settings > General > Start with Windows (một shortcut trong thư mục Startup).
 
 ### Tùy chỉnh giao diện
@@ -86,7 +86,8 @@ Ctrl+B ẩn/hiện sidebar; kéo mép để đổi độ rộng; bấm tiêu đ�
 ### Explorer: tính năng thêm
 
 Space: Quick Look. F2 khi chọn nhiều mục: đổi tên hàng loạt, xem trước ngay trong danh sách, Ctrl+Z hoàn tác. Ctrl+Alt+1..7: thẻ màu
-(0 để bỏ); lưu ở `tags.json`, không sửa file được gắn thẻ. Kéo ở vùng trống hoặc cột ngoài tên: chọn bằng khung. Ctrl+Shift+T: mở lại tab.
+(0 để bỏ); lưu ở `tags.json`, không sửa file được gắn thẻ. **F9** khi chia đôi: so sánh hai thư mục, chọn chiều chép từng mục, chỉ chép chứ không xóa; file bị thay vào Thùng rác, Ctrl+Z hoàn tác tất cả.
+Kéo ở vùng trống hoặc cột ngoài tên: chọn bằng khung. Ctrl+Shift+T: mở lại tab.
 Ctrl+Shift+C: chép đường dẫn. F4: terminal. Bảng thông tin và Quick Look đếm dung lượng thư mục.
 
 
@@ -117,7 +118,8 @@ thuộc tính dùng hộp thoại của Windows; chọn bằng cách quét chu�
 ### Giới hạn của Dock và Menu Bar
 
 - Chỉ màn hình chính. System tray và thông báo vẫn ở taskbar gốc; Dock chỉ báo cửa sổ nhấp nháy.
-- Đã có UI Automation cho icon Dock và mục Explorer; Control Center, Launchpad, Overview chưa có. Chưa thử với Narrator/NVDA.
+- UI Automation: Dock, Explorer, Search, Settings, Control Center, Today, Launchpad, Overview (đã kiểm bằng script; chưa thử với Narrator/NVDA).
+- Đã giả lập bằng thông điệp: ngủ/thức, khóa máy, đổi màn hình, đổi nguồn điện, taskbar tạo lại. 150% DPI kiểm bằng `VITRINE_DPI=144`, chưa thử màn hình thật.
 - Menu Bar giữ chỗ ở đỉnh màn hình bằng AppBar (tắt được). Không tái tạo menu của từng ứng dụng.
 - Nhịp khung khi rê chuột: P50 16,6, P99 18–20 ms (n ≈ 645). Khi vừa rê vừa đổi cửa sổ: P99 42 ms (n = 96).
 - Chưa thử: đa màn hình, sleep/resume, RDP, DPI khác 100%, explorer.exe khởi động lại khi taskbar đang ẩn, tắt/khởi động lại máy từ menu, media đang phát, mixer (máy không có thiết bị ra âm thanh), pin laptop.

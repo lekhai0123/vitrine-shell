@@ -62,7 +62,8 @@ AppleInsider trả 403; trang Windows Central bị cắt trước phần nội d
 | F3 chia đôi, mỗi khung có đường dẫn riêng, nút đóng khung | Dolphin | Có |
 | Mở thư mục ở khung kia; thả vào sidebar để chuyển/chép | Files | Có |
 | Thư mục hệ thống có biểu tượng riêng | Finder | Hình vẽ riêng, mỗi loại một màu và ký hiệu |
-| Duyệt đồng bộ hai khung, so sánh/đồng bộ thư mục, chia ngang | ForkLift, Files | Chưa |
+| So sánh/đồng bộ thư mục | ForkLift | Có (F9) |
+| Duyệt đồng bộ hai khung, chia ngang | ForkLift, Files | Chưa |
 
 Bo góc trên Windows 10: DWM không hỗ trợ (chỉ từ bản 22000). Cửa sổ Explorer là toàn vùng client, tự vẽ góc, viền và bóng bằng
 alpha từng pixel, giữ nguyên viền kéo giãn vô hình 8 px nên Snap và phóng to vẫn như thường.

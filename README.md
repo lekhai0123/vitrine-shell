@@ -17,11 +17,11 @@ No Electron. No WebView. No administrator rights. No code injected into Explorer
 | **Dock** | Magnification, running indicators, live window previews, folder stacks, drag to pin, drop files on apps, Trash, smart auto-hide, optional hiding of the Windows taskbar |
 | **Menu bar** | Control Center (network, microphone, stay awake, dark mode, per-app volume, media, screenshots), calendar and system stats |
 | **Search** | Spotlight-style launcher: apps, files, calculator, typo tolerance, accent-insensitive Vietnamese and CJK |
-| **Explorer** | Finder-style file manager: tabs, dual pane, Quick Look, column view, color tags, batch rename with undo, drive overview |
+| **Explorer** | Finder-style file manager: tabs, dual pane, folder compare and sync, Quick Look, column view, color tags, batch rename with undo, drive overview |
 | **Launchpad** | Every app on one screen, type to filter |
 | **Overview** | Mission Control-style view of all windows with live thumbnails, plus hot corners |
 | **Glass engine** | Real-time blur, refraction, dispersion and highlights of whatever is behind the panel |
-| **Settings** | Live preview of the material; every change applies at once to every component |
+| **Settings** | Live preview of the material; every change applies at once to every component. English and Vietnamese |
 
 ## Why Vitrine
 
@@ -94,8 +94,10 @@ DirectComposition. No browser engine is loaded.
 
 ## Known limitations
 
-Primary display only. Sleep/resume, remote desktop and screen readers are untested. The system tray and the notification list
-stay native. When the live glass runs over moving content the Dock uses about 20% of one core; the *Light* preset avoids it.
+Primary display only. Sleep/resume, session lock, display changes and 150% scaling were only simulated; remote desktop and real
+screen readers are untested (the UI Automation tree was checked with a script). The system tray and the notification list
+stay native. When the live glass is visible over moving content the Dock uses about 20% of one core; the *Light* preset avoids it, and a hidden
+Dock uses close to none.
 See [ARCHITECTURE.md](docs/ARCHITECTURE.md) (Vietnamese) for the details.
 
 ## Contributing
