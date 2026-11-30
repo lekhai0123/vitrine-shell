@@ -15,6 +15,7 @@ use ui::shell::{self, Action, Icons};
 use ui::uia;
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
