@@ -1306,7 +1306,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                             d.preview = Preview::new(h).ok();
                         }
                         if let Some(v) = &d.preview {
-                            v.show(h, &wins, p, e);
+                            v.show(h, &wins, p, e, &d.look, d.scale);
                         }
                         d.dirty();
                     }
@@ -1318,7 +1318,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = GetCursorPos(&mut p);
                         WindowFromPoint(p)
                     };
-                    let kept = over == d.sensor || d.preview.as_ref().is_some_and(|v| v.visible() && v.hwnd() == over);
+                    let kept = over == d.sensor || d.preview.as_ref().is_some_and(|v| v.visible() && v.owns(over));
                     if !kept && d.inside && d.press.is_none() {
                         d.leave();
                     }

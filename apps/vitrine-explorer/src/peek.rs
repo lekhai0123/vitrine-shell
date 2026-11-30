@@ -1,11 +1,13 @@
 //! Quick Look content that is not a thumbnail: the start of text files and the size of folders.
 use crate::work::Wake;
 use file_system::{enumerate, extended};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAX: usize = 64 << 10;
@@ -18,6 +20,41 @@ pub struct Peek {
     pub text: Option<Vec<String>>,
     /// Bytes, files and folders below a folder, and whether counting has finished.
     pub folder: Option<(u64, u64, u64, bool)>,
+    /// Bytes and items found last time, until the new count is done.
+    pub known: Option<(u64, u64)>,
+}
+
+/// Folder sizes from earlier counts, so a slow disk shows a figure at once. On this computer only.
+#[derive(Default, Serialize, Deserialize)]
+struct Known(HashMap<String, (u64, u64, u64)>);
+
+const REMEMBER: usize = 400;
+
+fn file() -> PathBuf {
+    ui::appearance::data_dir().join("sizes.json")
+}
+fn key(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+impl Known {
+    fn load() -> Self {
+        std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    fn get(&self, p: &Path) -> Option<(u64, u64)> {
+        self.0.get(&key(p)).map(|x| (x.0, x.1))
+    }
+    fn put(&mut self, p: &Path, bytes: u64, items: u64, now: u64) {
+        // Small folders are counted faster than a file is read.
+        if items < 2000 {
+            return;
+        }
+        self.0.insert(key(p), (bytes, items, now));
+        while self.0.len() > REMEMBER {
+            let Some(k) = self.0.iter().min_by_key(|x| x.1.2).map(|x| x.0.clone()) else { return };
+            self.0.remove(&k);
+        }
+    }
 }
 
 /// Running job; dropping it stops the work.
@@ -33,14 +70,29 @@ pub fn start(path: PathBuf, dir: bool, out: Sender<Peek>, wake: Wake) -> Job {
     let s = stop.clone();
     let _ = std::thread::Builder::new().name("peek".into()).spawn(move || {
         if dir {
-            count(&path, &s, |f| {
-                if out.send(Peek { path: path.clone(), folder: Some(f), ..Default::default() }).is_ok() {
+            let known = Known::load().get(&path);
+            let mut last = None;
+            let mut send = |f| {
+                last = Some(f);
+                if out.send(Peek { path: path.clone(), folder: Some(f), known, text: None }).is_ok() {
                     wake.post();
                 }
-            });
+            };
+            if known.is_some() {
+                send((0, 0, 0, false));
+            }
+            count(&path, &s, &mut send);
+            if let Some((b, f, d, true)) = last {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let mut k = Known::load();
+                k.put(&path, b, f + d, now);
+                if let Ok(j) = serde_json::to_vec(&k) {
+                    let _ = std::fs::write(file(), j);
+                }
+            }
         } else {
             let text = read(&path);
-            if !s.load(Relaxed) && out.send(Peek { path, text, folder: None }).is_ok() {
+            if !s.load(Relaxed) && out.send(Peek { path, text, ..Default::default() }).is_ok() {
                 wake.post();
             }
         }
@@ -75,36 +127,85 @@ pub fn lines(b: &[u8]) -> Option<Vec<String>> {
     Some(s.lines().take(LINES).map(clean).collect())
 }
 
+/// Folders to visit, shared by the walkers. `busy` counts those at work, who may still add more.
+#[derive(Default)]
+struct Todo {
+    dirs: Vec<PathBuf>,
+    busy: usize,
+}
+
+/// Several requests at a time: an SSD answers them in parallel, and a hard disk can put them in a shorter order.
+const WALKERS: usize = 8;
+
 /// Walks a folder without following links; reports about four times per second.
-fn count(root: &Path, stop: &AtomicBool, mut report: impl FnMut((u64, u64, u64, bool))) {
-    let (mut bytes, mut files, mut dirs) = (0, 0, 0);
-    let mut todo = vec![root.to_path_buf()];
-    let mut last = Instant::now();
-    while let Some(d) = todo.pop() {
-        let _ = enumerate(&d, 1024, stop, |v| {
-            for e in v {
-                if e.is_link() {
-                    continue;
+pub fn count(root: &Path, stop: &AtomicBool, mut report: impl FnMut((u64, u64, u64, bool))) {
+    let todo = Mutex::new(Todo { dirs: vec![root.to_path_buf()], busy: 0 });
+    let ready = Condvar::new();
+    let (bytes, files, dirs) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let total = || (bytes.load(Relaxed), files.load(Relaxed), dirs.load(Relaxed));
+    let walk = || {
+        loop {
+            let dir = {
+                let mut t = lock(&todo);
+                loop {
+                    if stop.load(Relaxed) {
+                        return;
+                    }
+                    if let Some(d) = t.dirs.pop() {
+                        t.busy += 1;
+                        break d;
+                    }
+                    if t.busy == 0 {
+                        return;
+                    }
+                    t = ready.wait(t).unwrap_or_else(|e| e.into_inner());
                 }
-                if e.is_dir() {
-                    dirs += 1;
-                    todo.push(d.join(&e.name));
-                } else {
-                    files += 1;
-                    bytes += e.size;
+            };
+            let mut below = vec![];
+            let (mut b, mut f) = (0, 0);
+            let _ = enumerate(&dir, 1024, stop, |v| {
+                for e in v {
+                    if e.is_link() {
+                        continue;
+                    }
+                    if e.is_dir() {
+                        below.push(dir.join(&e.name));
+                    } else {
+                        f += 1;
+                        b += e.size;
+                    }
                 }
+                true
+            });
+            bytes.fetch_add(b, Relaxed);
+            files.fetch_add(f, Relaxed);
+            dirs.fetch_add(below.len() as u64, Relaxed);
+            let mut t = lock(&todo);
+            t.dirs.extend(below);
+            t.busy -= 1;
+            ready.notify_all();
+        }
+    };
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..WALKERS).map(|_| s.spawn(walk)).collect();
+        let mut last = Instant::now();
+        while !all.iter().all(|t| t.is_finished()) {
+            std::thread::sleep(Duration::from_millis(10));
+            if last.elapsed() > Duration::from_millis(250) && !stop.load(Relaxed) {
+                last = Instant::now();
+                let (b, f, d) = total();
+                report((b, f, d, false));
             }
-            true
-        });
-        if stop.load(Relaxed) {
-            return;
         }
-        if last.elapsed() > Duration::from_millis(250) {
-            last = Instant::now();
-            report((bytes, files, dirs, false));
-        }
+    });
+    if !stop.load(Relaxed) {
+        let (b, f, d) = total();
+        report((b, f, d, true));
     }
-    report((bytes, files, dirs, true));
+}
+
+fn lock(t: &Mutex<Todo>) -> MutexGuard<'_, Todo> {
+    t.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -131,5 +232,18 @@ mod tests {
         count(&d, &AtomicBool::new(false), |r| last = Some(r));
         assert_eq!(last, Some((150, 2, 2, true)));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn remembers_big_folders_only() {
+        let mut k = Known::default();
+        k.put(Path::new(r"D:\Small"), 1, 10, 1);
+        assert_eq!(k.get(Path::new(r"D:\Small")), None);
+        for i in 0..REMEMBER as u64 + 5 {
+            k.put(Path::new(&format!(r"D:\Big{i}")), i, 5000, i);
+        }
+        assert_eq!(k.0.len(), REMEMBER);
+        assert_eq!(k.get(Path::new(r"D:\Big0")), None);
+        assert_eq!(k.get(Path::new(r"d:\big404")), Some((404, 5000)));
     }
 }

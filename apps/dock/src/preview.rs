@@ -1,168 +1,413 @@
-//! Live window previews through DWM thumbnails (public API, composed by DWM at no cost to us).
-use platform_windows::wide;
+//! Live window previews. The card is drawn once into a layered window (no graphics device of its own); the
+//! pictures are DWM thumbnails in a second, click-through window above it, composed by DWM at no cost to us.
 use std::cell::RefCell;
+use theme::Edge;
+use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const CLASS: PCWSTR = w!("VitrineDockPreview");
-const TW: i32 = 220;
-const TH: i32 = 136;
-const PAD: i32 = 10;
-const CAP: i32 = 24;
+const STAGE: PCWSTR = w!("VitrineDockPreviewStage");
+// Logical sizes.
+const TW: f32 = 220.0;
+const TH: f32 = 136.0;
+const PAD: f32 = 10.0;
+const CAP: f32 = 28.0;
+const M: f32 = 14.0;
 const MAX: usize = 5;
+/// Watches windows that were asked to close.
+const T_CLOSING: usize = 1;
+
+/// What the pointer is on: a window, and whether it is its close button.
+type Hot = Option<(usize, bool)>;
 
 struct State {
     wins: Vec<isize>,
     titles: Vec<String>,
     thumbs: Vec<isize>,
     owner: isize,
+    stage: isize,
+    anchor: POINT,
+    edge: Edge,
+    look: Look,
+    scale: f32,
     inside: bool,
+    hot: Hot,
+    down: Hot,
+    /// Ticks left to wait for closing windows; a "save changes?" question may keep one alive.
+    waiting: u32,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
+thread_local!(static TEXT: RefCell<Option<Text>> = const { RefCell::new(None) });
 
 /// Posted to the dock when the pointer leaves the preview.
 pub const WM_PREVIEW_LEFT: u32 = WM_APP + 40;
 /// Posted to the dock: wparam = window to activate.
 pub const WM_PREVIEW_CLICK: u32 = WM_APP + 41;
 
-pub struct Preview(HWND);
+pub struct Preview {
+    card: HWND,
+    stage: HWND,
+}
 
 impl Preview {
     pub fn new(owner: HWND) -> Result<Self> {
-        // SAFETY: window owned by this thread.
+        // SAFETY: windows owned by this thread.
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(wndproc),
-                hInstance: inst,
-                lpszClassName: CLASS,
-                hCursor: LoadCursorW(None, IDC_HAND)?,
-                ..Default::default()
-            };
-            RegisterClassW(&wc);
+            for (class, proc) in [(CLASS, wndproc as unsafe extern "system" fn(_, _, _, _) -> _), (STAGE, stageproc)] {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(proc),
+                    hInstance: inst,
+                    lpszClassName: class,
+                    hCursor: LoadCursorW(None, IDC_HAND)?,
+                    ..Default::default()
+                };
+                RegisterClassW(&wc);
+            }
             let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let h = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, 0, 0, 10, 10, Some(owner), None, Some(inst), None)?;
-            Ok(Self(h))
+            let make = |class, ex, owner| {
+                CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, 10, 10, Some(owner), None, Some(inst), None)
+            };
+            let card = make(CLASS, ex | WS_EX_LAYERED, owner)?;
+            let stage = make(STAGE, ex | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT, card)?;
+            Ok(Self { card, stage })
         }
     }
     pub fn visible(&self) -> bool {
         // SAFETY: own window.
-        unsafe { IsWindowVisible(self.0).as_bool() }
+        unsafe { IsWindowVisible(self.card).as_bool() }
     }
-    pub fn hwnd(&self) -> HWND {
-        self.0
+    pub fn owns(&self, h: HWND) -> bool {
+        h == self.card || h == self.stage
     }
     pub fn hide(&self) {
-        if !self.visible() {
-            return;
-        }
-        // SAFETY: own window and thumbnails.
-        unsafe {
-            let _ = ShowWindow(self.0, SW_HIDE);
-        }
-        if let Some(s) = STATE.take() {
-            for t in s.thumbs {
-                // SAFETY: registered by us.
-                unsafe {
-                    let _ = DwmUnregisterThumbnail(t);
-                }
-            }
+        if self.visible() {
+            hide(self.card);
         }
     }
-    /// `anchor` is the screen point the preview is centred on; `up` places it above the point.
-    pub fn show(&self, owner: HWND, wins: &[isize], anchor: POINT, edge: theme::Edge) {
+    /// `anchor` is the screen point the preview sits at, on the side away from `edge`.
+    pub fn show(&self, owner: HWND, wins: &[isize], anchor: POINT, edge: Edge, look: &Look, scale: f32) {
         self.hide();
         let wins: Vec<isize> = wins.iter().copied().take(MAX).collect();
         if wins.is_empty() {
             return;
         }
-        let (w, h) = (PAD + wins.len() as i32 * (TW + PAD), PAD + CAP + TH + PAD);
-        let (x, y) = match edge {
-            theme::Edge::Bottom => (anchor.x - w / 2, anchor.y - h),
-            theme::Edge::Left => (anchor.x, anchor.y - h / 2),
-            theme::Edge::Right => (anchor.x - w, anchor.y - h / 2),
-        };
-        let mut thumbs = vec![];
-        // SAFETY: own window; thumbnails unregistered in hide().
+        STATE.set(Some(State {
+            wins,
+            titles: vec![],
+            thumbs: vec![],
+            owner: owner.0 as isize,
+            stage: self.stage.0 as isize,
+            anchor,
+            edge,
+            look: look.clone(),
+            scale,
+            inside: false,
+            hot: None,
+            down: None,
+            waiting: 0,
+        }));
+        arrange(self.card);
+        // SAFETY: own windows.
         unsafe {
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTOPRIMARY), &mut mi);
-            let x = x.clamp(mi.rcWork.left + 4, (mi.rcWork.right - w - 4).max(mi.rcWork.left + 4));
-            let y = y.clamp(mi.rcWork.top + 4, (mi.rcWork.bottom - h - 4).max(mi.rcWork.top + 4));
-            let _ = SetWindowPos(self.0, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-            let _ = SetWindowRgn(self.0, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, 24, 24)), false);
-            for (i, src) in wins.iter().enumerate() {
-                let Ok(t) = DwmRegisterThumbnail(self.0, HWND(*src as _)) else { continue };
-                let size = DwmQueryThumbnailSourceSize(t).unwrap_or(SIZE { cx: TW, cy: TH });
-                let k = (TW as f32 / size.cx.max(1) as f32).min(TH as f32 / size.cy.max(1) as f32).min(1.0);
-                let (tw, th) = ((size.cx as f32 * k) as i32, (size.cy as f32 * k) as i32);
-                let left = PAD + i as i32 * (TW + PAD) + (TW - tw) / 2;
-                let top = PAD + CAP + (TH - th) / 2;
-                let p = DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
-                    rcDestination: RECT { left, top, right: left + tw, bottom: top + th },
-                    fVisible: true.into(),
-                    ..Default::default()
-                };
-                let _ = DwmUpdateThumbnailProperties(t, &p);
-                thumbs.push(t);
-            }
-        }
-        let titles = wins.iter().map(|w| crate::track::title(HWND(*w as _))).collect();
-        STATE.set(Some(State { wins, titles, thumbs, owner: owner.0 as isize, inside: false }));
-        // SAFETY: own window.
-        unsafe {
-            let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(Some(self.0), None, true);
+            let _ = ShowWindow(self.card, SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(self.stage, SW_SHOWNOACTIVATE);
         }
     }
 }
 
-fn index(l: LPARAM) -> usize {
-    ((((l.0 & 0xFFFF) as i16 as i32 - PAD / 2).max(0)) / (TW + PAD)) as usize
+fn hide(card: HWND) {
+    // Taken out first: hiding re-enters this module.
+    let s = STATE.take();
+    // SAFETY: own windows and thumbnails.
+    unsafe {
+        let _ = KillTimer(Some(card), T_CLOSING);
+        if let Some(s) = &s {
+            let _ = ShowWindow(HWND(s.stage as _), SW_HIDE);
+        }
+        let _ = ShowWindow(card, SW_HIDE);
+        for t in s.iter().flat_map(|s| &s.thumbs) {
+            let _ = DwmUnregisterThumbnail(*t);
+        }
+    }
+}
+
+/// Logical size of the card without its shadow margin.
+fn extent(n: usize) -> (f32, f32) {
+    (PAD + n as f32 * (TW + PAD), PAD + CAP + TH + PAD)
+}
+
+/// Places both windows for the current list and registers the thumbnails.
+fn arrange(card: HWND) {
+    let Some((stage, wins, anchor, edge, z, old)) = STATE.with_borrow_mut(|s| {
+        let s = s.as_mut()?;
+        s.titles = s.wins.iter().map(|w| crate::track::title(HWND(*w as _))).collect();
+        (s.hot, s.down) = (None, None);
+        Some((HWND(s.stage as _), s.wins.clone(), s.anchor, s.edge, s.scale, std::mem::take(&mut s.thumbs)))
+    }) else {
+        return;
+    };
+    let (lw, lh) = extent(wins.len());
+    let px = |v: f32| (v * z).round() as i32;
+    let (w, h) = (px(lw + 2.0 * M), px(lh + 2.0 * M));
+    let (x, y) = match edge {
+        Edge::Bottom => (anchor.x - w / 2, anchor.y - h + px(M)),
+        Edge::Left => (anchor.x - px(M), anchor.y - h / 2),
+        Edge::Right => (anchor.x - w + px(M), anchor.y - h / 2),
+    };
+    let mut thumbs = vec![];
+    // SAFETY: own windows; thumbnails are unregistered before they are replaced and when hiding.
+    unsafe {
+        for t in old {
+            let _ = DwmUnregisterThumbnail(t);
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let (r, m) = (mi.rcWork, px(M));
+        let x = x.clamp(r.left - m + 4, (r.right - w + m - 4).max(r.left - m + 4));
+        let y = y.clamp(r.top - m + 4, (r.bottom - h + m - 4).max(r.top - m + 4));
+        let _ = SetWindowPos(card, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(stage, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+        for (i, src) in wins.iter().enumerate() {
+            let Ok(t) = DwmRegisterThumbnail(stage, HWND(*src as _)) else { continue };
+            let size = DwmQueryThumbnailSourceSize(t).unwrap_or(SIZE { cx: 16, cy: 9 });
+            let (bw, bh) = (TW * z, TH * z);
+            let k = (bw / size.cx.max(1) as f32).min(bh / size.cy.max(1) as f32).min(1.0);
+            let (tw, th) = ((size.cx as f32 * k) as i32, (size.cy as f32 * k) as i32);
+            let left = px(M + PAD + i as f32 * (TW + PAD)) + (px(TW) - tw) / 2;
+            let top = px(M + PAD + CAP) + (px(TH) - th) / 2;
+            let p = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+                rcDestination: RECT { left, top, right: left + tw, bottom: top + th },
+                fVisible: true.into(),
+                ..Default::default()
+            };
+            let _ = DwmUpdateThumbnailProperties(t, &p);
+            thumbs.push(t);
+        }
+    }
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.thumbs = thumbs;
+        }
+    });
+    let _ = paint(card);
+}
+
+fn close_box(i: usize) -> D2D_RECT_F {
+    rect(PAD + i as f32 * (TW + PAD) + TW - 22.0, PAD - 1.0, 22.0, 22.0)
+}
+
+fn paint(card: HWND) -> Result<()> {
+    STATE.with_borrow(|s| {
+        let Some(s) = s else { return Ok(()) };
+        let mut rc = RECT::default();
+        // SAFETY: GDI objects are released on every path; D2D draws into the DIB before it is presented.
+        unsafe {
+            GetWindowRect(card, &mut rc)?;
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0);
+            let r = bmp.and_then(|bmp| {
+                let old = SelectObject(dc, bmp.into());
+                let r = draw(s, dc, w, h);
+                if r.is_ok() {
+                    let (at, size, zero) = (POINT { x: rc.left, y: rc.top }, SIZE { cx: w, cy: h }, POINT::default());
+                    let blend = BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        SourceConstantAlpha: 255,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                        ..Default::default()
+                    };
+                    let _ = UpdateLayeredWindow(
+                        card,
+                        Some(screen),
+                        Some(&at),
+                        Some(&size),
+                        Some(dc),
+                        Some(&zero),
+                        COLORREF(0),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    );
+                }
+                SelectObject(dc, old);
+                let _ = DeleteObject(bmp.into());
+                r
+            });
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            r
+        }
+    })
+}
+
+fn draw(s: &State, dc: HDC, w: i32, h: i32) -> Result<()> {
+    // SAFETY: the target is bound to the DIB for this call only.
+    unsafe {
+        let f: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let rt = f.CreateDCRenderTarget(&props)?;
+        rt.BindDC(dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
+        let d: ID2D1DeviceContext = rt.cast()?;
+        d.BeginDraw();
+        d.Clear(None);
+        d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let z = s.scale;
+        d.SetTransform(&windows_numerics::Matrix3x2 { M11: z, M12: 0.0, M21: 0.0, M22: z, M31: M * z, M32: M * z });
+        let r = TEXT.with_borrow_mut(|t| {
+            if t.is_none() {
+                *t = Some(Text::new()?);
+            }
+            match t {
+                Some(text) => content(s, &mut Canvas { dc: &d, text }),
+                None => Ok(()),
+            }
+        });
+        d.EndDraw(None, None)?;
+        r
+    }
+}
+
+fn content(s: &State, c: &mut Canvas) -> Result<()> {
+    let (lw, lh) = extent(s.wins.len());
+    let pal = s.look.palette;
+    let (fg, dark) = (pal.text, s.look.dark);
+    let radius = s.look.ap.radius.min(18.0);
+    for i in 0..10 {
+        let g = 11.0 - i as f32;
+        c.rrect(rect(-g, -g + 2.0, lw + 2.0 * g, lh + 2.0 * g), radius + g, [0.0; 3], 0.012)?;
+    }
+    c.rrect(rect(-1.0, -1.0, lw + 2.0, lh + 2.0), radius + 1.0, fg, 0.14)?;
+    c.rrect(rect(0.0, 0.0, lw, lh), radius, pal.clear, 1.0)?;
+    for (i, title) in s.titles.iter().enumerate() {
+        let x = PAD + i as f32 * (TW + PAD);
+        let hot = s.hot.filter(|h| h.0 == i);
+        if hot.is_some() {
+            let r = rect(x - 5.0, 5.0, TW + 10.0, lh - 10.0);
+            c.rrect(r, (radius - 5.0).max(6.0), fg, if dark { 0.12 } else { 0.10 })?;
+        }
+        let tr = rect(x + 2.0, PAD - 2.0, TW - 30.0, CAP - 4.0);
+        c.label(i as u64, Font::Small, title, tr, fg)?;
+        let b = close_box(i);
+        let on = hot == Some((i, true));
+        if on {
+            c.rrect(b, 11.0, [0.91, 0.24, 0.21], 1.0)?;
+        } else {
+            c.rrect(b, 11.0, fg, 0.10)?;
+        }
+        let ink = if on { [1.0; 3] } else { fg };
+        c.glyph(10 + i as u64, rect(b.left + 6.0, b.top + 6.0, 10.0, 10.0), 1.0, "\u{E711}", ink, 1.0)?;
+    }
+    Ok(())
+}
+
+fn at(s: &State, l: LPARAM) -> Hot {
+    let x = (l.0 & 0xFFFF) as i16 as f32 / s.scale - M;
+    let y = (l.0 >> 16 & 0xFFFF) as i16 as f32 / s.scale - M;
+    let (lw, lh) = extent(s.wins.len());
+    if x < 0.0 || y < 0.0 || x >= lw || y >= lh {
+        return None;
+    }
+    let i = (((x - PAD / 2.0).max(0.0)) / (TW + PAD)) as usize;
+    let b = close_box(i);
+    let on = x >= b.left - 4.0 && x < b.right + 4.0 && y < b.bottom + 4.0;
+    (i < s.wins.len()).then_some((i, on))
+}
+
+fn ask_to_close(card: HWND, i: usize) {
+    let win = STATE.with_borrow_mut(|s| {
+        let s = s.as_mut()?;
+        s.waiting = 30;
+        s.wins.get(i).copied()
+    });
+    if let Some(w) = win {
+        // SAFETY: asynchronous request; own timer. Some programs ignore SC_CLOSE from another process.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(w as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = SetTimer(Some(card), T_CLOSING, 100, None);
+        }
+    }
+}
+
+/// Drops windows that are gone. Returns whether something is left to show.
+fn prune(card: HWND) -> bool {
+    let (changed, left) = STATE.with_borrow_mut(|s| {
+        let Some(s) = s else { return (false, 0) };
+        let n = s.wins.len();
+        // SAFETY: plain queries.
+        s.wins.retain(|w| unsafe { IsWindowVisible(HWND(*w as _)).as_bool() });
+        s.waiting = s.waiting.saturating_sub(1);
+        if s.waiting == 0 {
+            // SAFETY: own timer.
+            unsafe {
+                let _ = KillTimer(Some(card), T_CLOSING);
+            }
+        }
+        (s.wins.len() != n, s.wins.len())
+    });
+    if changed && left > 0 {
+        arrange(card);
+    }
+    left > 0
+}
+
+unsafe extern "system" fn stageproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    // SAFETY: forwarding.
+    unsafe { DefWindowProcW(h, m, w, l) }
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: GDI objects released; messages posted to our own dock window.
+    // SAFETY: own windows; messages posted to our own dock window.
     unsafe {
+        let owner = || STATE.with_borrow(|s| s.as_ref().map(|s| HWND(s.owner as _)));
         match m {
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(h, &mut ps);
-                let mut rc = RECT::default();
-                let _ = GetClientRect(h, &mut rc);
-                let bg = CreateSolidBrush(COLORREF(0x0026_2422));
-                FillRect(dc, &rc, bg);
-                let _ = DeleteObject(bg.into());
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, COLORREF(0x00F0_F0F0));
-                let face = wide(theme::metrics::FONT);
-                let mut lf = LOGFONTW { lfHeight: -13, lfQuality: CLEARTYPE_QUALITY, ..Default::default() };
-                lf.lfFaceName[..face.len().min(31)].copy_from_slice(&face[..face.len().min(31)]);
-                let f = CreateFontIndirectW(&lf);
-                let old = SelectObject(dc, f.into());
-                STATE.with_borrow(|s| {
-                    for (i, t) in s.iter().flat_map(|s| s.titles.iter()).enumerate() {
-                        let left = PAD + i as i32 * (TW + PAD);
-                        let mut r = RECT { left, top: PAD - 2, right: left + TW, bottom: PAD + CAP - 4 };
-                        let mut t: Vec<u16> = t.encode_utf16().collect();
-                        DrawTextW(dc, &mut t, &mut r, DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER | DT_NOPREFIX);
-                    }
-                });
-                SelectObject(dc, old);
-                let _ = DeleteObject(f.into());
-                let _ = EndPaint(h, &ps);
-            }
             WM_MOUSEMOVE => {
-                let first =
-                    STATE.with_borrow_mut(|s| s.as_mut().is_some_and(|s| !std::mem::replace(&mut s.inside, true)));
+                let (first, changed) = STATE.with_borrow_mut(|s| {
+                    let Some(s) = s else { return (false, false) };
+                    let hot = at(s, l);
+                    let changed = std::mem::replace(&mut s.hot, hot) != hot;
+                    (!std::mem::replace(&mut s.inside, true), changed)
+                });
+                if changed {
+                    let _ = paint(h);
+                }
                 if first {
-                    use windows::Win32::UI::Input::KeyboardAndMouse::*;
                     let mut t = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -174,17 +419,47 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             // WM_MOUSELEAVE
             0x02A3 => {
-                if let Some(o) = STATE.with_borrow(|s| s.as_ref().map(|s| s.owner)) {
-                    let _ = PostMessageW(Some(HWND(o as _)), WM_PREVIEW_LEFT, WPARAM(0), LPARAM(0));
+                STATE.with_borrow_mut(|s| {
+                    if let Some(s) = s {
+                        (s.hot, s.inside) = (None, false);
+                    }
+                });
+                let _ = paint(h);
+                if let Some(o) = owner() {
+                    let _ = PostMessageW(Some(o), WM_PREVIEW_LEFT, WPARAM(0), LPARAM(0));
                 }
             }
+            WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+                STATE.with_borrow_mut(|s| {
+                    if let Some(s) = s {
+                        s.down = at(s, l);
+                    }
+                });
+            }
             WM_LBUTTONUP | WM_MBUTTONUP => {
-                let hit = STATE.with_borrow(|s| s.as_ref().and_then(|s| Some((s.owner, *s.wins.get(index(l))?))));
-                if let Some((o, win)) = hit {
-                    if m == WM_MBUTTONUP {
-                        let _ = PostMessageW(Some(HWND(win as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-                    } else {
-                        let _ = PostMessageW(Some(HWND(o as _)), WM_PREVIEW_CLICK, WPARAM(win as usize), LPARAM(0));
+                let hit = STATE.with_borrow_mut(|s| {
+                    let s = s.as_mut()?;
+                    let down = s.down.take();
+                    // Pressed and released on the same thing.
+                    at(s, l).filter(|h| Some(*h) == down).map(|h| (h, s.wins[h.0]))
+                });
+                match hit {
+                    Some(((i, true), _)) => ask_to_close(h, i),
+                    Some(((i, _), _)) if m == WM_MBUTTONUP => ask_to_close(h, i),
+                    Some((_, win)) => {
+                        if let Some(o) = owner() {
+                            let _ = PostMessageW(Some(o), WM_PREVIEW_CLICK, WPARAM(win as usize), LPARAM(0));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            WM_TIMER if w.0 == T_CLOSING => {
+                if !prune(h) {
+                    let o = owner();
+                    hide(h);
+                    if let Some(o) = o {
+                        let _ = PostMessageW(Some(o), WM_PREVIEW_LEFT, WPARAM(0), LPARAM(0));
                     }
                 }
             }

@@ -1259,9 +1259,9 @@ fn info(
     }
     let y = BAR + 222.0;
     c.label(1910, Font::Title, &e.name, rect(x + 20.0, y, 220.0, 24.0), ink.fg)?;
-    let size = match (e.is_dir(), win.peek.as_ref().and_then(|p| p.folder)) {
+    let size = match (e.is_dir(), win.peek.as_ref().and_then(folder_size)) {
         (false, _) => human_size(e.size),
-        (true, Some(f)) => folder_size(f),
+        (true, Some(f)) => f,
         (true, None) => "--".into(),
     };
     for (i, (k, v)) in [("Kind", kind(e)), ("Size", size), ("Modified", local_time(e.modified))].into_iter().enumerate()
@@ -1481,9 +1481,14 @@ fn status(
     Ok(())
 }
 
-fn folder_size((bytes, files, dirs, done): (u64, u64, u64, bool)) -> String {
-    let more = if done { "" } else { "…" };
-    format!("{}, {} items{more}", human_size(bytes), files + dirs)
+fn folder_size(p: &crate::peek::Peek) -> Option<String> {
+    let (bytes, files, dirs, done) = p.folder?;
+    Some(match (done, p.known) {
+        // Last time's figure beats one that is still growing.
+        (false, Some((b, n))) if b >= bytes => format!("≈ {}, {}…", human_size(b), fill("{} items", &[&n])),
+        (true, _) => format!("{}, {}", human_size(bytes), fill("{} items", &[&(files + dirs)])),
+        _ => format!("{}, {}…", human_size(bytes), fill("{} items", &[&(files + dirs)])),
+    })
 }
 
 /// Quick Look: the focused item, large, over the dimmed window.
@@ -1508,9 +1513,9 @@ impl Overlay<'_> {
         c.rrect(rect(x, y + 30.0, bw, 16.0), 0.0, ink.control, 1.0)?;
         c.label(1970, Font::Title, &self.e.name, rect(x + 20.0, y, bw - 260.0, 46.0), ink.fg)?;
         let peek = self.win.peek.as_ref();
-        let info = match (self.e.is_dir(), peek.and_then(|p| p.folder)) {
+        let info = match (self.e.is_dir(), peek.and_then(folder_size)) {
             (false, _) => format!("{}  •  {}", kind(self.e), human_size(self.e.size)),
-            (true, Some(f)) => folder_size(f),
+            (true, Some(f)) => f,
             (true, None) => tr("Counting…").into(),
         };
         let iw = c.measure(1971, Font::Small, &info)?;
