@@ -1,0 +1,525 @@
+//! Every setting: where it lives, what it says, how it reads and writes. No drawing.
+use theme::{Appearance, ColorMode, Corner, Edge, Hide, Preset};
+use ui::Rgb;
+use windows::core::{HSTRING, Interface, Result};
+
+pub type Get = fn(&Appearance) -> f32;
+pub type Set = fn(&mut Appearance, f32);
+
+/// One control. Choices and toggles use the index as their value.
+pub enum Kind {
+    Slider {
+        min: f32,
+        max: f32,
+        unit: &'static str,
+    },
+    /// Up to four exclusive options side by side.
+    Segments(&'static [&'static str]),
+    /// More options, in a menu.
+    Menu(&'static [&'static str]),
+    Toggle,
+    Swatches,
+    /// Does something; has no value.
+    Button(&'static str),
+    /// Read-only keys.
+    Keys(&'static str),
+    Text(fn() -> String),
+}
+
+pub struct Row {
+    pub label: &'static str,
+    pub help: &'static str,
+    pub kind: Kind,
+    pub get: Get,
+    pub set: Set,
+    /// Why the setting has no effect right now, if it has none.
+    pub blocked: fn(&Appearance) -> Option<&'static str>,
+}
+
+impl Row {
+    fn when(mut self, f: fn(&Appearance) -> Option<&'static str>) -> Self {
+        self.blocked = f;
+        self
+    }
+    /// Changes the system instead of the settings file.
+    #[cfg(test)]
+    pub fn acts(&self) -> bool {
+        matches!(self.kind, Kind::Button(_) | Kind::Keys(_) | Kind::Text(_)) || self.label == "Start with Windows"
+    }
+}
+
+pub struct Group {
+    pub title: &'static str,
+    pub rows: Vec<Row>,
+}
+
+pub struct Page {
+    pub name: &'static str,
+    pub glyph: &'static str,
+    pub color: Rgb,
+    /// Shows the material preview on top.
+    pub preview: bool,
+    pub groups: Vec<Group>,
+}
+
+fn row(label: &'static str, help: &'static str, kind: Kind, get: Get, set: Set) -> Row {
+    Row { label, help, kind, get, set, blocked: |_| None }
+}
+fn act(label: &'static str, help: &'static str, button: &'static str, set: Set) -> Row {
+    row(label, help, Kind::Button(button), |_| 0.0, set)
+}
+fn keys(label: &'static str, k: &'static str) -> Row {
+    row(label, "", Kind::Keys(k), |_| 0.0, |_, _| {})
+}
+const fn pct() -> Kind {
+    Kind::Slider { min: 0.0, max: 1.0, unit: "%" }
+}
+fn group(title: &'static str, rows: Vec<Row>) -> Group {
+    Group { title, rows }
+}
+
+pub const SWATCHES: [Option<[u8; 3]>; 8] = [
+    None,
+    Some([0, 122, 255]),
+    Some([175, 82, 222]),
+    Some([255, 45, 85]),
+    Some([255, 149, 0]),
+    Some([52, 170, 90]),
+    Some([0, 150, 160]),
+    Some([110, 110, 118]),
+];
+
+const CORNERS: &[&str] =
+    &["Off", "All windows", "Windows of this app", "Launchpad", "Search", "Show desktop", "Lock screen"];
+
+fn corner(a: &Appearance, i: usize) -> f32 {
+    a.corners[i] as usize as f32
+}
+fn set_corner(a: &mut Appearance, i: usize, v: f32) {
+    a.corners[i] = Corner::ALL[(v as usize).min(Corner::ALL.len() - 1)];
+}
+
+fn needs_live(a: &Appearance) -> Option<&'static str> {
+    if a.preset == Preset::NoEffects {
+        Some("Quality is off")
+    } else if a.in_screenshots || a.preset == Preset::Performance {
+        Some("Only with live glass")
+    } else {
+        None
+    }
+}
+fn needs_effects(a: &Appearance) -> Option<&'static str> {
+    (a.preset == Preset::NoEffects).then_some("Quality is off")
+}
+
+/// Our shortcut in the user's Startup folder; no registry entry is made.
+pub fn startup_link() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
+        .join("Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Vitrine.lnk")
+}
+fn set_startup(on: bool) {
+    let link = startup_link();
+    if !on {
+        let _ = std::fs::remove_file(link);
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    let exe = me.with_file_name("vitrine.exe");
+    // SAFETY: COM on the UI thread; strings live for the calls.
+    unsafe {
+        use windows::Win32::System::Com::*;
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        let _ = (|| -> Result<()> {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            l.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            if let Some(d) = exe.parent() {
+                l.SetWorkingDirectory(&HSTRING::from(d.as_os_str()))?;
+            }
+            l.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+        })();
+    }
+}
+
+/// The first configured search shortcut.
+fn search_key() -> String {
+    let f = std::fs::read(ui::appearance::data_dir().join("search.json")).ok();
+    let v: Option<serde_json::Value> = f.and_then(|b| serde_json::from_slice(&b).ok());
+    let k = v.and_then(|v| v["hotkeys"][0].as_str().map(String::from));
+    k.unwrap_or_else(|| "Alt+Space".into())
+}
+
+pub fn pages() -> Vec<Page> {
+    vec![
+        Page {
+            name: "Appearance",
+            glyph: "\u{E790}",
+            color: [0.20, 0.55, 0.96],
+            preview: true,
+            groups: vec![
+                group(
+                    "Theme",
+                    vec![
+                        row(
+                            "Appearance",
+                            "Auto follows Windows",
+                            Kind::Segments(&["Auto", "Light", "Dark"]),
+                            |a| a.mode as usize as f32,
+                            |a, v| a.mode = [ColorMode::Auto, ColorMode::Light, ColorMode::Dark][(v as usize).min(2)],
+                        ),
+                        row(
+                            "Accent color",
+                            "",
+                            Kind::Swatches,
+                            |a| SWATCHES.iter().position(|s| *s == a.accent).map_or(-1.0, |i| i as f32),
+                            |a, v| a.accent = SWATCHES[(v as usize).min(SWATCHES.len() - 1)],
+                        ),
+                        row(
+                            "Corner radius",
+                            "",
+                            Kind::Slider { min: 0.0, max: 40.0, unit: "px" },
+                            |a| a.radius,
+                            |a, v| a.radius = v,
+                        ),
+                    ],
+                ),
+                group(
+                    "Material",
+                    vec![
+                        row(
+                            "Style",
+                            "Fixed looks the same everywhere and appears in screenshots",
+                            Kind::Segments(&["Fixed", "Live glass"]),
+                            |a| if a.in_screenshots { 0.0 } else { 1.0 },
+                            |a, v| a.in_screenshots = v < 0.5,
+                        )
+                        .when(needs_effects),
+                        row("Clarity", "Higher lets more show through", pct(), |a| a.clarity, |a, v| a.clarity = v)
+                            .when(needs_effects),
+                        row(
+                            "Text readability",
+                            "Extra body behind text",
+                            pct(),
+                            |a| a.legibility,
+                            |a, v| a.legibility = v,
+                        )
+                        .when(needs_effects),
+                        row(
+                            "Adapt to background",
+                            "Panels switch between light and dark with what is behind them",
+                            Kind::Toggle,
+                            |a| a.adaptive as u8 as f32,
+                            |a, v| a.adaptive = v > 0.5,
+                        )
+                        .when(|a| needs_live(a).or((a.mode != ColorMode::Auto).then_some("Only with Auto appearance"))),
+                    ],
+                ),
+                group(
+                    "Live glass effects",
+                    vec![
+                        row(
+                            "Quality",
+                            "Off is opaque and uses the least power",
+                            Kind::Menu(&["Off", "Light", "Balanced", "Quality", "Ultra"]),
+                            |a| Preset::ALL.iter().position(|p| *p == a.preset).unwrap_or(2) as f32,
+                            |a, v| a.preset = Preset::ALL[(v as usize).min(4)],
+                        ),
+                        row("Blur", "", pct(), |a| a.blur, |a, v| a.blur = v).when(needs_live),
+                        row("Refraction", "Bending at the edges", pct(), |a| a.refraction, |a, v| a.refraction = v)
+                            .when(needs_live),
+                        row("Dispersion", "Colour fringes", pct(), |a| a.dispersion, |a, v| a.dispersion = v).when(
+                            |a| {
+                                needs_live(a).or((!matches!(a.preset, Preset::Quality | Preset::Ultra))
+                                    .then_some("Only with Quality or Ultra"))
+                            },
+                        ),
+                        row("Highlights", "Light along the rim", pct(), |a| a.highlight, |a, v| a.highlight = v)
+                            .when(needs_effects),
+                    ],
+                ),
+            ],
+        },
+        Page {
+            name: "Dock",
+            glyph: "\u{E90C}",
+            color: [0.36, 0.45, 0.95],
+            preview: false,
+            groups: vec![
+                group(
+                    "Icons",
+                    vec![
+                        row(
+                            "Size",
+                            "",
+                            Kind::Slider { min: 32.0, max: 96.0, unit: "px" },
+                            |a| a.dock_size,
+                            |a, v| a.dock_size = v,
+                        ),
+                        row(
+                            "Magnification",
+                            "Growth of the icon under the pointer",
+                            Kind::Slider { min: 1.0, max: 2.2, unit: "×" },
+                            |a| a.dock_zoom,
+                            |a, v| a.dock_zoom = v,
+                        ),
+                        row(
+                            "Bounce while opening",
+                            "",
+                            Kind::Toggle,
+                            |a| a.dock_bounce as u8 as f32,
+                            |a, v| a.dock_bounce = v > 0.5,
+                        ),
+                    ],
+                ),
+                group(
+                    "Position",
+                    vec![
+                        row(
+                            "Screen edge",
+                            "",
+                            Kind::Segments(&["Bottom", "Left", "Right"]),
+                            |a| a.dock_edge as usize as f32,
+                            |a, v| a.dock_edge = [Edge::Bottom, Edge::Left, Edge::Right][(v as usize).min(2)],
+                        ),
+                        row(
+                            "Auto-hide",
+                            "Touch the screen edge to bring it back",
+                            Kind::Segments(&["Never", "When covered", "Always"]),
+                            |a| a.dock_hide as usize as f32,
+                            |a, v| a.dock_hide = [Hide::Never, Hide::Smart, Hide::Always][(v as usize).min(2)],
+                        ),
+                        row(
+                            "Reserve screen space",
+                            "Maximized windows stop above the Dock",
+                            Kind::Toggle,
+                            |a| a.dock_reserve as u8 as f32,
+                            |a, v| a.dock_reserve = v > 0.5,
+                        )
+                        .when(|a| (a.dock_hide != Hide::Never).then_some("Only when it never hides")),
+                    ],
+                ),
+                group(
+                    "Contents",
+                    vec![
+                        row(
+                            "Running apps",
+                            "Show apps that are open but not pinned",
+                            Kind::Toggle,
+                            |a| a.dock_running as u8 as f32,
+                            |a, v| a.dock_running = v > 0.5,
+                        ),
+                        row(
+                            "Recycle Bin",
+                            "",
+                            Kind::Toggle,
+                            |a| a.dock_trash as u8 as f32,
+                            |a, v| a.dock_trash = v > 0.5,
+                        ),
+                    ],
+                ),
+                group(
+                    "Windows taskbar",
+                    vec![row(
+                        "Hide the taskbar",
+                        "The system tray is out of reach while it is hidden",
+                        Kind::Toggle,
+                        |a| a.replace_taskbar as u8 as f32,
+                        |a, v| a.replace_taskbar = v > 0.5,
+                    )],
+                ),
+            ],
+        },
+        Page {
+            name: "Menu Bar",
+            glyph: "\u{E8A7}",
+            color: [0.13, 0.67, 0.52],
+            preview: false,
+            groups: vec![group(
+                "",
+                vec![
+                    row(
+                        "Reserve screen space",
+                        "Maximized windows stop below the bar",
+                        Kind::Toggle,
+                        |a| a.bar_reserve as u8 as f32,
+                        |a, v| a.bar_reserve = v > 0.5,
+                    ),
+                    row(
+                        "Seconds in the clock",
+                        "",
+                        Kind::Toggle,
+                        |a| a.bar_seconds as u8 as f32,
+                        |a, v| a.bar_seconds = v > 0.5,
+                    ),
+                    row(
+                        "CPU and memory",
+                        "Updated every two seconds",
+                        Kind::Toggle,
+                        |a| a.bar_system as u8 as f32,
+                        |a, v| a.bar_system = v > 0.5,
+                    ),
+                ],
+            )],
+        },
+        Page {
+            name: "Hot Corners",
+            glyph: "\u{E740}",
+            color: [0.95, 0.58, 0.14],
+            preview: false,
+            groups: vec![group(
+                "Rest the pointer in a corner of the screen",
+                vec![
+                    row("Top left", "", Kind::Menu(CORNERS), |a| corner(a, 0), |a, v| set_corner(a, 0, v)),
+                    row("Top right", "", Kind::Menu(CORNERS), |a| corner(a, 1), |a, v| set_corner(a, 1, v)),
+                    row("Bottom left", "", Kind::Menu(CORNERS), |a| corner(a, 2), |a, v| set_corner(a, 2, v)),
+                    row("Bottom right", "", Kind::Menu(CORNERS), |a| corner(a, 3), |a, v| set_corner(a, 3, v)),
+                ],
+            )],
+        },
+        Page {
+            name: "Shortcuts",
+            glyph: "\u{E765}",
+            color: [0.60, 0.36, 0.90],
+            preview: false,
+            groups: vec![
+                group(
+                    "Anywhere",
+                    vec![
+                        row(
+                            "Window shortcuts",
+                            "Work while the Dock is running",
+                            Kind::Toggle,
+                            |a| a.shortcuts as u8 as f32,
+                            |a, v| a.shortcuts = v > 0.5,
+                        ),
+                        keys("All windows", "Ctrl+Alt+↑"),
+                        keys("Windows of this app", "Ctrl+Alt+↓"),
+                        keys("Launchpad", "Ctrl+Alt+A"),
+                        keys("Show desktop", "Ctrl+Alt+D"),
+                    ],
+                ),
+                group(
+                    "Always",
+                    vec![
+                        row("Search", "Set in search.json", Kind::Text(search_key), |_| 0.0, |_, _| {}),
+                        keys("Emergency: quit Vitrine", "Ctrl+Alt+Shift+Q"),
+                    ],
+                ),
+                group(
+                    "Files",
+                    vec![
+                        keys("Split view", "F3"),
+                        keys("Copy / move to the other pane", "F7 / F8"),
+                        keys("Quick Look", "Space"),
+                        keys("Rename one or many", "F2"),
+                        keys("Color tag", "Ctrl+Alt+1…7"),
+                    ],
+                ),
+            ],
+        },
+        Page {
+            name: "General",
+            glyph: "\u{E713}",
+            color: [0.45, 0.49, 0.56],
+            preview: false,
+            groups: vec![
+                group(
+                    "Startup",
+                    vec![
+                        row(
+                            "Start with Windows",
+                            "A shortcut in your Startup folder",
+                            Kind::Toggle,
+                            |_| startup_link().exists() as u8 as f32,
+                            |_, v| set_startup(v > 0.5),
+                        ),
+                        act("Vitrine", "Menu bar, Dock and Search", "Start", |_, _| {
+                            ui::appearance::launch("vitrine.exe", &[])
+                        }),
+                        act("Stop everything", "Windows returns to its own taskbar", "Quit", |_, _| {
+                            ui::appearance::launch("vitrine.exe", &["--quit"])
+                        }),
+                    ],
+                ),
+                group(
+                    "Recovery",
+                    vec![
+                        act("Windows taskbar", "If it ever stays hidden", "Bring Back", |a, _| {
+                            a.replace_taskbar = false;
+                            ui::appearance::launch("dock.exe", &["--restore-taskbar"]);
+                        }),
+                        act("Settings and log files", "", "Open Folder", |_, _| {
+                            ui::appearance::launch(
+                                "vitrine-explorer.exe",
+                                &[&ui::appearance::data_dir().to_string_lossy()],
+                            )
+                        }),
+                        act("All settings", "Back to the defaults", "Reset…", |a, _| *a = Appearance::default()),
+                    ],
+                ),
+                group(
+                    "About",
+                    vec![row(
+                        "Version",
+                        "",
+                        Kind::Text(|| format!("Vitrine {}", env!("CARGO_PKG_VERSION"))),
+                        |_| 0.0,
+                        |_, _| {},
+                    )],
+                ),
+            ],
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_control_round_trips() {
+        for p in pages() {
+            for r in p.groups.iter().flat_map(|g| &g.rows).filter(|r| !r.acts()) {
+                let values: Vec<f32> = match r.kind {
+                    Kind::Slider { min, max, .. } => vec![min, (min + max) / 2.0, max],
+                    Kind::Segments(o) | Kind::Menu(o) => (0..o.len()).map(|i| i as f32).collect(),
+                    Kind::Toggle => vec![0.0, 1.0],
+                    Kind::Swatches => (0..SWATCHES.len()).map(|i| i as f32).collect(),
+                    _ => vec![],
+                };
+                for v in values {
+                    let mut a = Appearance::default();
+                    (r.set)(&mut a, v);
+                    let a = a.sanitized();
+                    assert!(((r.get)(&a) - v).abs() < 1e-4, "{}/{} {v}", p.name, r.label);
+                }
+            }
+        }
+    }
+    #[test]
+    fn groups_stay_small_and_choices_fit_their_control() {
+        for p in pages() {
+            for g in &p.groups {
+                assert!(g.rows.len() <= 5, "{}/{}", p.name, g.title);
+                for r in &g.rows {
+                    match r.kind {
+                        Kind::Segments(o) => assert!(o.len() <= 4, "{}", r.label),
+                        Kind::Menu(o) => assert!(o.len() > 4, "{}", r.label),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn settings_without_effect_say_why() {
+        let find = |n: &str| {
+            let rows: Vec<Row> = pages().into_iter().flat_map(|p| p.groups).flat_map(|g| g.rows).collect();
+            rows.into_iter().find(|r| r.label == n).map(|r| r.blocked).unwrap_or(|_| None)
+        };
+        let fixed = Appearance::default();
+        let live = Appearance { in_screenshots: false, ..Appearance::default() };
+        assert!(find("Blur")(&fixed).is_some() && find("Blur")(&live).is_none());
+        assert!(find("Dispersion")(&live).is_some());
+        assert!(find("Clarity")(&fixed).is_none());
+    }
+}

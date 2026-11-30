@@ -66,3 +66,23 @@ AppleInsider trả 403; trang Windows Central bị cắt trước phần nội d
 
 Bo góc trên Windows 10: DWM không hỗ trợ (chỉ từ bản 22000). Cửa sổ Explorer là toàn vùng client, tự vẽ góc, viền và bóng bằng
 alpha từng pixel, giữ nguyên viền kéo giãn vô hình 8 px nên Snap và phóng to vẫn như thường.
+
+## Settings, khảo sát (30/11/2026)
+
+Nguồn đọc được: Apple HIG [Settings](https://developer.apple.com/design/human-interface-guidelines/settings.md),
+[Toggles](https://developer.apple.com/design/human-interface-guidelines/toggles.md), [Sliders](https://developer.apple.com/design/human-interface-guidelines/sliders.md);
+[Microsoft: app settings](https://learn.microsoft.com/en-us/windows/apps/design/app-settings/guidelines-for-app-settings);
+[GNOME: boxed lists](https://developer.gnome.org/hig/patterns/containers/boxed-lists.html);
+[9to5Mac về thanh trượt Liquid Glass](https://9to5mac.com/2026/09/22/macos-27-gives-you-more-control-over-liquid-glass/).
+Không nguồn nào nói về ô tìm kiếm trong cài đặt hay nút đặt lại.
+
+| Quy tắc | Nguồn | Áp dụng |
+|---|---|---|
+| Nhớ trang vừa xem, tiêu đề cửa sổ theo trang | Apple | Có |
+| Một cột, có giới hạn độ rộng, nhóm khoảng 5 mục, có tiêu đề | Microsoft | 620 px; test ép tối đa 5 mục mỗi nhóm |
+| Nhãn và mô tả trái, điều khiển phải; bấm cả dòng để bật tắt | Microsoft, GNOME | Có |
+| Trên 5 lựa chọn thì dùng menu thả | Apple | Trên 4 (thanh phân đoạn hết chỗ); có test |
+| Mục không có tác dụng vẫn hiện, mờ đi, kèm lý do | Microsoft | Có; có test |
+| Bật/tắt không chỉ phân biệt bằng màu | Apple | Dấu tích trong công tắc |
+| Xem trước trực tiếp vật liệu kính | macOS 27 | Có; kiểu live chỉ gần đúng |
+| Áp dụng ngay, không cần xác nhận | Microsoft | Có, trừ đặt lại tất cả |

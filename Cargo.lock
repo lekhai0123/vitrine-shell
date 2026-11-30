@@ -250,6 +250,7 @@ version = "0.1.0"
 dependencies = [
  "glass-engine",
  "platform-windows",
+ "serde_json",
  "theme",
  "ui",
  "windows",

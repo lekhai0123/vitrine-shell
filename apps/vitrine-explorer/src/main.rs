@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use ui::chrome;
 use ui::edit::{Edit, Utf16};
 use ui::shell::{self, Action};
 use ui::uia;
@@ -1082,19 +1083,9 @@ impl Win {
             }
             Hot::Quick => self.quick = false,
             _ if right => {}
-            Hot::Close | Hot::Minimize | Hot::Maximize => {
-                let c = match hot {
-                    Hot::Close => SC_CLOSE,
-                    Hot::Minimize => SC_MINIMIZE,
-                    // SAFETY: own window query.
-                    _ if unsafe { IsZoomed(self.hwnd) }.as_bool() => SC_RESTORE,
-                    _ => SC_MAXIMIZE,
-                };
-                // SAFETY: posted, so the borrow ends first.
-                unsafe {
-                    let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
-                }
-            }
+            Hot::Close => chrome::press(self.hwnd, chrome::Button::Close),
+            Hot::Minimize => chrome::press(self.hwnd, chrome::Button::Minimize),
+            Hot::Maximize => chrome::press(self.hwnd, chrome::Button::Maximize),
             Hot::Back => self.go(false),
             Hot::Forward => self.go(true),
             Hot::Mode(m) => self.set_mode(m),
@@ -1399,15 +1390,6 @@ fn run_modal(h: HWND) {
     }
 }
 
-/// Width of the invisible resize border, physical.
-fn border(h: HWND) -> i32 {
-    // SAFETY: metrics of the window's own DPI.
-    unsafe {
-        let dpi = GetDpiForWindow(h);
-        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-    }
-}
-
 fn xy(l: LPARAM) -> (i32, i32) {
     ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32)
 }
@@ -1441,55 +1423,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(h, |x| access::act(x, w.0, l.0 as u64));
         }
         WM_ERASEBKGND => return LRESULT(1),
-        // Everything is client area: we draw frame, shadow and rounded corners ourselves. The window rect keeps
-        // the invisible resize border, so snapping and maximising behave as usual.
-        WM_NCCALCSIZE if w.0 != 0 => {
-            // SAFETY: NCCALCSIZE_PARAMS for wparam TRUE.
-            unsafe {
-                if IsZoomed(h).as_bool() {
-                    let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
-                    let b = border(h);
-                    p.rgrc[0].left += b;
-                    p.rgrc[0].right -= b;
-                    p.rgrc[0].top += b;
-                    p.rgrc[0].bottom -= b;
-                }
-            }
-            return LRESULT(0);
-        }
-        // No classic frame may flash through on activation.
-        WM_NCACTIVATE => return unsafe { DefWindowProcW(h, m, w, LPARAM(-1)) },
-        WM_NCPAINT => return LRESULT(0),
-        WM_NCHITTEST => {
-            let (x, y) = xy(l);
-            let (x, y) = client(h, POINTL { x, y });
-            let mut rc = RECT::default();
-            // SAFETY: own window queries.
-            let zoomed = unsafe {
-                let _ = GetClientRect(h, &mut rc);
-                IsZoomed(h).as_bool()
-            };
-            if !zoomed {
-                let b = border(h) + 3;
-                let (l, r) = (x < b, x >= rc.right - b);
-                let (t, d) = (y < 5, y >= rc.bottom - b);
-                let hit = match (l, r, t, d) {
-                    (true, _, true, _) => HTTOPLEFT,
-                    (_, true, true, _) => HTTOPRIGHT,
-                    (true, _, _, true) => HTBOTTOMLEFT,
-                    (_, true, _, true) => HTBOTTOMRIGHT,
-                    (true, ..) => HTLEFT,
-                    (_, true, ..) => HTRIGHT,
-                    (_, _, true, _) => HTTOP,
-                    (_, _, _, true) => HTBOTTOM,
-                    _ => HTCLIENT,
-                };
-                if hit != HTCLIENT {
-                    return LRESULT(hit as isize);
-                }
-            }
-            let drag = with(h, |s| matches!(s.ui.hit(s, x, y), Hot::Drag));
-            return LRESULT(if drag == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
+        WM_NCCALCSIZE | WM_NCACTIVATE | WM_NCPAINT | WM_NCHITTEST => {
+            let drag = |x, y| with(h, |s| matches!(s.ui.hit(s, x, y), Hot::Drag)) == Some(true);
+            return ui::chrome::message(h, m, w, l, drag).unwrap_or_else(def);
         }
         // WM_NCMOUSEMOVE: the pointer is over the caption, nothing is hovered.
         0x00A0 | 0x02A3 => {

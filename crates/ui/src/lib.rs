@@ -1,6 +1,7 @@
 //! Small drawing and theming helpers shared by the apps.
 pub mod actions;
 pub mod appearance;
+pub mod chrome;
 pub mod clip;
 pub mod edit;
 pub mod ime;
@@ -117,7 +118,7 @@ pub struct Text {
     f: IDWriteFactory,
     formats: HashMap<Font, IDWriteTextFormat>,
     /// Last layout per slot: shaping is the expensive part of a text frame.
-    cache: HashMap<u64, (String, f32, f32, IDWriteTextLayout)>,
+    cache: HashMap<u64, (Font, String, f32, f32, IDWriteTextLayout)>,
 }
 
 impl Text {
@@ -167,8 +168,8 @@ impl Text {
     }
     /// `slot` identifies a place on screen; the layout is rebuilt only when its content changes.
     pub fn layout(&mut self, slot: u64, font: Font, s: &str, w: f32, h: f32) -> Result<IDWriteTextLayout> {
-        if let Some((t, cw, ch, l)) = self.cache.get(&slot)
-            && (t.as_str(), *cw, *ch) == (s, w, h)
+        if let Some((cf, t, cw, ch, l)) = self.cache.get(&slot)
+            && (*cf, t.as_str(), *cw, *ch) == (font, s, w, h)
         {
             return Ok(l.clone());
         }
@@ -179,7 +180,7 @@ impl Text {
         if self.cache.len() > 2048 {
             self.cache.clear();
         }
-        self.cache.insert(slot, (s.into(), w, h, l.clone()));
+        self.cache.insert(slot, (font, s.into(), w, h, l.clone()));
         Ok(l)
     }
 }
@@ -211,6 +212,29 @@ impl Canvas<'_> {
         // SAFETY: out param.
         unsafe { l.GetMetrics(&mut m)? };
         Ok(m.width)
+    }
+    /// Rounded rectangle with a horizontal gradient.
+    pub fn gradient(&self, r: D2D_RECT_F, radius: f32, stops: &[(f32, Rgb)]) -> Result<()> {
+        let st: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|(p, c)| D2D1_GRADIENT_STOP {
+                position: *p,
+                color: D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: 1.0 },
+            })
+            .collect();
+        // SAFETY: inside BeginDraw/EndDraw.
+        unsafe {
+            // The device context overloads this method; the render-target version is the simple one.
+            let rt: ID2D1RenderTarget = self.dc.cast()?;
+            let g = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: point(r.left, r.top),
+                endPoint: point(r.right, r.top),
+            };
+            let b = self.dc.CreateLinearGradientBrush(&p, None, &g)?;
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b);
+        }
+        Ok(())
     }
     /// App icon tile: vertical gradient, soft top light and a white glyph.
     pub fn tile(&mut self, slot: u64, r: D2D_RECT_F, glyph: &str, top: Rgb, bottom: Rgb) -> Result<()> {

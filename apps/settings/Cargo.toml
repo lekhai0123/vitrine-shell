@@ -12,3 +12,4 @@ theme.workspace = true
 glass-engine.workspace = true
 ui.workspace = true
 windows-numerics = "0.3"
+serde_json.workspace = true

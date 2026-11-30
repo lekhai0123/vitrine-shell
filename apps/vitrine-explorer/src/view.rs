@@ -11,19 +11,15 @@ use glass_engine::panel::Panel;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use theme::{Backend, GlassParams, Role, Spring};
-use ui::{Canvas, Font, Look, Rgb, Text, rect};
+use theme::Spring;
+use ui::chrome::{self, BAR, Button, CORNER, INSET, Ink, background, sidebar};
+use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsZoomed, SetPropW};
 use windows::core::{Result, w};
 
-/// Corner radius of the window.
-const CORNER: f32 = 12.0;
-pub const BAR: f32 = 52.0;
-/// Centre line of the window buttons and toolbar.
-const LIGHTS: f32 = BAR / 2.0;
 const ROW: f32 = 30.0;
 const HEAD: f32 = 28.0;
 /// Header of each pane in split view.
@@ -141,7 +137,7 @@ impl Ui {
             text: Text::new()?,
             scale,
             px: (w, h),
-            inset: 8.0,
+            inset: INSET,
             images,
             cache: HashMap::new(),
             lru: Default::default(),
@@ -188,7 +184,7 @@ impl Ui {
         self.look.dark
     }
     pub fn resize(&mut self, w: u32, h: u32, zoomed: bool) {
-        let inset = if zoomed { 0.0 } else { 8.0 };
+        let inset = if zoomed { 0.0 } else { INSET };
         if self.px == (w, h) && self.inset == inset {
             return;
         }
@@ -402,11 +398,11 @@ impl Ui {
         if s.quick {
             return Hot::Quick;
         }
-        for (i, hot) in [Hot::Close, Hot::Minimize, Hot::Maximize].into_iter().enumerate() {
-            let cx = 20.0 + i as f32 * 20.0;
-            if (x - cx).abs() < 9.0 && (y - LIGHTS).abs() < 9.0 {
-                return hot;
-            }
+        match chrome::button_at(x, y) {
+            Some(Button::Close) => return Hot::Close,
+            Some(Button::Minimize) => return Hot::Minimize,
+            Some(Button::Maximize) => return Hot::Maximize,
+            None => {}
         }
         let side = self.side();
         if side > 0.0 && (x - side).abs() < 4.0 && y > BAR {
@@ -542,23 +538,6 @@ enum Row {
     Tag(usize),
 }
 
-/// The sidebar always uses the cached wallpaper, heavily tinted: a hint of depth, not its colours.
-fn sidebar(l: &Look) -> GlassParams {
-    let p = l.params(Role::Text);
-    GlassParams {
-        backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper },
-        blur_passes: 4,
-        frost: 1.0,
-        saturation: 0.45,
-        tint: 0.66,
-        refraction_px: p.refraction_px.min(18.0),
-        edge_px: 14.0,
-        chroma_px: 0.0,
-        highlight: p.highlight * 0.35,
-        ..p
-    }
-}
-
 fn tab_width(n: usize, w: f32) -> f32 {
     ((w - 44.0) / n.max(1) as f32).clamp(60.0, 320.0)
 }
@@ -624,18 +603,6 @@ pub fn paint(s: &mut Win) {
     }
 }
 
-/// Colours of one frame.
-#[derive(Clone, Copy)]
-struct Ink {
-    bg: Rgb,
-    fg: Rgb,
-    dim: Rgb,
-    control: Rgb,
-    accent: Rgb,
-    on_accent: Rgb,
-    dark: bool,
-}
-
 struct List<'a> {
     t: &'a Tab,
     left: f32,
@@ -687,16 +654,7 @@ fn draw(s: &mut Win) -> Result<()> {
     }
     let (scale, look, hot, inset) = (s.ui.scale, s.ui.look.clone(), s.ui.hot.clone(), s.ui.inset);
     let dark = look.dark;
-    let ink = Ink {
-        bg: background(dark),
-        fg: look.palette.text,
-        // Secondary text keeps at least 4.5:1 on the content background.
-        dim: if dark { [0.66, 0.66, 0.69] } else { [0.40, 0.40, 0.44] },
-        control: if dark { [0.24, 0.24, 0.26] } else { [0.945, 0.945, 0.955] },
-        accent: look.accent,
-        on_accent: look.on_accent,
-        dark,
-    };
+    let ink = Ink::new(&look);
     let mut text = std::mem::replace(&mut s.ui.text, Text::new()?);
     let Some(mut panel) = s.ui.panel.take() else { return Ok(()) };
     panel.set_palette(look.palette);
@@ -728,7 +686,8 @@ fn draw(s: &mut Win) -> Result<()> {
                 // Where glass meets content.
                 c.line(side, 0.0, side + 1.0, lh, ink.fg, if dark { 0.18 } else { 0.10 })?;
             }
-            lights(&mut c, &hot, active, zoomed, dark)?;
+            let over = matches!(hot, Hot::Close | Hot::Minimize | Hot::Maximize);
+            chrome::lights(&mut c, over, active, zoomed, true, dark)?;
             toolbar(&mut c, win, &ink, &hot, (lw, side, overview), &mut hits)?;
             if ntabs > 1 {
                 tab_bar(&mut c, win, &ink, &hot, side, lw)?;
@@ -811,26 +770,6 @@ fn draw(s: &mut Win) -> Result<()> {
     s.ui.hits = hits;
     s.ui.over_height = over_height;
     result
-}
-
-/// Window buttons.
-fn lights(c: &mut Canvas, hot: &Hot, active: bool, zoomed: bool, dark: bool) -> Result<()> {
-    let show = matches!(hot, Hot::Close | Hot::Minimize | Hot::Maximize);
-    let off = if dark { [0.35; 3] } else { [0.78; 3] };
-    let all =
-        [([1.0, 0.37, 0.34], "✕"), ([1.0, 0.74, 0.18], "–"), ([0.16, 0.79, 0.25], if zoomed { "❐" } else { "+" })];
-    for (i, (col, sign)) in all.into_iter().enumerate() {
-        let cx = 20.0 + i as f32 * 20.0;
-        let col = if active || show { col } else { off };
-        c.rrect(rect(cx - 6.5, LIGHTS - 6.5, 13.0, 13.0), 6.5, [0.0; 3], 0.12)?;
-        c.rrect(rect(cx - 6.0, LIGHTS - 6.0, 12.0, 12.0), 6.0, col, 1.0)?;
-        if show {
-            let mw = c.measure(1200 + i as u64, Font::Small, sign)?;
-            let r = rect(cx - mw / 2.0, LIGHTS - 8.5, 20.0, 16.0);
-            c.label(1200 + i as u64, Font::Small, sign, r, [0.15; 3])?;
-        }
-    }
-    Ok(())
 }
 
 fn draw_side(
@@ -1343,7 +1282,7 @@ fn draw_overview(
             hits.push((r, h));
         }
     };
-    let card = if ink.dark { [0.17, 0.17, 0.185] } else { [0.965, 0.965, 0.972] };
+    let card = ink.card();
     let mut body = || -> Result<f32> {
         let mut y = top + 12.0 - u.over_scroll;
         let head = |c: &mut Canvas, slot: u64, s: &str, y: f32| -> Result<()> {
@@ -1588,10 +1527,6 @@ impl Overlay<'_> {
         }
         Ok(())
     }
-}
-
-fn background(dark: bool) -> Rgb {
-    if dark { [0.115, 0.115, 0.125] } else { [1.0, 1.0, 1.0] }
 }
 
 fn tabs_height(n: usize) -> f32 {
