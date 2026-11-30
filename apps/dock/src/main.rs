@@ -48,12 +48,15 @@ const WM_BAR: u32 = WM_APP + 4;
 const WM_INVOKE: u32 = WM_APP + 5;
 /// lparam = number of items in the Recycle Bin.
 const WM_TRASH: u32 = WM_APP + 6;
+/// The Windows screen snip is starting.
+const WM_SNIP: u32 = WM_APP + 7;
 /// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
 const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
 const T_HOVER: usize = 2;
 const T_LEAVE: usize = 3;
 const T_VISIBLE: usize = 4;
+const T_SNIP: usize = 5;
 /// Thickness of the strip that reveals a hidden dock, physical pixels.
 const STRIP: i32 = 3;
 /// Transparent border for the shadow.
@@ -120,6 +123,9 @@ struct Dock {
     fg_hook: Option<HWINEVENTHOOK>,
     access: uia::List,
     corners: corners::Corners,
+    /// Visible to captures since then, for a screenshot.
+    exposed: Option<f64>,
+    _snip: ui::snip::Watch,
 }
 
 thread_local!(static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) });
@@ -1237,6 +1243,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     d.refresh();
                     changed = n != d.items.len();
                 }
+                T_SNIP => {
+                    if ui::snip::active() && d.exposed.is_some_and(|t| qpc() - t < 120.0) {
+                        // SAFETY: own window; the overlay is still open.
+                        unsafe {
+                            let _ = SetTimer(Some(h), T_SNIP, 400, None);
+                        }
+                    } else if d.exposed.take().is_some() && !d.fullscreen {
+                        d.panel.expose(false);
+                    }
+                }
                 T_VISIBLE => {
                     d.checking = false;
                     d.update_visibility();
@@ -1363,6 +1379,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 let to = k.map_or(0, |k| if up { (k + n - 1) % n } else { (k + 1) % n });
                 // SAFETY: foreign window, documented calls.
                 unsafe { activate(HWND(v[to] as _)) };
+            });
+        }
+        WM_SNIP => {
+            with(|d| {
+                if d.exposed.replace(qpc()).is_none() && !d.fullscreen {
+                    d.panel.expose(true);
+                }
+                // SAFETY: own window.
+                unsafe {
+                    let _ = SetTimer(Some(h), T_SNIP, 1500, None);
+                }
             });
         }
         WM_TRASH => {
@@ -1668,6 +1695,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             fg_hook: None,
             access: uia::List::new(sensor, Access(hwnd)),
             corners: corners::Corners::default(),
+            exposed: None,
+            _snip: ui::snip::Watch::new(hwnd, WM_SNIP),
         }));
         with(|d| {
             d.refresh();

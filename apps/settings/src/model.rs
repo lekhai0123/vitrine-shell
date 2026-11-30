@@ -103,7 +103,7 @@ fn needs_live(a: &Appearance) -> Option<&'static str> {
     if a.preset == Preset::NoEffects {
         Some("Quality is off")
     } else if a.in_screenshots || a.preset == Preset::Performance {
-        Some("Only with Show in screenshots off")
+        Some("Only with Fixed look off")
     } else {
         None
     }
@@ -186,8 +186,8 @@ pub fn pages() -> Vec<Page> {
                     "Material",
                     vec![
                         row(
-                            "Show in screenshots",
-                            "Fixed look, the same on every background. Off: live glass",
+                            "Fixed look",
+                            "Same everywhere. Off: live glass, in Win+Shift+S screenshots only",
                             Kind::Toggle,
                             |a| a.in_screenshots as u8 as f32,
                             |a, v| a.in_screenshots = v > 0.5,

@@ -6,6 +6,7 @@ pub mod clip;
 pub mod edit;
 pub mod ime;
 pub mod shell;
+pub mod snip;
 pub mod uia;
 
 use platform_windows::registry::{self, HKCU};

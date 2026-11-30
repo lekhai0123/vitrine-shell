@@ -33,6 +33,7 @@ const WM_BG: u32 = WM_APP + 1;
 const WM_REPLY: u32 = WM_APP + 2;
 const WM_ICON: u32 = WM_APP + 3;
 const WM_TOGGLE: u32 = WM_APP + 4;
+const WM_SNIP: u32 = WM_APP + 5;
 const WIDTH: f32 = 680.0;
 const FIELD: f32 = 64.0;
 const ROW: f32 = 48.0;
@@ -106,6 +107,8 @@ struct App {
     stats: Stats,
     shown_at: f64,
     hidden_at: f64,
+    /// Only while open.
+    snip: Option<ui::snip::Watch>,
 }
 
 #[derive(Default, Serialize)]
@@ -327,6 +330,7 @@ impl App {
         self.sel = 0;
         self.a11y.set_value("");
         self.visible = true;
+        self.snip = Some(ui::snip::Watch::new(self.hwnd, WM_SNIP));
         self.panel.set_paused(false);
         // SAFETY: own window; monitor of the foreground window.
         unsafe {
@@ -378,6 +382,7 @@ impl App {
     fn hide(&mut self) {
         self.visible = false;
         self.hidden_at = qpc();
+        self.snip = None;
         self.engine.cancel();
         self.generation = 0;
         self.panel.set_paused(true);
@@ -524,6 +529,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     a.show(t0)
                 }
             });
+        }
+        // The overlay closes us right after the picture; showing again sets the exclusion afresh.
+        WM_SNIP => {
+            with(|a| a.panel.expose(true));
         }
         WM_TIMER if w.0 == T_OUTSIDE => {
             with(App::outside);
@@ -759,6 +768,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             stats: Stats::default(),
             shown_at: 0.0,
             hidden_at: f64::MIN,
+            snip: None,
         }));
         if has("--show") {
             let _ = PostMessageW(Some(hwnd), WM_TOGGLE, WPARAM(0), LPARAM(0));

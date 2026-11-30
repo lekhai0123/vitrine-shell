@@ -245,6 +245,24 @@ impl Panel {
         }
     }
 
+    /// Lets captures see this window for a moment (a screenshot is being taken). Our own capture rests
+    /// meanwhile, so the glass keeps its last background instead of seeing itself.
+    pub fn expose(&self, on: bool) {
+        if self.capture.is_none() {
+            return;
+        }
+        if on {
+            self.set_paused(true);
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+            }
+        } else {
+            self.shown();
+            self.set_paused(false);
+        }
+    }
+
     pub fn set_paused(&self, on: bool) {
         if let Some(c) = &self.capture {
             c.shared.paused.store(on, Release);

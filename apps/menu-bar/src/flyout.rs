@@ -22,6 +22,7 @@ use windows::core::*;
 const CLASS: PCWSTR = w!("VitrineMenuBarFlyout");
 const WM_BG: u32 = WM_APP + 1;
 const WM_MEDIA: u32 = WM_APP + 2;
+const WM_SNIP: u32 = WM_APP + 3;
 /// Posted to the bar: wparam = level in 0..=1000, usize::MAX toggles mute.
 pub const WM_SET_VOLUME: u32 = WM_APP + 30;
 /// Posted to the bar: toggles keep-awake.
@@ -84,6 +85,8 @@ struct State {
     media: Option<Media>,
     /// Until then the play state shown is the one the user just asked for: players report late.
     asked: Option<(Instant, bool)>,
+    /// Only while open.
+    snip: Option<ui::snip::Watch>,
     tx: Sender<Option<Playing>>,
     rx: Receiver<Option<Playing>>,
     load: Load,
@@ -143,6 +146,7 @@ impl Flyout {
                 playing: None,
                 media: None,
                 asked: None,
+                snip: None,
                 tx,
                 rx,
                 load: Load::default(),
@@ -227,6 +231,7 @@ fn hide(h: HWND) {
         s.media = None;
         s.apps.clear();
         s.mic = None;
+        s.snip = None;
         s.drag = None;
         s.closed = Some(Instant::now());
     });
@@ -408,6 +413,7 @@ impl State {
             }
         }));
         self.panel.set_paused(false);
+        self.snip = Some(ui::snip::Watch::new(self.hwnd, WM_SNIP));
         self.place();
         self.paint();
     }
@@ -723,6 +729,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     s.dirty()
                 }
             });
+        }
+        // The overlay takes the focus and so closes us right after the picture; nothing to undo here, showing
+        // the panel again sets the exclusion afresh.
+        WM_SNIP => {
+            with(|s| s.panel.expose(true));
         }
         WM_MEDIA => {
             with(|s| {
