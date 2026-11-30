@@ -205,6 +205,8 @@ pub struct Appearance {
     pub bar_reserve: bool,
     pub bar_seconds: bool,
     pub bar_system: bool,
+    /// CPU, memory and disk in the Today panel.
+    pub today_system: bool,
 }
 
 impl Default for Appearance {
@@ -236,6 +238,7 @@ impl Default for Appearance {
             bar_reserve: true,
             bar_seconds: false,
             bar_system: false,
+            today_system: true,
         }
     }
 }

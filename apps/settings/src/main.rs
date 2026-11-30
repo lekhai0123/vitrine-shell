@@ -519,7 +519,7 @@ impl App {
                 } else if me.hot_place == Some(i) {
                     c.rrect(r, 8.0, ink.fg, 0.055)?;
                 }
-                let col = if active { p.color } else { ink.dim };
+                let col = p.color;
                 let up = col.map(|x| x + (1.0 - x) * 0.2);
                 c.tile(10 + i as u64, rect(16.0, y + 5.0, 22.0, 22.0), p.glyph, up, col)?;
                 let f = if on { Font::Title } else { Font::Body };

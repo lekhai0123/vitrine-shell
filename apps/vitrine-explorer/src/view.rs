@@ -682,7 +682,7 @@ fn draw(s: &mut Win) -> Result<()> {
             unsafe { dc.SetTransform(&m) };
             let mut c = Canvas { dc, text: &mut text };
             if side > 0.0 {
-                draw_side(&mut c, win, &ink, &hot, active, lh, &mut hits)?;
+                draw_side(&mut c, win, &ink, &hot, lh, &mut hits)?;
                 // Where glass meets content.
                 c.line(side, 0.0, side + 1.0, lh, ink.fg, if dark { 0.18 } else { 0.10 })?;
             }
@@ -777,7 +777,6 @@ fn draw_side(
     win: &Win,
     ink: &Ink,
     hot: &Hot,
-    active: bool,
     lh: f32,
     hits: &mut Vec<(D2D_RECT_F, Hot)>,
 ) -> Result<()> {
@@ -817,11 +816,10 @@ fn draw_side(
                     } else if *hot == Hot::Place(i) {
                         c.rrect(r, 8.0, ink.fg, 0.055)?;
                     }
-                    // Colour marks the window in front; behind, icons step back.
-                    let col = if active { p.kind.color() } else { ink.dim };
+                    let col = p.kind.color();
                     let cy = y + 14.0;
                     if p.kind == Kind::Plain {
-                        icons::folder(c, slot + 120, rect(18.0, cy - 7.5, 19.0, 15.0), Kind::Plain, !active)?;
+                        icons::folder(c, slot + 120, rect(18.0, cy - 7.5, 19.0, 15.0), Kind::Plain, false)?;
                     } else {
                         c.glyph(slot + 120, rect(17.0, cy - 10.0, 20.0, 20.0), 0.86, p.kind.glyph(), col, 1.0)?;
                     }
@@ -829,7 +827,7 @@ fn draw_side(
                     c.label(slot, f, &p.label, rect(46.0, y, w - 62.0, 28.0), ink.fg)?;
                     if let Some((free, total)) = p.space {
                         let k = 1.0 - free as f32 / total as f32;
-                        bar(c, rect(46.0, y + 28.0, w - 72.0, 3.0), k, ink, active)?;
+                        bar(c, rect(46.0, y + 28.0, w - 72.0, 3.0), k, ink)?;
                     }
                 }
                 Row::Tag(t) => {
@@ -839,7 +837,7 @@ fn draw_side(
                     if *hot == Hot::Tag(used[t]) {
                         c.rrect(r, 8.0, ink.fg, 0.055)?;
                     }
-                    c.rrect(rect(21.0, y + 8.0, 12.0, 12.0), 6.0, if active { col } else { ink.dim }, 1.0)?;
+                    c.rrect(rect(21.0, y + 8.0, 12.0, 12.0), 6.0, col, 1.0)?;
                     c.label(slot, Font::Body, name, rect(46.0, y, w - 62.0, 28.0), ink.fg)?;
                 }
             }
@@ -853,10 +851,9 @@ fn draw_side(
 }
 
 /// Used space. Turns amber and red when little is left.
-fn bar(c: &Canvas, r: D2D_RECT_F, used: f32, ink: &Ink, active: bool) -> Result<()> {
+fn bar(c: &Canvas, r: D2D_RECT_F, used: f32, ink: &Ink) -> Result<()> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     let col = match used {
-        _ if !active => ink.dim,
         u if u > 0.95 => [0.92, 0.26, 0.21],
         u if u > 0.85 => [0.95, 0.60, 0.10],
         _ => ink.accent,
@@ -1317,7 +1314,7 @@ fn draw_overview(
             };
             c.label(slot + 2, Font::Small, &line, rect(cx + 66.0, cy + 34.0, cw - 80.0, 20.0), ink.dim)?;
             if let Some((f, t)) = p.space {
-                bar(c, rect(cx + 14.0, cy + 66.0, cw - 28.0, 7.0), 1.0 - f as f32 / t as f32, ink, true)?;
+                bar(c, rect(cx + 14.0, cy + 66.0, cw - 28.0, 7.0), 1.0 - f as f32 / t as f32, ink)?;
                 c.label(slot + 3, Font::Small, &p.file_system, rect(cx + 14.0, cy + 76.0, 120.0, 18.0), ink.dim)?;
                 let sw = c.measure(slot + 4, Font::Small, &sub)?;
                 c.label(slot + 5, Font::Small, &sub, rect(cx + cw - 14.0 - sw, cy + 76.0, sw + 2.0, 18.0), ink.dim)?;

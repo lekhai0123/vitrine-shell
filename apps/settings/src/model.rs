@@ -103,7 +103,7 @@ fn needs_live(a: &Appearance) -> Option<&'static str> {
     if a.preset == Preset::NoEffects {
         Some("Quality is off")
     } else if a.in_screenshots || a.preset == Preset::Performance {
-        Some("Only with live glass")
+        Some("Only with Show in screenshots off")
     } else {
         None
     }
@@ -186,11 +186,11 @@ pub fn pages() -> Vec<Page> {
                     "Material",
                     vec![
                         row(
-                            "Style",
-                            "Fixed looks the same everywhere and appears in screenshots",
-                            Kind::Segments(&["Fixed", "Live glass"]),
-                            |a| if a.in_screenshots { 0.0 } else { 1.0 },
-                            |a, v| a.in_screenshots = v < 0.5,
+                            "Show in screenshots",
+                            "Fixed look, the same on every background. Off: live glass",
+                            Kind::Toggle,
+                            |a| a.in_screenshots as u8 as f32,
+                            |a, v| a.in_screenshots = v > 0.5,
                         )
                         .when(needs_effects),
                         row("Clarity", "Higher lets more show through", pct(), |a| a.clarity, |a, v| a.clarity = v)
@@ -351,11 +351,18 @@ pub fn pages() -> Vec<Page> {
                         |a, v| a.bar_seconds = v > 0.5,
                     ),
                     row(
-                        "CPU and memory",
+                        "CPU and memory in the bar",
                         "Updated every two seconds",
                         Kind::Toggle,
                         |a| a.bar_system as u8 as f32,
                         |a, v| a.bar_system = v > 0.5,
+                    ),
+                    row(
+                        "CPU, memory and disk in Today",
+                        "The panel under the clock",
+                        Kind::Toggle,
+                        |a| a.today_system as u8 as f32,
+                        |a, v| a.today_system = v > 0.5,
                     ),
                 ],
             )],

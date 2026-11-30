@@ -190,7 +190,11 @@ impl Flyout {
     }
     pub fn restyle(&mut self, look: &Look) {
         with(|s| {
+            let before = s.height();
             s.look = look.clone();
+            if s.height() != before {
+                s.place();
+            }
             s.panel.restyle(look.params(Role::Text), look.palette);
             s.panel.set_shape(look.ap.radius * s.scale, metrics::SHADOW_SIGMA);
             // SAFETY: own window.
@@ -376,7 +380,10 @@ impl State {
                 let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
                 PAD + 112.0 + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
             }
-            Kind::Today => PAD + 66.0 + 282.0 + 8.0 + media + 122.0 + 8.0 + 44.0 + PAD,
+            Kind::Today => {
+                let usage = if self.look.ap.today_system { 130.0 } else { 0.0 };
+                PAD + 66.0 + 282.0 + 8.0 + media + usage + 44.0 + PAD
+            }
         }
     }
     fn open(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
@@ -486,7 +493,7 @@ impl State {
             };
             match kind {
                 Kind::Control => control(&mut f, look, st, mic, apps, playing.as_ref())?,
-                Kind::Today => today(&mut f, month, playing.as_ref(), usage)?,
+                Kind::Today => today(&mut f, month, playing.as_ref(), look.ap.today_system.then_some(usage))?,
             }
             hits = std::mem::take(&mut f.hits);
             // SAFETY: as above.
@@ -638,7 +645,7 @@ fn control(
     f.small(at(3, y), "\u{E72E}", "Lock", false, Act::Open("lock:"))
 }
 
-fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Option<(u32, u32)>) -> Result<()> {
+fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Option<Option<(u32, u32)>>) -> Result<()> {
     // SAFETY: plain query.
     let now = unsafe { GetLocalTime() };
     let mut y = PAD;
@@ -683,16 +690,18 @@ fn today(f: &mut Frame, month: (i32, u32), playing: Option<&Playing>, usage: Opt
         f.playing(y, p)?;
         y += 72.0;
     }
-    f.card(rect(PAD, y, IN, 122.0))?;
-    let row = |i: usize| rect(PAD + 16.0, y + 12.0 + i as f32 * 35.0, IN - 32.0, 30.0);
-    let pct = |v: Option<u32>| v.map_or("…".into(), |v| format!("{v}%"));
-    f.meter(row(0), "CPU", &pct(usage.map(|u| u.0)), usage.map_or(0.0, |u| u.0 as f32 / 100.0))?;
-    f.meter(row(1), "Memory", &pct(usage.map(|u| u.1)), usage.map_or(0.0, |u| u.1 as f32 / 100.0))?;
-    if let Some((used, total)) = sys::disk() {
-        let s = format!("{:.0} of {:.0} GB", gb(used), gb(total));
-        f.meter(row(2), "Disk", &s, used as f32 / total.max(1) as f32)?;
+    if let Some(usage) = usage {
+        f.card(rect(PAD, y, IN, 122.0))?;
+        let row = |i: usize| rect(PAD + 16.0, y + 12.0 + i as f32 * 35.0, IN - 32.0, 30.0);
+        let pct = |v: Option<u32>| v.map_or("…".into(), |v| format!("{v}%"));
+        f.meter(row(0), "CPU", &pct(usage.map(|u| u.0)), usage.map_or(0.0, |u| u.0 as f32 / 100.0))?;
+        f.meter(row(1), "Memory", &pct(usage.map(|u| u.1)), usage.map_or(0.0, |u| u.1 as f32 / 100.0))?;
+        if let Some((used, total)) = sys::disk() {
+            let s = format!("{:.0} of {:.0} GB", gb(used), gb(total));
+            f.meter(row(2), "Disk", &s, used as f32 / total.max(1) as f32)?;
+        }
+        y += 130.0;
     }
-    y += 130.0;
     let r = rect(PAD, y, IN, 44.0);
     let hot = f.hit(r, Act::Open("ms-actioncenter:"));
     f.lift(r, 16.0, if hot { 0.14 } else { 0.0 })?;
