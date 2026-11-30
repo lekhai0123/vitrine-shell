@@ -314,6 +314,11 @@ impl Glass {
         Ok(())
     }
 
+    /// Whether a blurred background exists.
+    pub fn ready(&self) -> bool {
+        self.prev_valid && !self.chain.is_empty()
+    }
+
     /// Fills the chain from the region whose top-left is (x, y) in `src`; sampled in place, no copy.
     pub fn downsample(&self, src: &Tex, x: f32, y: f32, p: &GlassParams) -> Result<()> {
         let mut off = [x / src.w as f32, y / src.h as f32];

@@ -82,12 +82,13 @@ fn main() -> Result<()> {
         let mut p = Panel::new(g, 600, 160, Preset::Balanced.params(), LIGHT, WM_APP + 1)?;
         assert_eq!(p.backend(), Backend::Dda, "duplication unavailable");
         p.set_measure_interval(Duration::ZERO);
+        p.prepare();
         PANEL.set(Some(p));
         let (mut wrong, mut late, mut waits) = (0, 0, vec![]);
         for i in 0..8u32 {
             let grey = if i % 2 == 0 { 20 } else { 255 };
             PANEL.with_borrow(|p| p.as_ref().map(|p| p.set_paused(true)));
-            let _ = ShowWindow(g, SW_HIDE);
+            PANEL.with_borrow(|p| p.as_ref().map(Panel::park));
             run_for(900);
             GREY.store(grey, Relaxed);
             let _ = InvalidateRect(Some(area), None, false);
@@ -95,24 +96,28 @@ fn main() -> Result<()> {
             let t = Instant::now();
             let first = PANEL.with_borrow_mut(|p| -> Result<f32> {
                 let p = p.as_mut().ok_or_else(Error::empty)?;
+                let f = SWP_NOSIZE | SWP_NOACTIVATE;
+                let _ = SetWindowPos(g, Some(HWND_TOPMOST), 650, 400, 0, 0, f);
                 p.moved()?;
                 p.resume(Duration::from_millis(150));
                 waits.push(t.elapsed().as_secs_f64() * 1e3);
                 p.render(|_| Ok(()))?;
-                p.appear(|| {
-                    let _ = ShowWindow(g, SW_SHOWNOACTIVATE);
-                });
+                p.reveal();
                 Ok(p.luminance().unwrap_or(-1.0))
             })?;
             let want = ((grey as f32 / 255.0 + 0.055) / 1.055).powf(2.4);
             LATER.take();
             run_for(800);
+            // Black would mean that captures (ours included) see a hole instead of what lies behind.
+            let dc = GetDC(None);
+            let px = GetPixel(dc, 950, 480).0 & 0xFF;
+            ReleaseDC(None, dc);
             let after = LATER.take();
             let jumps = after.iter().filter(|x| (x.1 - want).abs() > 0.03).count();
             wrong += usize::from((first - want).abs() > 0.03);
             late += jumps;
             println!(
-                "background {grey:>3}: ready after {:>5.1} ms, first frame {first:.3} (wanted {want:.3}), later renders {} of which wrong {jumps}",
+                "background {grey:>3}: ready after {:>5.1} ms, first frame {first:.3} (wanted {want:.3}), later renders {} of which wrong {jumps}, captures see {px}",
                 waits[i as usize],
                 after.len()
             );

@@ -107,6 +107,8 @@ struct App {
     stats: Stats,
     shown_at: f64,
     hidden_at: f64,
+    /// Gets the focus back when the panel closes by itself.
+    before: isize,
     /// Only while open.
     snip: Option<ui::snip::Watch>,
 }
@@ -330,6 +332,8 @@ impl App {
         self.sel = 0;
         self.a11y.set_value("");
         self.visible = true;
+        // SAFETY: plain query.
+        self.before = unsafe { GetForegroundWindow() }.0 as isize;
         self.snip = Some(ui::snip::Watch::new(self.hwnd, WM_SNIP));
         // SAFETY: own window; monitor of the foreground window.
         unsafe {
@@ -342,10 +346,7 @@ impl App {
             let _ = self.panel.moved();
             self.panel.resume(std::time::Duration::from_millis(150));
             self.draw();
-            let h = self.hwnd;
-            self.panel.appear(|| {
-                let _ = ShowWindow(h, SW_SHOW);
-            });
+            self.panel.reveal();
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             // Forget clicks from before; the low bit reports "since the last call".
@@ -395,7 +396,12 @@ impl App {
         // SAFETY: own window.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_OUTSIDE);
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            self.panel.park();
+            self.panel.expose(false);
+            self.panel.set_paused(true);
+            if GetForegroundWindow() == self.hwnd {
+                let _ = SetForegroundWindow(HWND(self.before as _));
+            }
         }
     }
 
@@ -711,6 +717,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         SetWindowPos(hwnd, None, 0, 0, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE)?;
         let panel = Panel::new(hwnd, pw as u32, ph as u32, look.params(Role::Text), look.palette, WM_BG)?;
         panel.set_paused(true);
+        panel.prepare();
         let raw = hwnd.0 as isize;
         let post = move |msg| {
             // SAFETY: posting to a dead window only fails.
@@ -770,6 +777,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             stats: Stats::default(),
             shown_at: 0.0,
             hidden_at: f64::MIN,
+            before: 0,
             snip: None,
         }));
         if has("--show") {

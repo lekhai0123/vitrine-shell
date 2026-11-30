@@ -238,7 +238,10 @@ fn frame(
         }
         s.stats.wakes.fetch_add(1, Relaxed);
         // The very first frame is the whole desktop, whether or not anything was presented since.
-        let r = if info.LastPresentTime == 0 && (own.is_some() || info.AccumulatedFrames == 0) {
+        // Paused while waiting: the surface may be visible to captures now, so this picture may contain it.
+        let r = if s.paused.load(Acquire)
+            || (info.LastPresentTime == 0 && (own.is_some() || info.AccumulatedFrames == 0))
+        {
             Ok(false)
         } else {
             match res {

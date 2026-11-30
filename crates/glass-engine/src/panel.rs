@@ -15,6 +15,8 @@ use windows::core::Result;
 /// Border around the window that is blurred too, so panel edges have real neighbours. Parts outside
 /// the monitor clamp.
 const BLEED: i32 = 16;
+/// Where parked windows wait, far from any screen.
+pub const PARKED: i32 = -32000;
 
 pub struct Panel {
     // Declaration order is drop order: the capture thread must end before the GPU objects go.
@@ -33,6 +35,8 @@ pub struct Panel {
     /// Background updates rejected because nothing visible changed.
     pub unchanged: u64,
     blurred: bool,
+    /// Keeps the last background while a screenshot is being taken.
+    frozen: bool,
     /// Panel rectangle inside the window; default is the window minus the shadow margin.
     rect: Option<([f32; 4], f32)>,
     radius: f32,
@@ -71,6 +75,7 @@ impl Panel {
             renders: 0,
             unchanged: 0,
             blurred: false,
+            frozen: false,
             rect: None,
             radius: metrics::RADIUS_PANEL,
             shadow: metrics::SHADOW_SIGMA,
@@ -188,6 +193,9 @@ impl Panel {
             self.start_backend();
             return Ok(true);
         }
+        if self.frozen {
+            return Ok(false);
+        }
         let changed = self.refresh()?;
         self.unchanged += u64::from(!changed);
         Ok(changed)
@@ -247,10 +255,14 @@ impl Panel {
 
     /// Lets captures see this window for a moment (a screenshot is being taken). Our own capture rests
     /// meanwhile, so the glass keeps its last background instead of seeing itself.
-    pub fn expose(&self, on: bool) {
+    pub fn expose(&mut self, on: bool) {
         if self.capture.is_none() {
             return;
         }
+        if on == self.frozen {
+            return;
+        }
+        self.frozen = on;
         if on {
             self.set_paused(true);
             // SAFETY: own window.
@@ -278,17 +290,27 @@ impl Panel {
         }
         self.blurred = false;
     }
-    /// Shows the window through `show` without a flash: invisible until the capture exclusion is back in
-    /// force, then a short fade.
-    pub fn appear(&self, show: impl FnOnce()) {
+    /// Puts the window out of sight without hiding it. Hiding would drop the capture exclusion, and setting
+    /// it again on every opening makes the window blink.
+    pub fn park(&self) {
         let _ = self.surface.set_opacity(0.0);
-        show();
-        self.shown();
-        if self.capture.is_some() {
-            // The exclusion takes effect with a composition; until then the surface must stay invisible.
-            self.surface.wait_frame();
-            self.surface.wait_frame();
+        // SAFETY: own window.
+        unsafe {
+            let f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(self.hwnd, None, PARKED, PARKED, 0, 0, f);
         }
+    }
+    /// Once after creation: shows the window parked, with the capture exclusion in force.
+    pub fn prepare(&self) {
+        self.park();
+        // SAFETY: own window.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        self.shown();
+    }
+    /// Fades in a window that was parked, after it has been placed and drawn.
+    pub fn reveal(&self) {
         let _ = self.surface.fade_in(0.15);
     }
 
@@ -376,7 +398,9 @@ impl Panel {
             frame: self.frame,
         };
         // UI-only frames reuse the cached blur.
-        if !self.blurred {
+        if self.frozen && self.glass.ready() {
+            self.blurred = true;
+        } else if !self.blurred {
             self.refresh()?;
         }
         let (p, pal) = (&self.params, &self.palette);

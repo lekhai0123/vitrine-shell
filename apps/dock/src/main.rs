@@ -10,7 +10,7 @@ mod stack;
 mod taskbar;
 mod track;
 
-use glass_engine::panel::Panel;
+use glass_engine::panel::{PARKED, Panel};
 use layout::{Cell, PAD};
 use platform_windows::window::pump_until;
 use platform_windows::{Handle, qpc, wide};
@@ -377,6 +377,8 @@ impl Dock {
         if self.panel.size() != (w as u32, h as u32) {
             self.panel.resize(w as u32, h as u32)?;
         }
+        // Nothing may show over a full-screen application.
+        let (x, y) = if self.fullscreen { (PARKED, PARKED) } else { (x, y) };
         // SAFETY: own window.
         unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)? };
         // The glass never leaves this band, only icons and labels do.
@@ -690,20 +692,19 @@ impl Dock {
             && !zoomed;
         if full != self.fullscreen {
             self.fullscreen = full;
-            let (h, sensor) = (self.hwnd, self.sensor);
-            // SAFETY: own windows.
+            let sensor = self.sensor;
+            // SAFETY: own window.
             unsafe {
                 let _ = ShowWindow(sensor, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
-                if full {
-                    self.panel.set_paused(true);
-                    let _ = ShowWindow(h, SW_HIDE);
-                } else {
-                    self.panel.resume(std::time::Duration::from_millis(150));
-                    let _ = self.draw(qpc());
-                    self.panel.appear(|| {
-                        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-                    });
-                }
+            }
+            if full {
+                self.panel.park();
+                self.panel.set_paused(true);
+            } else {
+                let _ = self.place();
+                self.panel.resume(std::time::Duration::from_millis(150));
+                let _ = self.draw(qpc());
+                self.panel.reveal();
             }
         }
         let overlapped = || {
@@ -1650,6 +1651,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let look = Look::current();
         let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
         panel.set_shape(look.ap.radius, 8.0);
+        panel.prepare();
         let (itx, icon_rx) = channel();
         let raw = hwnd.0 as isize;
         let icons = Icons::start((128.0 * scale) as i32, move |i| {
@@ -1717,11 +1719,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         pump_until(60.0, || false);
         with(|d| {
             if !d.fullscreen {
+                let _ = d.place();
                 d.panel.resume(std::time::Duration::from_millis(150));
                 let _ = d.draw(qpc());
-                d.panel.appear(|| {
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                });
+                d.panel.reveal();
                 let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
             }
             d.dirty()

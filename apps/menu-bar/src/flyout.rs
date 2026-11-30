@@ -100,6 +100,9 @@ struct State {
     drag: Option<Act>,
     /// When it was last hidden; nothing before the first time.
     closed: Option<Instant>,
+    open: bool,
+    /// Gets the focus back when the panel closes by itself.
+    before: isize,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -131,6 +134,7 @@ impl Flyout {
             let mut panel = Panel::new(hwnd, w as u32, h as u32, look.params(Role::Text), look.palette, WM_BG)?;
             panel.set_shape(look.ap.radius * scale, metrics::SHADOW_SIGMA);
             panel.set_paused(true);
+            panel.prepare();
             let (tx, rx) = channel();
             STATE.set(Some(State {
                 hwnd,
@@ -157,6 +161,8 @@ impl Flyout {
                 hot: None,
                 drag: None,
                 closed: None,
+                open: false,
+                before: 0,
             }));
             Ok(Self(hwnd))
         }
@@ -164,8 +170,7 @@ impl Flyout {
 
     /// `right`/`bottom`: corner of the bar the panel hangs from.
     pub fn toggle(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
-        // SAFETY: own window.
-        let visible = unsafe { IsWindowVisible(self.0).as_bool() };
+        let visible = with(|s| s.open).unwrap_or(false);
         // Clicking the bar already closed an open panel by taking the focus away.
         let same = with(|s| s.kind == kind && s.closed.is_some_and(|t| t.elapsed().as_millis() < 250)).unwrap_or(false);
         if visible {
@@ -177,14 +182,9 @@ impl Flyout {
             return;
         }
         with(|s| {
+            // SAFETY: plain query.
+            s.before = unsafe { GetForegroundWindow() }.0 as isize;
             s.open(kind, right, bottom, st);
-            let h = s.hwnd;
-            s.panel.appear(|| {
-                // SAFETY: own window; activation follows once no borrow is held.
-                unsafe {
-                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-                }
-            });
         });
         // SAFETY: own window; a click on the bar grants foreground rights.
         unsafe {
@@ -203,13 +203,12 @@ impl Flyout {
         with(|s| {
             let before = s.height();
             s.look = look.clone();
-            if s.height() != before {
+            if s.open && s.height() != before {
                 s.place();
             }
             s.panel.restyle(look.params(Role::Text), look.palette);
             s.panel.set_shape(look.ap.radius * s.scale, metrics::SHADOW_SIGMA);
-            // SAFETY: own window.
-            s.panel.set_paused(!unsafe { IsWindowVisible(s.hwnd) }.as_bool());
+            s.panel.set_paused(!s.open);
             s.dirty();
         });
     }
@@ -230,9 +229,13 @@ fn hide(h: HWND) {
     // SAFETY: own window.
     unsafe {
         let _ = KillTimer(Some(h), T_TICK);
-        let _ = ShowWindow(h, SW_HIDE);
     }
-    with(|s| {
+    let back = with(|s| {
+        if !std::mem::take(&mut s.open) {
+            return 0;
+        }
+        s.panel.park();
+        s.panel.expose(false);
         s.panel.set_paused(true);
         // Ends the media worker and releases the audio sessions.
         s.media = None;
@@ -241,7 +244,15 @@ fn hide(h: HWND) {
         s.snip = None;
         s.drag = None;
         s.closed = Some(Instant::now());
-    });
+        s.before
+    })
+    .unwrap_or(0);
+    // SAFETY: plain queries; a vanished window only fails.
+    unsafe {
+        if back != 0 && GetForegroundWindow() == h {
+            let _ = SetForegroundWindow(HWND(back as _));
+        }
+    }
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -423,6 +434,8 @@ impl State {
         self.place();
         self.panel.resume(std::time::Duration::from_millis(150));
         self.paint();
+        self.open = true;
+        self.panel.reveal();
     }
     /// Sizes the window to its content.
     fn place(&mut self) {
