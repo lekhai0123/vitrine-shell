@@ -690,15 +690,20 @@ impl Dock {
             && !zoomed;
         if full != self.fullscreen {
             self.fullscreen = full;
-            self.panel.set_paused(full);
-            // SAFETY: own window.
+            let (h, sensor) = (self.hwnd, self.sensor);
+            // SAFETY: own windows.
             unsafe {
-                for h in [self.hwnd, self.sensor] {
-                    let _ = ShowWindow(h, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                let _ = ShowWindow(sensor, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                if full {
+                    self.panel.set_paused(true);
+                    let _ = ShowWindow(h, SW_HIDE);
+                } else {
+                    self.panel.resume(std::time::Duration::from_millis(150));
+                    let _ = self.draw(qpc());
+                    self.panel.appear(|| {
+                        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                    });
                 }
-            }
-            if !full {
-                self.panel.shown();
             }
         }
         let overlapped = || {
@@ -1712,7 +1717,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         pump_until(60.0, || false);
         with(|d| {
             if !d.fullscreen {
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                d.panel.resume(std::time::Duration::from_millis(150));
+                let _ = d.draw(qpc());
+                d.panel.appear(|| {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                });
                 let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
             }
             d.dirty()

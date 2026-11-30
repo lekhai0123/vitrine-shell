@@ -91,6 +91,39 @@ impl Capture {
     }
 }
 
+impl Capture {
+    /// Pauses, or resumes at once instead of at the next idle tick.
+    pub fn set_paused(&self, on: bool) {
+        self.shared.paused.store(on, Release);
+        if !on && let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+    /// Waits for a picture taken since the last pause.
+    pub fn wait_frame(&self, limit: Duration) -> bool {
+        let t = Instant::now();
+        loop {
+            if self.shared.tex.lock().is_ok_and(|t| t.is_some()) {
+                return true;
+            }
+            if t.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Kept up to date around the glass, so a surface that grows or moves a little finds current content.
+const AROUND: i32 = 512;
+
+fn around(r: &RECT) -> RECT {
+    RECT { left: r.left - AROUND, top: r.top - AROUND, right: r.right + AROUND, bottom: r.bottom + AROUND }
+}
+fn contains(a: &RECT, b: &RECT) -> bool {
+    a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.shared.stop.store(true, Release);
@@ -114,6 +147,10 @@ fn run(g: Gpu, ui: ID3D11Device, s: Arc<Shared>, n: Notify, first: (IDXGIOutputD
             // Release duplication while hidden: zero cost.
             cur = None;
             own = None;
+            // A stale picture must not greet whoever opens the surface next.
+            if let Ok(mut t) = s.tex.lock() {
+                *t = None;
+            }
             std::thread::park_timeout(Duration::from_millis(500));
             continue;
         }
@@ -200,7 +237,8 @@ fn frame(
             Err(e) => return Err(e),
         }
         s.stats.wakes.fetch_add(1, Relaxed);
-        let r = if info.LastPresentTime == 0 {
+        // The very first frame is the whole desktop, whether or not anything was presented since.
+        let r = if info.LastPresentTime == 0 && (own.is_some() || info.AccumulatedFrames == 0) {
             Ok(false)
         } else {
             match res {
@@ -259,18 +297,18 @@ unsafe fn copy(
         }
         *s.tex.lock().map_err(|_| crate::missing())? = Some(Arc::new(t.open_shared(ui)?));
         *own = Some(t);
-        *seen = region;
+        *seen = around(&region);
         return Ok(true);
     }
     let Some(dst) = own else { return Ok(false) };
-    // Only the part under the glass is kept up to date, so a moved glass needs the rest once.
-    if *seen != region {
+    // Only the surroundings of the glass are kept up to date, so a moved glass needs the rest once.
+    if !contains(seen, &region) {
         // SAFETY: same size and format.
         unsafe {
             g.ctx.CopyResource(&dst.tex, &src);
             finish(g)?;
         }
-        *seen = region;
+        *seen = around(&region);
         return Ok(true);
     }
     rects.clear();
@@ -289,14 +327,15 @@ unsafe fn copy(
             rects.truncate(start + used as usize / size_of::<RECT>());
         }
         let mut hit = false;
-        for r in rects.iter().filter(|r| intersects(r, &region)) {
+        let mut copied = false;
+        for r in rects.iter().filter(|r| intersects(r, seen)) {
             // The full current image is available, so moves are copied like dirty areas.
             let b = D3D11_BOX {
-                left: r.left.max(region.left).max(0) as u32,
-                top: r.top.max(region.top).max(0) as u32,
+                left: r.left.max(seen.left).max(0) as u32,
+                top: r.top.max(seen.top).max(0) as u32,
                 front: 0,
-                right: (r.right.min(region.right).max(0) as u32).min(w),
-                bottom: (r.bottom.min(region.bottom).max(0) as u32).min(h),
+                right: (r.right.min(seen.right).max(0) as u32).min(w),
+                bottom: (r.bottom.min(seen.bottom).max(0) as u32).min(h),
                 back: 1,
             };
             if b.left >= b.right || b.top >= b.bottom {
@@ -304,11 +343,14 @@ unsafe fn copy(
             }
             g.ctx.CopySubresourceRegion(&dst.tex, 0, b.left, b.top, 0, &src, 0, Some(&b));
             s.stats.copied_px.fetch_add((b.right - b.left) as u64 * (b.bottom - b.top) as u64, Relaxed);
-            hit = true;
+            copied = true;
+            hit |= intersects(r, &region);
         }
-        if hit {
+        if copied {
             // Makes the copy visible to the UI device.
             finish(g)?;
+        }
+        if hit {
             s.stats.relevant.fetch_add(1, Relaxed);
         }
         Ok(hit)

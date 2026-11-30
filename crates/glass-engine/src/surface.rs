@@ -17,7 +17,8 @@ pub struct Surface {
     pub size: (u32, u32),
     /// Presents answered with DXGI_STATUS_OCCLUDED.
     pub occluded: u64,
-    _comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    effect: IDCompositionEffectGroup,
 }
 
 impl Surface {
@@ -42,13 +43,15 @@ impl Surface {
             let target = dc.CreateTargetForHwnd(hwnd, true)?;
             let v = dc.CreateVisual()?;
             v.SetContent(&sc)?;
+            let effect = dc.CreateEffectGroup()?;
+            v.SetEffect(&effect)?;
             target.SetRoot(&v)?;
             dc.Commit()?;
             let df: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d = df.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             // ClearType needs an opaque target; grayscale is correct over glass.
             d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let mut me = Self { sc, rtv: None, d2d, size: (w, h), occluded: 0, _comp: (dc, target, v) };
+            let mut me = Self { sc, rtv: None, d2d, size: (w, h), occluded: 0, comp: (dc, target, v), effect };
             me.bind(g)?;
             Ok(me)
         }
@@ -99,6 +102,28 @@ impl Surface {
         // SAFETY: no arguments.
         if unsafe { DwmFlush() }.is_err() {
             std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Opacity of the whole surface, composed by DWM.
+    pub fn set_opacity(&self, a: f32) -> Result<()> {
+        // SAFETY: live composition objects.
+        unsafe {
+            self.effect.SetOpacity2(a)?;
+            self.comp.0.Commit()
+        }
+    }
+    /// Fades from 0 to 1 without any work on our side.
+    pub fn fade_in(&self, seconds: f64) -> Result<()> {
+        // SAFETY: live composition objects.
+        unsafe {
+            let a = self.comp.0.CreateAnimation()?;
+            // Decelerating: 1 - (1 - t/T)^2.
+            let k = (1.0 / seconds) as f32;
+            a.AddCubic(0.0, 0.0, 2.0 * k, -k * k, 0.0)?;
+            a.End(seconds, 1.0)?;
+            self.effect.SetOpacity(&a)?;
+            self.comp.0.Commit()
         }
     }
 

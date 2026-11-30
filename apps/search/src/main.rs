@@ -331,7 +331,6 @@ impl App {
         self.a11y.set_value("");
         self.visible = true;
         self.snip = Some(ui::snip::Watch::new(self.hwnd, WM_SNIP));
-        self.panel.set_paused(false);
         // SAFETY: own window; monitor of the foreground window.
         unsafe {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -341,9 +340,12 @@ impl App {
             let (x, y) = ((r.left + r.right - w) / 2, r.top + (r.bottom - r.top) / 5);
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
             let _ = self.panel.moved();
+            self.panel.resume(std::time::Duration::from_millis(150));
             self.draw();
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            self.panel.shown();
+            let h = self.hwnd;
+            self.panel.appear(|| {
+                let _ = ShowWindow(h, SW_SHOW);
+            });
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             // Forget clicks from before; the low bit reports "since the last call".

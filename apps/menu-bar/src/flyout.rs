@@ -176,11 +176,18 @@ impl Flyout {
         } else if same {
             return;
         }
-        with(|s| s.open(kind, right, bottom, st));
+        with(|s| {
+            s.open(kind, right, bottom, st);
+            let h = s.hwnd;
+            s.panel.appear(|| {
+                // SAFETY: own window; activation follows once no borrow is held.
+                unsafe {
+                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                }
+            });
+        });
         // SAFETY: own window; a click on the bar grants foreground rights.
         unsafe {
-            let _ = ShowWindow(self.0, SW_SHOW);
-            with(|s| s.panel.shown());
             let _ = SetForegroundWindow(self.0);
             let _ = SetTimer(Some(self.0), T_TICK, 1000, None);
         }
@@ -412,9 +419,9 @@ impl State {
                 }
             }
         }));
-        self.panel.set_paused(false);
         self.snip = Some(ui::snip::Watch::new(self.hwnd, WM_SNIP));
         self.place();
+        self.panel.resume(std::time::Duration::from_millis(150));
         self.paint();
     }
     /// Sizes the window to its content.

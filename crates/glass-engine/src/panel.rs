@@ -259,14 +259,37 @@ impl Panel {
             }
         } else {
             self.shown();
+            self.surface.wait_frame();
+            self.surface.wait_frame();
             self.set_paused(false);
         }
     }
 
     pub fn set_paused(&self, on: bool) {
         if let Some(c) = &self.capture {
-            c.shared.paused.store(on, Release);
+            c.set_paused(on);
         }
+    }
+    /// Resumes with a background from now, waiting for it up to `limit`. Call before showing the window.
+    pub fn resume(&mut self, limit: Duration) {
+        self.set_paused(false);
+        if let Some(c) = &self.capture {
+            c.wait_frame(limit);
+        }
+        self.blurred = false;
+    }
+    /// Shows the window through `show` without a flash: invisible until the capture exclusion is back in
+    /// force, then a short fade.
+    pub fn appear(&self, show: impl FnOnce()) {
+        let _ = self.surface.set_opacity(0.0);
+        show();
+        self.shown();
+        if self.capture.is_some() {
+            // The exclusion takes effect with a composition; until then the surface must stay invisible.
+            self.surface.wait_frame();
+            self.surface.wait_frame();
+        }
+        let _ = self.surface.fade_in(0.15);
     }
 
     /// While the surface itself animates, its own frames matter more than a fresh background: at full rate
