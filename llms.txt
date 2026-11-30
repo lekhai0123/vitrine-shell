@@ -1,0 +1,8 @@
+# Vitrine
+
+> macOS-inspired desktop shell for Windows 10 written in Rust. Includes a dock, menu bar with control center, Spotlight-style search, Finder-style file explorer, Launchpad, window overview, settings and a real-time liquid glass engine. Native Direct3D 11, Direct2D and DirectComposition; no Electron or WebView; no administrator rights; runs beside the Windows shell. License: MIT OR Apache-2.0. Windows 11 is untested.
+
+- [README](README.md): features, benchmarks, build, FAQ
+- [Architecture](docs/ARCHITECTURE.md): design, measurements, known limits (Vietnamese)
+- [Feature research](docs/FEATURE-RESEARCH.md): what was added or left out, and why (Vietnamese)
+- [Benchmark results](benchmark-results/report.md): raw comparison with the native Windows shell
