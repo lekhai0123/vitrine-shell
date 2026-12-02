@@ -143,11 +143,10 @@ fn save(o: &Opts, suite: &str, ms: &[Metric], before: (f64, Option<f64>), after:
     let base = o.out.join("raw").join(format!("{ts}-{suite}"));
     std::fs::write(
         base.with_extension("json"),
-        serde_json::to_string_pretty(
-            &json!({"timestamp": ts, "git_commit": sh("git", &["rev-parse", "HEAD"]), "seed": o.seed,
+        serde_json::to_string_pretty(&json!({"timestamp": ts, "git_commit": sh("git", &["rev-parse", "HEAD"]),
+        "git_dirty": sh("git", &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()), "seed": o.seed,
         "conditions": {"cpu_before": before.0, "gpu_before": before.1, "cpu_after": after.0, "gpu_after": after.1, "valid": quiet(&before) && quiet(&after)},
-        "metrics": ms}),
-        )?,
+        "metrics": ms}))?,
     )?;
     let mut csv = String::from("\u{feff}suite,config,case,metric,unit,index,value\n");
     for m in ms {

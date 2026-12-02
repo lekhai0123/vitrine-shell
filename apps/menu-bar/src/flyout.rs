@@ -328,6 +328,15 @@ impl Flyout {
             let _ = SetTimer(Some(self.0), T_TICK, 400, None);
         }
     }
+    /// The default microphone changed or came and went: the open Control Center shows the current one.
+    pub fn mic_changed(&mut self) {
+        with(|s| {
+            if s.open && s.kind == Kind::Control {
+                s.mic = Mic::open();
+                s.dirty();
+            }
+        });
+    }
     pub fn update(&mut self, st: Status) {
         with(|s| {
             let vol = if s.drag.is_some() { s.st.vol } else { st.vol };

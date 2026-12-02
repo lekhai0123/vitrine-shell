@@ -26,6 +26,8 @@ impl Wake {
 pub const VOLUME: usize = 1;
 pub const DEVICE: usize = 2;
 pub const NETWORK: usize = 3;
+/// A microphone was plugged in or out, or another one became the default.
+pub const MIC: usize = 4;
 
 #[implement(IAudioEndpointVolumeCallback)]
 struct OnVolume(Wake);
@@ -40,6 +42,8 @@ impl IAudioEndpointVolumeCallback_Impl for OnVolume_Impl {
 struct OnDevice(Wake);
 impl IMMNotificationClient_Impl for OnDevice_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        // Any endpoint; the flyout simply opens the default microphone again.
+        self.0.post(MIC);
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
@@ -51,6 +55,9 @@ impl IMMNotificationClient_Impl for OnDevice_Impl {
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
         if flow == eRender && role == eMultimedia {
             self.0.post(DEVICE);
+        }
+        if flow == eCapture && role == eConsole {
+            self.0.post(MIC);
         }
         Ok(())
     }

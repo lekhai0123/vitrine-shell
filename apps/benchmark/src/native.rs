@@ -44,6 +44,8 @@ impl Out<'_> {
             na,
             note: note.into(),
             valid: true,
+            commit: String::new(),
+            run: String::new(),
         });
     }
 }

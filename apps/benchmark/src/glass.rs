@@ -25,6 +25,8 @@ fn m(config: &str, case: &str, metric: &str, unit: &str, samples: Vec<f64>, note
         na,
         note: note.into(),
         valid: true,
+        commit: String::new(),
+        run: String::new(),
     }
 }
 

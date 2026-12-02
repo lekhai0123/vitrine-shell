@@ -700,6 +700,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         }
                     }
                     sys::NETWORK => b.net = sys::network(),
+                    sys::MIC => {
+                        if let Some(p) = &mut b.pop {
+                            p.mic_changed();
+                        }
+                    }
                     _ => {}
                 }
                 let st = b.status();

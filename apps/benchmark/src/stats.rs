@@ -16,6 +16,12 @@ pub struct Metric {
     /// False when the machine was busy around the run; such rows are never compared.
     #[serde(default = "yes")]
     pub valid: bool,
+    /// Commit the run was built from ("+dirty" with local changes), filled from the raw file when loading.
+    #[serde(default, skip_serializing)]
+    pub commit: String,
+    /// Timestamp of that run.
+    #[serde(default, skip_serializing)]
+    pub run: String,
 }
 
 fn yes() -> bool {
