@@ -349,6 +349,7 @@ impl Bar {
             }
             x = left - 46.0;
             mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
+            c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, HEIGHT), fg)?;
             // Notification icons, from the search glyph leftwards, as far as there is room.
             if !icons.is_empty() {
                 let room = ((x - 12.0 - (w * 0.45)) / SLOT).floor().max(1.0) as usize;
@@ -372,9 +373,9 @@ impl Bar {
                     }
                 }
                 shown = icons[icons.len() - fit..].to_vec();
-                x = ix + 18.0;
+                // What comes further left starts where the icons end.
+                x = ix + 12.0;
             }
-            c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, HEIGHT), fg)?;
             if !load.is_empty() {
                 let lw = c.measure(9, Font::Small, &load)?;
                 c.label(9, Font::Small, &load, rect(x - 20.0 - lw, 0.0, lw + 4.0, HEIGHT), fg)?;
