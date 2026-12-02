@@ -112,7 +112,11 @@ pub struct Win {
     place_rx: Receiver<places::Data>,
     col_tx: Sender<work::Column>,
     col_rx: Receiver<work::Column>,
-    undo: Vec<Vec<Op>>,
+    undo: Vec<ops::Undo>,
+    /// The item being renamed: its name when F2 was pressed and its identity.
+    renaming: Option<(String, Option<(u32, u64)>)>,
+    /// Items cut to the clipboard; it is emptied once they have really moved.
+    cut: Option<Vec<PathBuf>>,
     running: usize,
     modal: Option<Modal>,
     press: Option<(i32, i32, usize, bool)>,
@@ -419,8 +423,29 @@ impl Win {
                 }
             }
         }
+        self.follow_rename();
         self.reveal();
         self.dirty();
+    }
+
+    /// The row being renamed may have moved in a new listing: the field moves with it, or closes.
+    fn follow_rename(&mut self) {
+        let Field::Rename(pos) = self.field else { return };
+        let Some((name, _)) = &self.renaming else { return };
+        let t = self.tab();
+        if t.at(pos).is_some_and(|e| e.name == *name) {
+            return;
+        }
+        match (0..t.len()).find(|i| t.at(*i).is_some_and(|e| e.name == *name)) {
+            Some(i) => {
+                self.field = Field::Rename(i);
+                self.tab_mut().click(i, false, false);
+            }
+            None => {
+                self.status = tr("The item was changed or removed meanwhile; nothing was renamed.").into();
+                self.close_field();
+            }
+        }
     }
 
     /// Keeps the focused row visible and the scroll position in range.
@@ -597,8 +622,12 @@ impl Win {
             self.running -= 1;
             match r {
                 Ok(o) => {
-                    self.status = if o.failed > 0 {
+                    self.status = if o.aborted {
+                        fill("Stopped after {} item(s)", &[&o.done.len()])
+                    } else if o.failed > 0 {
                         fill("{} item(s) could not be processed", &[&o.failed])
+                    } else if o.replaced > 0 && !undoing {
+                        fill("{} file(s) replaced; this cannot be undone", &[&o.replaced])
                     } else if undoing {
                         tr("Undone").into()
                     } else {
@@ -613,8 +642,18 @@ impl Win {
                     if moved {
                         self.tags.save();
                     }
+                    // A cut is only taken off the clipboard once its files have really moved.
+                    if let Some(c) = self.cut.take() {
+                        let moved = o
+                            .done
+                            .iter()
+                            .any(|d| matches!(d, file_system::ops::Done::Moved { from, .. } if c.contains(from)));
+                        if moved && !o.aborted {
+                            transfer::clear_clipboard();
+                        }
+                    }
                     if !undoing {
-                        match o.inverse() {
+                        match o.undo() {
                             Some(i) => {
                                 self.undo.push(i);
                                 if self.undo.len() > 50 {
@@ -639,7 +678,7 @@ impl Win {
         let Some((items, cut)) = transfer::from_clipboard() else { return };
         let to = self.tab().path.clone();
         if cut {
-            transfer::clear_clipboard();
+            self.cut = Some(items.clone());
         }
         self.drop_files(items, to, cut);
     }
@@ -712,16 +751,21 @@ impl Win {
         let Some(pos) = self.tab().focus else { return };
         let Some(e) = self.tab().at(pos).cloned() else { return };
         let stem = if e.is_dir() { e.name.len() } else { e.name.rfind('.').filter(|i| *i > 0).unwrap_or(e.name.len()) };
+        self.renaming = Some((e.name.clone(), self.tab().path_at(pos).and_then(|p| file_system::identity(&p))));
         self.tab_mut().click(pos, false, false);
         self.start_field(Field::Rename(pos), &e.name, stem);
     }
     fn commit(&mut self) {
         let text = self.edit.text.trim_end().to_string();
         match self.field {
-            Field::Rename(pos) => {
-                let (Some(old), Some(p)) = (self.tab().at(pos).map(|e| e.name.clone()), self.tab().path_at(pos)) else {
+            Field::Rename(_) => {
+                let Some((old, id)) = self.renaming.clone() else { return self.close_field() };
+                let p = self.tab().path.join(&old);
+                // The list may have changed meanwhile; only the item F2 was pressed on is renamed.
+                if file_system::identity(&p) != id || id.is_none() {
+                    self.status = tr("The item was changed or removed meanwhile; nothing was renamed.").into();
                     return self.close_field();
-                };
+                }
                 if let Some(e) = file_system::name_error(&text) {
                     self.status = tr(e).into();
                     self.dirty();
@@ -994,7 +1038,11 @@ impl Win {
             }
             VK_V if ctrl => self.paste(),
             VK_Z if ctrl => match self.undo.pop() {
-                Some(o) => self.run_ops(o, true),
+                Some(u) if !u.changed().is_empty() => {
+                    // Something else is there now; undoing would act on it.
+                    self.status = fill("{} item(s) changed since; undo skipped to protect them", &[&u.changed().len()]);
+                }
+                Some(u) => self.run_ops(u.ops, true),
                 None => self.status = tr("Nothing to undo").into(),
             },
             VK_N if ctrl && shift => self.new_folder(),
@@ -1840,6 +1888,8 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             col_tx,
             col_rx,
             undo: vec![],
+            renaming: None,
+            cut: None,
             running: 0,
             modal: None,
             press: None,

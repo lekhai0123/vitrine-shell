@@ -32,11 +32,35 @@ pub fn load() -> Appearance {
     a.sanitized()
 }
 
-/// Written to a sibling and renamed, so readers never see half a file.
+/// Changes some settings: the file is read, changed and written under one lock, so two programs changing
+/// different settings at the same time both keep their change.
+pub fn update(f: impl FnOnce(&mut Appearance)) -> std::io::Result<Appearance> {
+    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+    // SAFETY: own named mutex, released on every path.
+    let m = unsafe { CreateMutexW(None, false, w!("Local\\VitrineAppearance")) }.ok();
+    if let Some(m) = m {
+        // SAFETY: waits on our own mutex; a holder that died leaves it abandoned, which still grants it.
+        unsafe { WaitForSingleObject(m, 2000) };
+    }
+    let mut a = load();
+    f(&mut a);
+    let a = a.sanitized();
+    let r = save(&a);
+    if let Some(m) = m {
+        // SAFETY: as above.
+        unsafe {
+            let _ = ReleaseMutex(m);
+            let _ = windows::Win32::Foundation::CloseHandle(m);
+        }
+    }
+    r.map(|()| a)
+}
+
+/// Written to a sibling and renamed, so readers never see half a file. Prefer `update`.
 pub fn save(a: &Appearance) -> std::io::Result<()> {
     let d = data_dir();
     std::fs::create_dir_all(&d)?;
-    let tmp = d.join("appearance.tmp");
+    let tmp = d.join(format!("appearance.{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(a)?)?;
     std::fs::rename(tmp, d.join("appearance.json"))?;
     announce();
@@ -75,4 +99,20 @@ pub fn find(class: &str) -> Option<windows::Win32::Foundation::HWND> {
     let c = wide(class);
     // SAFETY: NUL-terminated class name.
     unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(PCWSTR(c.as_ptr()), None).ok() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn concurrent_updates_keep_both() {
+        let d = std::env::temp_dir().join(format!("vitrine-ap-{}", std::process::id()));
+        // SAFETY: this test is the only user of the variable in this crate.
+        unsafe { std::env::set_var("VITRINE_DATA", &d) };
+        let a = std::thread::spawn(|| (0..40).for_each(|i| drop(super::update(|a| a.radius = 10.0 + i as f32 * 0.1))));
+        let b = std::thread::spawn(|| (0..40).for_each(|i| drop(super::update(|a| a.dock_size = 40.0 + i as f32))));
+        let _ = (a.join(), b.join());
+        let r = super::load();
+        assert!((r.radius - 13.9).abs() < 1e-3 && (r.dock_size - 79.0).abs() < 1e-3, "{} {}", r.radius, r.dock_size);
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

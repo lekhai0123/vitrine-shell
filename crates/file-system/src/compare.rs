@@ -36,6 +36,40 @@ pub struct Diff {
     /// Sizes where the file exists; folders that exist on one side only count as 0.
     pub left: Option<u64>,
     pub right: Option<u64>,
+    /// Times of change when compared, to notice changes before copying.
+    pub stamps: (Option<u64>, Option<u64>),
+}
+
+/// Size and time of change now, as `compare` saw them.
+fn stamp(p: &Path) -> Option<(u64, u64)> {
+    let parent = p.parent()?;
+    let name = p.file_name()?.to_string_lossy().to_lowercase();
+    let mut out = None;
+    enumerate(parent, 4096, &AtomicBool::new(false), |v| {
+        if let Some(e) = v.into_iter().find(|e| e.name.to_lowercase() == name) {
+            out = Some((if e.is_dir() { 0 } else { e.size }, e.modified));
+            return false;
+        }
+        true
+    })
+    .ok()?;
+    out
+}
+
+impl Diff {
+    /// Whether either side changed since the comparison.
+    pub fn stale(&self, left: &Path, right: &Path) -> bool {
+        let now = |root: &Path, size: Option<u64>, t: Option<u64>| {
+            let s = stamp(&root.join(&self.path));
+            match (size, t) {
+                (None, _) => s.is_some(),
+                (Some(_), _) if self.dir => s.is_none(),
+                (Some(z), Some(t)) => s != Some((z, t)),
+                (Some(_), None) => s.is_none(),
+            }
+        };
+        now(left, self.left, self.stamps.0) || now(right, self.right, self.stamps.1)
+    }
 }
 
 impl Diff {
@@ -95,14 +129,28 @@ pub fn compare(left: &Path, right: &Path, stop: &AtomicBool) -> Report {
             break;
         }
         let (Some(a), Some(mut b)) = (list(&left.join(&rel), stop), list(&right.join(&rel), stop)) else {
-            r.diffs.push(Diff { path: rel, dir: true, state: State::Unreadable, left: None, right: None });
+            r.diffs.push(Diff {
+                path: rel,
+                dir: true,
+                state: State::Unreadable,
+                left: None,
+                right: None,
+                stamps: (None, None),
+            });
             continue;
         };
         let size = |e: &Entry| if e.is_dir() { 0 } else { e.size };
         for (k, x) in a {
             let path = rel.join(&x.name);
             let Some(y) = b.remove(&k) else {
-                let d = Diff { path, dir: x.is_dir(), state: State::OnlyLeft, left: Some(size(&x)), right: None };
+                let d = Diff {
+                    path,
+                    dir: x.is_dir(),
+                    state: State::OnlyLeft,
+                    left: Some(size(&x)),
+                    right: None,
+                    stamps: (Some(x.modified), None),
+                };
                 r.diffs.push(d);
                 continue;
             };
@@ -118,7 +166,14 @@ pub fn compare(left: &Path, right: &Path, stop: &AtomicBool) -> Report {
                         _ if x.modified > y.modified => State::NewerLeft,
                         _ => State::NewerRight,
                     };
-                    r.diffs.push(Diff { path, dir: false, state, left: Some(x.size), right: Some(y.size) });
+                    r.diffs.push(Diff {
+                        path,
+                        dir: false,
+                        state,
+                        left: Some(x.size),
+                        right: Some(y.size),
+                        stamps: (Some(x.modified), Some(y.modified)),
+                    });
                 }
                 _ => r.diffs.push(Diff {
                     path,
@@ -126,6 +181,7 @@ pub fn compare(left: &Path, right: &Path, stop: &AtomicBool) -> Report {
                     state: State::Differs,
                     left: Some(size(&x)),
                     right: Some(size(&y)),
+                    stamps: (Some(x.modified), Some(y.modified)),
                 }),
             }
         }
@@ -136,6 +192,7 @@ pub fn compare(left: &Path, right: &Path, stop: &AtomicBool) -> Report {
                 state: State::OnlyRight,
                 left: None,
                 right: Some(size(&y)),
+                stamps: (None, Some(y.modified)),
             };
             r.diffs.push(d);
         }
@@ -244,6 +301,19 @@ mod tests {
     }
 
     #[test]
+    fn notices_changes_after_comparing() {
+        let (_d, a, b) = fixture("stale");
+        let r = compare(&a, &b, &AtomicBool::new(false));
+        assert!(r.diffs.iter().all(|d| !d.stale(&a, &b)));
+        let d = r.diffs.iter().find(|d| d.path.ends_with("newer-left.txt")).expect("diff");
+        write(b.join("sub/newer-left.txt"), "edited meanwhile", 1);
+        assert!(d.stale(&a, &b));
+        let only = r.diffs.iter().find(|d| d.path.ends_with("left.txt") && d.state == State::OnlyLeft).expect("only");
+        std::fs::remove_file(a.join("left.txt")).expect("rm");
+        assert!(only.stale(&a, &b));
+    }
+
+    #[test]
     fn missing_folder_is_reported() {
         let (_d, a, b) = dirs("missing");
         let r = compare(&a, &b.join("nowhere"), &AtomicBool::new(false));
@@ -284,7 +354,9 @@ mod tests {
         assert_eq!((u.failed, u.aborted), (0, false));
         assert_eq!(read(b.join("sub/newer-left.txt")).as_deref(), Some("old"));
         assert_eq!(read(a.join("sub/newer-right.txt")).as_deref(), Some("old"));
-        assert_eq!(compare(&a, &b, &AtomicBool::new(false)), before);
+        // Folders get a new time of change from the round trip; everything else is as before.
+        let shape = |r: Report| r.diffs.into_iter().map(|d| (d.path, d.state, d.left, d.right)).collect::<Vec<_>>();
+        assert_eq!(shape(compare(&a, &b, &AtomicBool::new(false))), shape(before));
         // SAFETY: matches CoInitializeEx.
         unsafe { CoUninitialize() };
     }

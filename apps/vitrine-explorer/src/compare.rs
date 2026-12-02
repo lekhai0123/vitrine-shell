@@ -44,6 +44,8 @@ pub struct Sheet {
     scroll: f32,
     /// Height of the list as last drawn.
     view: f32,
+    /// Chosen items that changed after the comparison; nothing is copied then.
+    pub stale: usize,
 }
 
 impl Drop for Sheet {
@@ -72,6 +74,7 @@ impl Sheet {
             preset: (true, false),
             scroll: 0.0,
             view: 300.0,
+            stale: 0,
         }
     }
     pub fn receive(&mut self) {
@@ -104,15 +107,22 @@ impl Sheet {
             Button::Right => self.choose(true, false),
             Button::Left => self.choose(false, true),
             Button::Both => self.choose(true, true),
-            Button::Copy => return Some(self.ops()),
+            Button::Copy => return self.ops(),
             Button::Close | Button::Body => {}
         }
         None
     }
-    fn ops(&self) -> Vec<Op> {
-        let Some(r) = &self.report else { return vec![] };
-        let chosen: Vec<(Diff, Action)> = r.diffs.iter().cloned().zip(self.actions.iter().copied()).collect();
-        compare::plan(&self.left, &self.right, &chosen)
+    fn ops(&mut self) -> Option<Vec<Op>> {
+        let r = self.report.as_ref()?;
+        let chosen: Vec<(Diff, Action)> =
+            r.diffs.iter().cloned().zip(self.actions.iter().copied()).filter(|x| x.1 != Action::Skip).collect();
+        // What is copied over must still be what the table shows.
+        let stale = chosen.iter().filter(|(d, _)| d.stale(&self.left, &self.right)).count();
+        if stale > 0 {
+            self.stale = stale;
+            return None;
+        }
+        Some(compare::plan(&self.left, &self.right, &chosen))
     }
 
     pub fn draw(
@@ -132,6 +142,8 @@ impl Sheet {
         hits.push((rect(x, y, bw, bh), Hot::Sheet(Button::Body)));
         c.rrect(rect(x, y, bw, bh), 16.0, ink.bg, 1.0)?;
         c.label(9000, Font::Heading, t("Compare"), rect(x + 20.0, y + 8.0, 200.0, 34.0), ink.fg)?;
+        let how = t("By name, size and time of change; contents are not read.");
+        c.label(9005, Font::Small, how, rect(x + 130.0, y + 8.0, bw - 520.0, 34.0), ink.dim)?;
         let half = (bw - 60.0) / 2.0;
         let name = |p: &Path| p.to_string_lossy().into_owned();
         c.label(9001, Font::Small, &name(&self.left), rect(x + 20.0, y + 46.0, half, 22.0), ink.dim)?;
@@ -195,11 +207,15 @@ impl Sheet {
                 })
                 .sum();
             let more = if r.partial { "+" } else { "" };
-            let s = format!(
-                "{}   {}{more}",
-                fill("{} to copy, {}", &[&n, &human_size(bytes)]),
-                fill("Same on both sides: {}", &[&r.same])
-            );
+            let s = if self.stale > 0 {
+                fill("{} chosen item(s) changed since the comparison. Close and compare again.", &[&self.stale])
+            } else {
+                format!(
+                    "{}   {}{more}",
+                    fill("{} to copy, {}", &[&n, &human_size(bytes)]),
+                    fill("Same on both sides: {}", &[&r.same])
+                )
+            };
             let sw = c.measure(9026, Font::Small, &s)?;
             c.label(9027, Font::Small, &s, rect(x + bw - 20.0 - sw, y + 10.0, sw + 4.0, 30.0), ink.dim)?;
         }

@@ -53,11 +53,49 @@ pub struct Outcome {
     pub aborted: bool,
     /// Items that failed although the operation as a whole continued.
     pub failed: usize,
+    /// Copies and moves that replaced a file which was there before: its old content is gone for good.
+    pub replaced: usize,
+    pub(crate) taken: std::collections::HashSet<PathBuf>,
+}
+
+/// What an undo needs to find again, so it never acts on a file that came later under the same name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undo {
+    pub ops: Vec<Op>,
+    pub expect: Vec<(PathBuf, Option<(u32, u64)>)>,
+}
+
+impl Undo {
+    /// Paths that no longer hold what the operation left there.
+    pub fn changed(&self) -> Vec<PathBuf> {
+        self.expect.iter().filter(|(p, id)| crate::identity(p) != *id).map(|x| x.0.clone()).collect()
+    }
 }
 
 impl Outcome {
+    /// The inverse plus the identities it relies on.
+    pub fn undo(&self) -> Option<Undo> {
+        let ops = self.inverse()?;
+        let expect = self
+            .done
+            .iter()
+            .filter_map(|d| match d {
+                Done::Created(p) | Done::Moved { to: p, .. } => Some(p.clone()),
+                _ => None,
+            })
+            .map(|p| {
+                let id = crate::identity(&p);
+                (p, id)
+            })
+            .collect();
+        Some(Undo { ops, expect })
+    }
+
     /// Operations that revert this outcome, or `None` when something cannot be reverted.
     pub fn inverse(&self) -> Option<Vec<Op>> {
+        if self.replaced > 0 {
+            return None;
+        }
         let mut out = vec![];
         let mut created = vec![];
         // Strictly backwards: what a later step created may stand where an earlier one took something away.
@@ -110,6 +148,13 @@ fn join(dir: Ref<IShellItem>, name: &PCWSTR) -> Option<PathBuf> {
 struct Sink(Arc<Mutex<Outcome>>);
 
 impl Sink_Impl {
+    /// A successful copy or move onto a path that was taken before the operation replaced a file.
+    fn replaced_if(&self, hr: HRESULT, p: Option<&PathBuf>) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if hr.is_ok() && p.is_some_and(|p| g.taken.contains(p)) {
+            g.replaced += 1;
+        }
+    }
     fn note(&self, hr: HRESULT, d: Option<Done>) -> Result<()> {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         match (hr.is_ok(), d) {
@@ -156,6 +201,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         new: Ref<IShellItem>,
     ) -> Result<()> {
         let to = path_of(new).or_else(|| join(dir, name));
+        self.replaced_if(hr, to.as_ref());
         self.note(hr, path_of(item).zip(to).map(|(from, to)| Done::Moved { from, to }))
     }
     fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
@@ -170,8 +216,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         hr: HRESULT,
         new: Ref<IShellItem>,
     ) -> Result<()> {
-        // A "replace" also reports here: undo would recycle the replacement, the old file is gone.
-        self.note(hr, path_of(new).or_else(|| join(dir, name)).map(Done::Created))
+        let p = path_of(new).or_else(|| join(dir, name));
+        self.replaced_if(hr, p.as_ref());
+        self.note(hr, p.map(Done::Created))
     }
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> {
         Ok(())
@@ -224,6 +271,28 @@ pub fn perform(ops: &[Op], owner: Option<HWND>, quiet: bool) -> Result<Outcome> 
     let aborted = unsafe {
         let f: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         let recycle = ops.iter().any(|o| matches!(o, Op::Delete { recycle: true, .. }));
+        // Recycled earlier in the same set, so a copy there replaces nothing (the comparison's updates).
+        let cleared: std::collections::HashSet<&PathBuf> = ops
+            .iter()
+            .flat_map(|o| match o {
+                Op::Delete { items, recycle: true } => items.iter().collect(),
+                _ => vec![],
+            })
+            .collect();
+        // Targets that exist already: a "replace" in the shell's dialog cannot be told apart from a new file later.
+        let taken: std::collections::HashSet<PathBuf> = ops
+            .iter()
+            .flat_map(|o| match o {
+                Op::Copy { items, to } | Op::Move { items, to } => items
+                    .iter()
+                    .filter(|p| p.parent() != Some(to.as_path()))
+                    .filter_map(|p| Some(to.join(p.file_name()?)))
+                    .filter(|t| t.exists() && !cleared.contains(t))
+                    .collect(),
+                _ => vec![],
+            })
+            .collect();
+        state.lock().unwrap_or_else(|e| e.into_inner()).taken = taken;
         let permanent = ops.iter().any(|o| matches!(o, Op::Delete { recycle: false, .. }));
         if recycle && permanent {
             // The flag is per operation set; mixing would silently change one of them.
@@ -404,6 +473,23 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(d.0.join("a/một - Copy.txt")).unwrap(), "một.txt");
             },
         );
+    }
+    #[test]
+    fn replacing_is_not_undone_and_undo_checks_identity() {
+        let _c = com();
+        let d = Dir::new("rep");
+        std::fs::write(d.0.join("b/một.txt"), "old content").unwrap();
+        let o = perform(&[Op::Copy { items: vec![d.0.join("a/một.txt")], to: d.0.join("b") }], None, true).unwrap();
+        assert_eq!(o.replaced, 1, "{o:?}");
+        assert!(o.inverse().is_none() && o.undo().is_none());
+        // A plain copy can be undone until something else takes the copy's place.
+        let o = perform(&[Op::Copy { items: vec![d.0.join("a/hai 二.bin")], to: d.0.join("b") }], None, true).unwrap();
+        let u = o.undo().expect("undoable");
+        assert!(u.changed().is_empty());
+        let copy = d.0.join("b/hai 二.bin");
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, "someone else's file").unwrap();
+        assert_eq!(u.changed(), vec![copy]);
     }
     #[test]
     fn rename_and_undo() {

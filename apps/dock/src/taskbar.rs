@@ -8,7 +8,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 pub fn tray() -> Option<HWND> {
     // SAFETY: lookup only.
@@ -40,16 +40,16 @@ fn set_state(t: HWND, s: u32) {
 /// Hides the taskbar. Does nothing unless the way back is secured first.
 pub fn hide() -> bool {
     let Some(t) = tray() else { return false };
+    // First the guard: a predecessor's guard may be restoring right now, and the state must be read after it.
+    if !start_guard() {
+        return false;
+    }
     if saved().is_none() {
         // SAFETY: documented AppBar query.
         let s = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(t)) } as u32;
         if std::fs::write(marker(), s.to_string()).is_err() {
             return false;
         }
-    }
-    if !start_guard() {
-        restore();
-        return false;
     }
     set_state(t, saved().unwrap_or(0) | ABS_AUTOHIDE);
     conceal(t);
@@ -93,10 +93,16 @@ fn start_guard() -> bool {
                 }
             }
         }
+        let me = std::process::id();
+        // SAFETY: own event; the guard sets it once it holds the guard mutex.
+        let ready = unsafe { CreateEventW(None, true, false, &HSTRING::from(format!("Local\\VitrineGuardReady{me}"))) };
         *g = std::env::current_exe()
-            .and_then(|e| std::process::Command::new(e).args(["--guard", &std::process::id().to_string()]).spawn())
+            .and_then(|e| std::process::Command::new(e).args(["--guard", &me.to_string()]).spawn())
             .ok();
-        g.is_some()
+        let Ok(ready) = ready else { return false };
+        let ready = Handle(ready);
+        // SAFETY: waits on our own event.
+        g.is_some() && unsafe { WaitForSingleObject(ready.0, 5000) } == WAIT_OBJECT_0
     })
 }
 
@@ -107,6 +113,10 @@ pub fn guard(pid: u32) {
         let Ok(m) = CreateMutexW(None, false, w!("Local\\VitrineTaskbarGuard")) else { return };
         let m = Handle(m);
         WaitForSingleObject(m.0, 3000);
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(format!("Local\\VitrineGuardReady{pid}"))) {
+            let e = Handle(e);
+            let _ = SetEvent(e.0);
+        }
         if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             let p = Handle(p);
             WaitForSingleObject(p.0, INFINITE);

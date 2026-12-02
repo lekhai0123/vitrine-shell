@@ -50,6 +50,8 @@ enum Item {
 }
 
 struct App {
+    /// Rows changed since the last save, with their values.
+    changes: Vec<(Id, f32)>,
     hwnd: HWND,
     panel: Option<Panel>,
     look: Look,
@@ -248,6 +250,9 @@ impl App {
         }
         (r.set)(&mut self.ap, v);
         self.ap = std::mem::take(&mut self.ap).sanitized();
+        // Only what was changed here is written, over whatever another program changed meanwhile.
+        self.changes.retain(|c| c.0 != id);
+        self.changes.push((id, v));
         self.unsaved = true;
         // Live, but at most ten times per second while dragging.
         if last || self.saved.elapsed().as_millis() > 100 {
@@ -257,7 +262,22 @@ impl App {
         self.dirty();
     }
     fn save(&mut self) {
-        self.error = ui::appearance::save(&self.ap).err().map(|e| e.to_string()).unwrap_or_default();
+        let changes = std::mem::take(&mut self.changes);
+        let all = pages();
+        let r = ui::appearance::update(|a| {
+            for (id, v) in &changes {
+                if let Some(r) = all.get(id.0).and_then(|p| p.groups.get(id.1)).and_then(|g| g.rows.get(id.2)) {
+                    (r.set)(a, *v);
+                }
+            }
+        });
+        match r {
+            Ok(a) => {
+                self.ap = a;
+                self.error.clear();
+            }
+            Err(e) => self.error = e.to_string(),
+        }
         self.saved = Instant::now();
         self.unsaved = false;
     }
@@ -1135,6 +1155,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             menu: None,
             saved: Instant::now(),
             unsaved: false,
+            changes: vec![],
             error: String::new(),
             access: uia::List::new(hwnd, Access(hwnd)),
         }));

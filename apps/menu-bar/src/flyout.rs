@@ -680,21 +680,19 @@ impl State {
             }
             Act::Awake => self.tell(WM_AWAKE, 0),
             Act::Share => {
-                let mut a = ui::appearance::load();
-                a.in_screenshots = !a.in_screenshots;
                 if !ui::appearance::safe_mode() {
-                    let _ = ui::appearance::save(&a);
+                    let _ = ui::appearance::update(|a| a.in_screenshots = !a.in_screenshots);
                 }
             }
             Act::Mode => {
-                let mut a = ui::appearance::load();
-                a.mode = match a.mode {
-                    ColorMode::Auto => ColorMode::Light,
-                    ColorMode::Light => ColorMode::Dark,
-                    ColorMode::Dark => ColorMode::Auto,
-                };
                 if !ui::appearance::safe_mode() {
-                    let _ = ui::appearance::save(&a);
+                    let _ = ui::appearance::update(|a| {
+                        a.mode = match a.mode {
+                            ColorMode::Auto => ColorMode::Light,
+                            ColorMode::Light => ColorMode::Dark,
+                            ColorMode::Dark => ColorMode::Auto,
+                        }
+                    });
                 }
             }
             Act::Media(c) => {

@@ -87,6 +87,10 @@ fn parse_hotkey(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
 }
 
 struct App {
+    /// Query generation the hits on screen belong to.
+    shown: u64,
+    /// Action asked for before the hits of the current text arrived.
+    pending: Option<Action>,
     hwnd: HWND,
     panel: Panel,
     look: Look,
@@ -259,6 +263,7 @@ impl App {
         self.changed();
     }
     fn changed(&mut self) {
+        self.pending = None;
         self.generation = self.engine.query(&self.edit.text);
         self.waiting_first = true;
         self.arrived = [false, !self.system_enabled()];
@@ -301,9 +306,19 @@ impl App {
         // Keep the selected item selected when late results are merged in.
         let keep = (self.sel > 0).then(|| self.hits.get(self.sel).map(|h| h.target.clone())).flatten();
         self.hits = search_engine::merge(&self.parts, 40);
+        self.shown = self.generation;
         self.sel = keep.and_then(|t| self.hits.iter().position(|h| h.target == t)).unwrap_or(0);
         self.announce();
         self.draw();
+        // Enter pressed while this query was still on its way.
+        let done = self.arrived.iter().all(|x| *x);
+        if let Some(a) = self.pending.take() {
+            if !self.hits.is_empty() {
+                self.act(a);
+            } else if !done {
+                self.pending = Some(a);
+            }
+        }
     }
 
     fn announce(&self) {
@@ -325,6 +340,11 @@ impl App {
     }
 
     fn act(&mut self, a: Action) {
+        // The list on screen belongs to an older text: wait for the answer to this one.
+        if self.shown != self.generation && !self.edit.text.trim().is_empty() {
+            self.pending = Some(a);
+            return;
+        }
         let Some(h) = self.hits.get(self.sel).cloned() else { return };
         let is_file = matches!(h.kind, Kind::File | Kind::Folder);
         match h.kind {
@@ -688,7 +708,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(App::restyle);
         }
         // SAFETY: ends our loop.
-        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        // SAFETY: ends our loop; FALSE means the shutdown was cancelled.
+        WM_ENDSESSION if w.0 != 0 => unsafe { PostQuitMessage(0) },
         // SAFETY: forwarding.
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     }
@@ -824,6 +846,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hidden_at: f64::MIN,
             before: 0,
             snip: None,
+            shown: 0,
+            pending: None,
         }));
         match opt("--query") {
             Some(q) => {

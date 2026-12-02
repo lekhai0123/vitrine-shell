@@ -59,7 +59,13 @@ impl Part {
         if safe || self.policy.safe {
             c.arg("--safe");
         }
-        self.child = c.spawn().ok();
+        self.child = match c.spawn() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                platform_windows::log::write(&format!("{} could not start: {e}", self.exe));
+                None
+            }
+        };
     }
 }
 

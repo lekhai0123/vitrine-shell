@@ -43,7 +43,12 @@ impl Corners {
                     if ap.shortcuts {
                         // A taken combination simply stays with its owner.
                         let m = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-                        let _ = RegisterHotKey(Some(owner), i as i32 + 1, m, k.0 as u32);
+                        if RegisterHotKey(Some(owner), i as i32 + 1, m, k.0 as u32).is_err() {
+                            platform_windows::log::write(&format!(
+                                "shortcut Ctrl+Alt+{:?} is taken by another program",
+                                k
+                            ));
+                        }
                     } else {
                         let _ = UnregisterHotKey(Some(owner), i as i32 + 1);
                     }

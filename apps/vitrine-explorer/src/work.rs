@@ -159,20 +159,26 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         self.stop.store(true, Release);
-        if let Some(t) = self.t.take() {
-            while !t.is_finished() {
-                // SAFETY: handle open until the thread has ended.
-                unsafe {
-                    let _ = CancelIoEx(self.h.0, None);
+        // A slow or vanished network share may take its time to cancel: never wait for it on the UI thread.
+        // The thread closes the handle itself when it ends.
+        let (h, t) = (self.h.0.0 as isize, self.t.take());
+        let _ = std::thread::Builder::new().name("watch-end".into()).spawn(move || {
+            let h = HANDLE(h as _);
+            if let Some(t) = t {
+                while !t.is_finished() {
+                    // SAFETY: handle open until the thread has ended.
+                    unsafe {
+                        let _ = CancelIoEx(h, None);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                let _ = t.join();
             }
-            let _ = t.join();
-        }
-        // SAFETY: last user gone.
-        unsafe {
-            let _ = CloseHandle(self.h.0);
-        }
+            // SAFETY: last user gone.
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        });
     }
 }
 

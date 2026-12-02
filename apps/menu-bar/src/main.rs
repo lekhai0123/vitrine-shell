@@ -665,7 +665,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         // SAFETY: ends our loop.
-        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        // SAFETY: ends our loop; FALSE means the shutdown was cancelled.
+        WM_ENDSESSION if w.0 != 0 => unsafe { PostQuitMessage(0) },
         _ if m == ui::appearance::changed() => {
             with(Bar::restyle);
         }

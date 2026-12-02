@@ -1147,9 +1147,7 @@ fn menu(h: HWND, i: Option<usize>) {
     match (id, it, i) {
         (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
         (TASKBAR, ..) => {
-            let mut a = ui::appearance::load();
-            a.replace_taskbar = !replaced;
-            let _ = ui::appearance::save(&a);
+            let _ = ui::appearance::update(|a| a.replace_taskbar = !replaced);
         }
         (START, ..) => {
             let key = |f| INPUT {

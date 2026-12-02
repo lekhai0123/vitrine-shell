@@ -185,6 +185,24 @@ const VI: &[(&str, &str)] = &[
     ("Both panes show the same folder.", "Hai khung đang ở cùng một thư mục."),
     ("{} item(s) could not be processed", "{} mục không xử lý được"),
     ("Undone", "Đã hoàn tác"),
+    (
+        "The item was changed or removed meanwhile; nothing was renamed.",
+        "Mục đã bị thay đổi hoặc xóa trong lúc đó; không đổi tên gì cả.",
+    ),
+    ("Stopped after {} item(s)", "Đã dừng sau {} mục"),
+    ("{} file(s) replaced; this cannot be undone", "Đã thay {} tệp; thao tác này không hoàn tác được"),
+    (
+        "{} item(s) changed since; undo skipped to protect them",
+        "{} mục đã thay đổi sau đó; bỏ qua hoàn tác để không làm hỏng chúng",
+    ),
+    (
+        "{} chosen item(s) changed since the comparison. Close and compare again.",
+        "{} mục đã chọn thay đổi sau khi so sánh. Đóng lại và so sánh lần nữa.",
+    ),
+    (
+        "By name, size and time of change; contents are not read.",
+        "So theo tên, kích thước và thời gian sửa; không đọc nội dung.",
+    ),
     ("Nothing to undo", "Không có gì để hoàn tác"),
     ("No closed tab", "Không có thẻ nào vừa đóng"),
     ("Enter a full path.", "Hãy nhập đường dẫn đầy đủ."),

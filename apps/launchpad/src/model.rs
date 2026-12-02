@@ -86,11 +86,12 @@ impl Store {
                 Entry::Folder { apps, .. } => apps.clone(),
             })
             .collect();
-        let mut names = HashSet::new();
-        let mut new: Vec<&App> = apps.iter().filter(|a| !extra(a) && !known.contains(&a.target)).collect();
-        new.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| a.target.cmp(&b.target)));
         // The same program twice under one name, for example for all users and for this one.
         let file = |a: &App| id(&a.target).to_lowercase().rsplit('\\').next().unwrap_or("").to_string();
+        let mut names: HashSet<(String, String)> =
+            apps.iter().filter(|a| known.contains(&a.target)).map(|a| (a.folded.clone(), file(a))).collect();
+        let mut new: Vec<&App> = apps.iter().filter(|a| !extra(a) && !known.contains(&a.target)).collect();
+        new.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| a.target.cmp(&b.target)));
         new.retain(|a| names.insert((a.folded.clone(), file(a))));
         let (tools, plain): (Vec<&App>, Vec<&App>) = new.into_iter().partition(|a| tool(a, admin));
         self.items.extend(plain.into_iter().map(|a| Entry::App(a.target.clone())));
@@ -338,6 +339,21 @@ mod tests {
         // Missing for a while: the place is kept.
         s.merge(&apps[..1], &none());
         assert_eq!(s.items.len(), 5);
+    }
+
+    #[test]
+    fn merging_twice_changes_nothing() {
+        let apps = [app("Tool", "{A}\\x\\t.exe"), app("Tool", "{B}\\y\\t.exe"), app("Other", "o.exe")];
+        let mut s = Store::default();
+        s.merge(&apps, &none());
+        let s2: Store = serde_json::from_str(&serde_json::to_string(&s).expect("json")).expect("back");
+        let mut s3 = s2.clone();
+        s3.merge(&apps, &none());
+        assert_eq!(s3, s2);
+        // Two different programs that share a name both stay.
+        let mut t = Store::default();
+        t.merge(&[app("Notes", "a\\notes.exe"), app("Notes", "b\\keep.exe")], &none());
+        assert_eq!(t.items.len(), 2);
     }
 
     #[test]

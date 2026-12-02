@@ -327,10 +327,11 @@ impl App {
     }
     fn prune(&mut self) {
         let n = self.wins.len();
+        let chosen = self.sel.and_then(|s| self.wins.get(s)).map(|w| w.hwnd);
         // SAFETY: plain query.
         self.wins.retain(|w| unsafe { IsWindow(Some(w.hwnd)) }.as_bool());
         if self.wins.len() != n {
-            self.sel = self.sel.filter(|s| *s < self.wins.len());
+            self.sel = chosen.and_then(|h| self.wins.iter().position(|w| w.hwnd == h));
             self.arrange();
         }
         self.dirty();

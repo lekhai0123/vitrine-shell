@@ -41,6 +41,29 @@ impl Entry {
     }
 }
 
+/// Volume and file index: stays with a file through renames, differs for a new file of the same name.
+pub fn identity(p: &Path) -> Option<(u32, u64)> {
+    use windows::Win32::Storage::FileSystem::*;
+    let w = wide(&extended(p));
+    // SAFETY: no access rights requested, so nothing is locked; handle closed below.
+    unsafe {
+        let h = CreateFileW(
+            PCWSTR(w.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        let ok = GetFileInformationByHandle(h, &mut i).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        ok.then_some((i.dwVolumeSerialNumber, (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64))
+    }
+}
+
 /// Extended-length form, so paths beyond MAX_PATH work.
 pub fn extended(p: &Path) -> String {
     let s = p.to_string_lossy();
