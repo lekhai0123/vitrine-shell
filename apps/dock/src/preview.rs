@@ -32,6 +32,10 @@ type Hot = Option<(usize, bool)>;
 struct State {
     wins: Vec<isize>,
     titles: Vec<String>,
+    /// Small icon of each window: premultiplied BGRA and side length.
+    icons: Vec<Option<(Vec<u8>, u32)>>,
+    /// Windows asked to close, and whether the second way was tried.
+    closing: Vec<(isize, bool)>,
     thumbs: Vec<isize>,
     owner: isize,
     stage: isize,
@@ -87,6 +91,14 @@ impl Preview {
         // SAFETY: own window.
         unsafe { IsWindowVisible(self.card).as_bool() }
     }
+    pub fn rect(&self) -> RECT {
+        let mut r = RECT::default();
+        // SAFETY: own window.
+        unsafe {
+            let _ = GetWindowRect(self.card, &mut r);
+        }
+        r
+    }
     pub fn owns(&self, h: HWND) -> bool {
         h == self.card || h == self.stage
     }
@@ -105,6 +117,8 @@ impl Preview {
         STATE.set(Some(State {
             wins,
             titles: vec![],
+            icons: vec![],
+            closing: vec![],
             thumbs: vec![],
             owner: owner.0 as isize,
             stage: self.stage.0 as isize,
@@ -152,6 +166,7 @@ fn arrange(card: HWND) {
     let Some((stage, wins, anchor, edge, z, old)) = STATE.with_borrow_mut(|s| {
         let s = s.as_mut()?;
         s.titles = s.wins.iter().map(|w| crate::track::title(HWND(*w as _))).collect();
+        s.icons = s.wins.iter().map(|w| window_icon(HWND(*w as _))).collect();
         (s.hot, s.down) = (None, None);
         Some((HWND(s.stage as _), s.wins.clone(), s.anchor, s.edge, s.scale, std::mem::take(&mut s.thumbs)))
     }) else {
@@ -202,6 +217,64 @@ fn arrange(card: HWND) {
         }
     });
     let _ = paint(card);
+}
+
+/// Small icon of a window, as premultiplied pixels.
+fn window_icon(h: HWND) -> Option<(Vec<u8>, u32)> {
+    // SAFETY: the window may belong to a hung program, hence the timeouts; GDI objects released.
+    unsafe {
+        let ask = |kind: u32| {
+            let mut r = 0usize;
+            let ok = SendMessageTimeoutW(
+                h,
+                WM_GETICON,
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                100,
+                Some(&mut r),
+            );
+            (ok.0 != 0 && r != 0).then_some(r)
+        };
+        let icon = ask(ICON_SMALL2)
+            .or_else(|| ask(ICON_SMALL))
+            .or_else(|| ask(ICON_BIG))
+            .or_else(|| Some(GetClassLongPtrW(h, GCLP_HICONSM)).filter(|v| *v != 0))
+            .or_else(|| Some(GetClassLongPtrW(h, GCLP_HICON)).filter(|v| *v != 0))?;
+        let icon = HICON(icon as _);
+        let n = 32i32;
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: n,
+                biHeight: -n,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let out = CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok().and_then(|bmp| {
+            let old = SelectObject(dc, bmp.into());
+            let ok = DrawIconEx(dc, 0, 0, icon, n, n, 0, None, DI_NORMAL).is_ok();
+            SelectObject(dc, old);
+            let px = std::slice::from_raw_parts(bits as *const u8, (n * n * 4) as usize).to_vec();
+            let _ = DeleteObject(bmp.into());
+            ok.then_some(px)
+        });
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        let mut px = out?;
+        let (v, _) = px.as_chunks_mut::<4>();
+        // Old icons have no alpha channel: whatever was drawn is opaque.
+        if v.iter().all(|p| p[3] == 0) {
+            v.iter_mut().filter(|p| p[0] | p[1] | p[2] != 0).for_each(|p| p[3] = 255);
+        }
+        Some((px, n as u32))
+    }
 }
 
 fn close_box(i: usize) -> D2D_RECT_F {
@@ -319,7 +392,15 @@ fn content(s: &State, c: &mut Canvas) -> Result<()> {
             let r = rect(x - 5.0, 5.0, TW + 10.0, lh - 10.0);
             c.rrect(r, (radius - 5.0).max(6.0), fg, if dark { 0.12 } else { 0.10 })?;
         }
-        let tr = rect(x + 2.0, PAD - 2.0, TW - 30.0, CAP - 4.0);
+        let mut tx = x + 2.0;
+        if let Some(Some((px, n))) = s.icons.get(i) {
+            let b = ui::bitmap(c.dc, px, *n, *n)?;
+            let r = rect(x + 2.0, PAD + 1.0, 16.0, 16.0);
+            // SAFETY: inside BeginDraw/EndDraw.
+            unsafe { c.dc.DrawBitmap(&b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
+            tx += 22.0;
+        }
+        let tr = rect(tx, PAD - 2.0, TW - 30.0 - (tx - x - 2.0), CAP - 4.0);
         c.label(i as u64, Font::Small, title, tr, fg)?;
         let b = close_box(i);
         let on = hot == Some((i, true));
@@ -351,7 +432,9 @@ fn ask_to_close(card: HWND, i: usize) {
     let win = STATE.with_borrow_mut(|s| {
         let s = s.as_mut()?;
         s.waiting = 30;
-        s.wins.get(i).copied()
+        let w = s.wins.get(i).copied()?;
+        s.closing.push((w, false));
+        Some(w)
     });
     if let Some(w) = win {
         // SAFETY: asynchronous request; own timer. Some programs ignore SC_CLOSE from another process.
@@ -370,6 +453,22 @@ fn prune(card: HWND) -> bool {
         // SAFETY: plain queries.
         s.wins.retain(|w| unsafe { IsWindowVisible(HWND(*w as _)).as_bool() });
         s.waiting = s.waiting.saturating_sub(1);
+        // Some programs ignore WM_CLOSE but answer the system menu's Close; try that once after a moment.
+        if s.waiting < 24 {
+            for (w, tried) in s.closing.iter_mut().filter(|c| !c.1) {
+                *tried = true;
+                // SAFETY: asynchronous request to a window that may be gone.
+                unsafe {
+                    let h = HWND(*w as _);
+                    if IsWindowVisible(h).as_bool()
+                        && PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)).is_err()
+                    {
+                        // A program running as administrator does not take messages from us.
+                        platform_windows::log::write("preview: a window refused to be closed (elevated?)");
+                    }
+                }
+            }
+        }
         if s.waiting == 0 {
             // SAFETY: own timer.
             unsafe {

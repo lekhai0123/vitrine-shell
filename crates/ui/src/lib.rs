@@ -24,7 +24,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
-use windows::core::{Interface, PCWSTR, Result, w};
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
 pub type Rgb = [f32; 3];
 
@@ -386,6 +386,26 @@ pub fn hit_x(l: &IDWriteTextLayout, t: &str, at: usize) -> Result<f32> {
     // SAFETY: out params.
     unsafe { l.HitTestTextPosition(pos, false, &mut x, &mut y, &mut m)? };
     Ok(x)
+}
+
+/// Byte index in the field's text under logical `x`, with the same scrolling as `field`.
+pub fn caret_at(text: &mut Text, slot: u64, e: &edit::Edit, r: D2D_RECT_F, x: f32) -> Result<usize> {
+    let h = r.bottom - r.top;
+    let l = text.layout(slot, Font::Body, &e.text, 10_000.0, h)?;
+    let caret = hit_x(&l, &e.text, e.caret)?;
+    let scroll = (caret - (r.right - r.left - 4.0)).max(0.0);
+    let (mut trailing, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+    // SAFETY: out params.
+    unsafe { l.HitTestPoint(x - (r.left - scroll), h / 2.0, &mut trailing, &mut inside, &mut m)? };
+    let units = m.textPosition as usize + if trailing.as_bool() { m.length as usize } else { 0 };
+    let mut n = 0;
+    Ok(e.text
+        .char_indices()
+        .find(|(_, c)| {
+            n += c.len_utf16();
+            n > units
+        })
+        .map_or(e.text.len(), |(i, _)| i))
 }
 
 /// Single-line text field: selection, composition underline, caret, horizontal scroll.

@@ -71,6 +71,10 @@ pub fn toggle(dir: PathBuf, name: String, anchor: POINT, edge: Edge, look: &Look
     }
 }
 
+pub fn is_open() -> bool {
+    with(|_| ()).is_some()
+}
+
 pub fn close() {
     // Taken out first: destroying the window re-enters this module.
     if let Some(s) = STATE.take() {
@@ -178,11 +182,8 @@ impl State {
         let m = metrics::SHADOW_MARGIN;
         let (w, h) = self.extent();
         let (cw, ch) = ((w * self.scale) as i32, (h * self.scale) as i32);
-        // The shadow margin facing the dock would cover its magnified icons.
-        let (w, h) = match self.edge {
-            Edge::Bottom => (cw + 2 * m, ch + m),
-            _ => (cw + m, ch + 2 * m),
-        };
+        // A full shadow on every side; the part over the dock lets clicks through (see WM_NCHITTEST).
+        let (w, h) = (cw + 2 * m, ch + 2 * m);
         let left = self.margin().0 as i32;
         self.panel.set_rect([left as f32, m as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
         if self.panel.size() != (w as u32, h as u32) {
@@ -190,9 +191,9 @@ impl State {
         }
         let a = self.anchor;
         let (x, y) = match self.edge {
-            Edge::Bottom => (a.x - w / 2, a.y - h),
-            Edge::Left => (a.x, a.y - h / 2),
-            Edge::Right => (a.x - w, a.y - h / 2),
+            Edge::Bottom => (a.x - w / 2, a.y - h + m),
+            Edge::Left => (a.x - m, a.y - h / 2),
+            Edge::Right => (a.x - w + m, a.y - h / 2),
         };
         // SAFETY: own window; sized struct.
         unsafe {
@@ -208,7 +209,7 @@ impl State {
     /// Distance from the window's top-left to the panel, physical.
     fn margin(&self) -> (f32, f32) {
         let m = metrics::SHADOW_MARGIN as f32;
-        (if self.edge == Edge::Left { 0.0 } else { m }, m)
+        (m, m)
     }
     fn dirty(&self) {
         // SAFETY: own window.
@@ -369,6 +370,21 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => close(),
+        // The shadow belongs to whatever is below it, the dock's icons included.
+        WM_NCHITTEST => {
+            let inside = with(|s| {
+                let mut p = POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: (l.0 >> 16 & 0xFFFF) as i16 as i32 };
+                // SAFETY: own window.
+                unsafe {
+                    let _ = ScreenToClient(h, &mut p);
+                }
+                let (mx, my) = s.margin();
+                let (w, hh) = s.extent();
+                let (x, y) = ((p.x as f32 - mx) / s.scale, (p.y as f32 - my) / s.scale);
+                x >= 0.0 && y >= 0.0 && x < w && y < hh
+            });
+            return LRESULT(if inside == Some(false) { HTTRANSPARENT as isize } else { HTCLIENT as isize });
+        }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
             // Posted, so a click on the dock icon can still see that the stack was open.
             // SAFETY: own window.

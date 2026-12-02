@@ -38,6 +38,9 @@ const WM_TOGGLE: u32 = WM_APP + 4;
 const WM_SNIP: u32 = WM_APP + 5;
 /// WM_COPYDATA: opens with this text.
 const QUERY: usize = 0x5145;
+/// WM_COPYDATA from the file manager: files and folders for this text, answered with `FOUND`.
+const FILES: usize = 0x4649;
+const FOUND: usize = 0x4648;
 const WIDTH: f32 = 680.0;
 const FIELD: f32 = 64.0;
 const ROW: f32 = 48.0;
@@ -86,7 +89,17 @@ fn parse_hotkey(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     Some((m | MOD_NOREPEAT, key?))
 }
 
+struct Remote {
+    generation: u64,
+    to: isize,
+    text: String,
+    parts: [Vec<Hit>; 2],
+    arrived: [bool; 2],
+}
+
 struct App {
+    /// A file search asked for by the file manager.
+    remote: Option<Remote>,
     /// Query generation the hits on screen belong to.
     shown: u64,
     /// Action asked for before the hits of the current text arrived.
@@ -282,9 +295,58 @@ impl App {
         self.engine.windows_search_enabled()
     }
 
+    /// Starts a file search for another window, which gets the results with WM_COPYDATA.
+    fn find_files(&mut self, q: &str, to: isize) {
+        let g = self.engine.query_files(q);
+        self.remote = Some(Remote {
+            generation: g,
+            to,
+            text: q.into(),
+            parts: Default::default(),
+            arrived: [false, !self.system_enabled()],
+        });
+    }
+    fn answer(&self, r: &Remote) {
+        let all = search_engine::merge(&r.parts, 300);
+        let hits: Vec<(bool, &str)> = all
+            .iter()
+            .filter(|h| matches!(h.kind, Kind::File | Kind::Folder))
+            .map(|h| (h.kind == Kind::Folder, h.target.as_str()))
+            .collect();
+        let body = serde_json::json!({ "q": r.text, "done": r.arrived.iter().all(|x| *x), "hits": hits }).to_string();
+        let b = body.as_bytes();
+        let c = COPYDATASTRUCT { dwData: FOUND, cbData: b.len() as u32, lpData: b.as_ptr() as *mut _ };
+        // SAFETY: data lives for the synchronous call; a hung receiver times out.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND(r.to as _),
+                WM_COPYDATA,
+                WPARAM(self.hwnd.0 as usize),
+                LPARAM(&raw const c as isize),
+                SMTO_ABORTIFHUNG,
+                1000,
+                None,
+            );
+        }
+    }
+
     fn on_replies(&mut self) {
         let mut dirty = false;
         while let Ok(r) = self.replies.try_recv() {
+            if let Some(rm) = &mut self.remote
+                && rm.generation == r.generation
+            {
+                let k = usize::from(r.part == Part::System);
+                rm.parts[k] = r.hits;
+                rm.arrived[k] = true;
+                if let Some(rm) = self.remote.take() {
+                    self.answer(&rm);
+                    if !rm.arrived.iter().all(|x| *x) {
+                        self.remote = Some(rm);
+                    }
+                }
+                continue;
+            }
             if r.generation != self.generation {
                 continue;
             }
@@ -699,6 +761,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 with(|a| a.ask(&q));
                 return LRESULT(1);
             }
+            // SAFETY: as above.
+            let files = unsafe {
+                let c = &*(l.0 as *const COPYDATASTRUCT);
+                (c.dwData == FILES && c.cbData <= 4096 && !c.lpData.is_null()).then(|| {
+                    let s = std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2);
+                    platform_windows::from_wide(s)
+                })
+            };
+            if let Some(q) = files {
+                with(|a| a.find_files(&q, w.0 as isize));
+                return LRESULT(1);
+            }
         }
         // Lock = 7, unlock = 8.
         WM_WTSSESSION_CHANGE if w.0 == 7 => {
@@ -848,6 +922,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             snip: None,
             shown: 0,
             pending: None,
+            remote: None,
         }));
         match opt("--query") {
             Some(q) => {

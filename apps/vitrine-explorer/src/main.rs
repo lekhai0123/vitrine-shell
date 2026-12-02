@@ -51,6 +51,12 @@ const WM_MODAL: u32 = WM_APP + 6;
 const WM_PLACES: u32 = WM_APP + 7;
 const WM_COLUMN: u32 = WM_APP + 8;
 const WM_PEEK: u32 = WM_APP + 9;
+const T_RENAME: usize = 7;
+/// Pause in typing before a search everywhere is sent.
+const T_SEARCH: usize = 8;
+/// WM_COPYDATA to and from the search process.
+const FILES: usize = 0x4649;
+const FOUND: usize = 0x4648;
 const WM_COMPARE: u32 = WM_APP + 30;
 // Own context menu commands.
 const M_TAB: u32 = transfer::OWN;
@@ -87,6 +93,14 @@ enum Modal {
 }
 
 pub struct Win {
+    /// The search field looks everywhere instead of filtering this folder.
+    pub everywhere: bool,
+    /// Text of the last search everywhere sent.
+    asked: String,
+    /// Text being selected with the mouse in a field.
+    selecting: bool,
+    /// Item clicked once more after it was selected: renamed unless a double click follows.
+    slow: Option<usize>,
     hwnd: HWND,
     ui: Ui,
     tabs: Vec<Tab>,
@@ -181,9 +195,18 @@ impl Win {
 
     /// Loads the current tab; `fresh` also restarts the watcher.
     fn reload(&mut self, fresh: bool) {
+        if fresh {
+            self.remembered_sort();
+        }
         self.generation += 1;
         let g = self.generation;
         let (p, v) = (self.tab().path.clone(), self.tab().view.clone());
+        if places::is_search(&p) {
+            // Results are not listed from a folder; they come from the search process.
+            (self.loader, self.watch) = (None, None);
+            self.tab_mut().loading = false;
+            return self.dirty();
+        }
         let over = places::is_overview(&p);
         let t = self.tab_mut();
         t.generation = g;
@@ -760,7 +783,12 @@ impl Win {
         match self.field {
             Field::Rename(_) => {
                 let Some((old, id)) = self.renaming.clone() else { return self.close_field() };
-                let p = self.tab().path.join(&old);
+                let p = match self.field {
+                    Field::Rename(i) if places::is_search(&self.tab().path) => {
+                        self.tab().path_at(i).unwrap_or_default()
+                    }
+                    _ => self.tab().path.join(&old),
+                };
                 // The list may have changed meanwhile; only the item F2 was pressed on is renamed.
                 if file_system::identity(&p) != id || id.is_none() {
                     self.status = tr("The item was changed or removed meanwhile; nothing was renamed.").into();
@@ -796,12 +824,99 @@ impl Win {
         }
     }
     fn field_changed(&mut self) {
+        if self.field == Field::Filter && self.everywhere {
+            // SAFETY: own timer; restarted with every key.
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), T_SEARCH, 180, None);
+            }
+            return self.dirty();
+        }
         if self.field == Field::Filter {
             let f = search_engine::fold::fold(self.edit.text.trim());
             self.tab_mut().view.filter = f;
             self.tab_mut().scroll = 0.0;
             self.rearrange();
         }
+        self.dirty();
+    }
+
+    /// Asks the search process for files and folders everywhere.
+    fn search_everywhere(&mut self) {
+        let q = self.edit.text.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        let Some(s) = ui::appearance::find("VitrineSearch") else {
+            self.status = tr("Search everywhere needs Vitrine Search running.").into();
+            return self.dirty();
+        };
+        self.asked = q.clone();
+        let w = platform_windows::wide(&q);
+        let c = windows::Win32::System::DataExchange::COPYDATASTRUCT {
+            dwData: FILES,
+            cbData: (w.len() * 2) as u32,
+            lpData: w.as_ptr() as *mut _,
+        };
+        // SAFETY: data lives for the synchronous call; a hung receiver times out.
+        unsafe {
+            SendMessageTimeoutW(
+                s,
+                WM_COPYDATA,
+                WPARAM(self.hwnd.0 as usize),
+                LPARAM(&raw const c as isize),
+                SMTO_ABORTIFHUNG,
+                1000,
+                None,
+            );
+        }
+        self.status = tr("Searching…").into();
+        self.dirty();
+    }
+    /// Results from the search process: shown as a listing of their own, which Back leaves.
+    fn found(&mut self, json: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let q = v["q"].as_str().unwrap_or_default().to_string();
+        if q != self.asked {
+            return;
+        }
+        let paths: Vec<PathBuf> =
+            v["hits"].as_array().into_iter().flatten().filter_map(|h| h.get(1)?.as_str().map(PathBuf::from)).collect();
+        let mut entries = vec![];
+        let mut origins = vec![];
+        for p in paths {
+            use std::os::windows::fs::MetadataExt;
+            // symlink_metadata never follows links to offline places.
+            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            entries.push(file_system::Entry {
+                name,
+                size: m.file_size(),
+                modified: m.last_write_time(),
+                attrs: m.file_attributes(),
+            });
+            origins.push(p);
+        }
+        let target = PathBuf::from(format!("{}{q}", places::SEARCH));
+        if self.tab().path != target {
+            // One results page in the history, however often the text changes.
+            if places::is_search(&self.tab().path) {
+                self.tab_mut().path = target;
+            } else {
+                self.tab_mut().navigate(&target);
+            }
+            (self.loader, self.watch) = (None, None);
+            self.set_title();
+        }
+        let t = self.tab_mut();
+        // Hidden files stay hidden here too, unless they are shown everywhere.
+        let order = file_system::arrange(&entries, &t.view);
+        let n = order.len();
+        t.origins = origins;
+        t.set(entries, order);
+        t.loading = !v["done"].as_bool().unwrap_or(true);
+        t.error = None;
+        self.status = fill("{} results", &[&n]);
+        self.reveal();
         self.dirty();
     }
 
@@ -852,7 +967,31 @@ impl Win {
         let v = &mut self.tab_mut().view;
         v.descending = if v.by == by { !v.descending } else { matches!(by, SortBy::Modified | SortBy::Size) };
         v.by = by;
+        let (by, down) = (v.by, v.descending);
+        // Remembered for this folder only.
+        let key = self.tab().path.to_string_lossy().to_lowercase();
+        let code =
+            [SortBy::Name, SortBy::Modified, SortBy::Kind, SortBy::Size].iter().position(|b| *b == by).unwrap_or(0);
+        let l = &mut self.ui.layout;
+        if code == 0 && !down {
+            l.sorts.remove(&key);
+        } else {
+            l.sorts.insert(key, (code as u8, down));
+        }
+        while l.sorts.len() > 500 {
+            let Some(k) = l.sorts.keys().next().cloned() else { break };
+            l.sorts.remove(&k);
+        }
+        l.save();
         self.rearrange();
+    }
+    /// The order this folder was last shown in, or by name.
+    fn remembered_sort(&mut self) {
+        let key = self.tab().path.to_string_lossy().to_lowercase();
+        let (code, down) = self.ui.layout.sorts.get(&key).copied().unwrap_or((0, false));
+        let v = &mut self.tab_mut().view;
+        v.by = [SortBy::Name, SortBy::Modified, SortBy::Kind, SortBy::Size][(code as usize).min(3)];
+        v.descending = down;
     }
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
@@ -1069,7 +1208,10 @@ impl Win {
                 self.switch((self.cur + if shift { n - 1 } else { 1 }) % n);
             }
             VK_L if ctrl => self.start_address(),
-            VK_F if ctrl => self.start_field(Field::Filter, "", 0),
+            VK_F if ctrl => {
+                self.everywhere = shift;
+                self.start_field(Field::Filter, "", 0);
+            }
             VK_H if ctrl => {
                 let v = &mut self.tab_mut().view;
                 v.hidden = !v.hidden;
@@ -1128,6 +1270,21 @@ impl Win {
         }
         let (_, ctrl, shift, _) = ui::key(WPARAM(0));
         let hot = self.ui.hit(self, x, y);
+        self.cancel_slow_rename();
+        if !right
+            && matches!(hot, Hot::Field)
+            && let Some(at) = self.ui.caret_at(&self.edit, x)
+        {
+            // In the field: the caret goes where clicked, Shift extends, dragging selects.
+            self.edit.caret = at;
+            if !shift {
+                self.edit.anchor = at;
+            }
+            self.selecting = true;
+            // SAFETY: own window; released on button up.
+            unsafe { SetCapture(self.hwnd) };
+            return self.dirty();
+        }
         if self.field != Field::None && !matches!(hot, Hot::Field) {
             if matches!(self.field, Field::Rename(_)) { self.commit() } else { self.set_field(Field::None) }
         }
@@ -1175,6 +1332,17 @@ impl Win {
                 }
             }
             Hot::Quick => self.quick = false,
+            Hot::NewFolder if !right => self.new_folder(),
+            Hot::More if !right => {
+                // The folder's own menu (New, Paste, View, Properties...), as from its empty space.
+                let mut pt = POINT { x, y };
+                // SAFETY: own window.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.tab_mut().clear();
+                self.context_menu(pt, shift);
+            }
             Hot::Compare if !right => self.compare(),
             Hot::Sheet(b) if !right => self.sheet_press(b),
             _ if right => {}
@@ -1191,6 +1359,10 @@ impl Win {
             Hot::Crumb(p) => self.navigate(&p),
             Hot::Address => self.start_address(),
             Hot::Filter => self.start_field(Field::Filter, "", 0),
+            Hot::Scope if !right => {
+                self.everywhere = !self.everywhere;
+                self.start_field(Field::Filter, "", 0);
+            }
             Hot::Sort(s) => self.sort(s),
             Hot::Tab(i) => self.switch(i),
             Hot::CloseTab(i) => self.close_tab(i),
@@ -1259,6 +1431,15 @@ impl Win {
         self.dirty();
     }
 
+    fn cancel_slow_rename(&mut self) {
+        if self.slow.take().is_some() {
+            // SAFETY: own timer.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), T_RENAME);
+            }
+        }
+    }
+
     fn start_band(&mut self, x: i32, y: i32, keep: bool) {
         let at = self.content(x, y);
         let base = if keep { self.tab().selected.clone() } else { Default::default() };
@@ -1283,6 +1464,13 @@ impl Win {
     }
 
     fn moved(&mut self, x: i32, y: i32, held: bool) {
+        if self.selecting {
+            if held && let Some(at) = self.ui.caret_at(&self.edit, x) {
+                self.edit.caret = at;
+                self.dirty();
+            }
+            return;
+        }
         if let Some(e) = self.edge.clone() {
             if held {
                 self.ui.drag_edge(&e, x, self.preview);
@@ -1327,6 +1515,13 @@ impl Win {
     }
 
     fn release(&mut self) {
+        if std::mem::take(&mut self.selecting) {
+            // SAFETY: capture taken in press.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return;
+        }
         if self.edge.take().is_some() {
             self.ui.layout.save();
             // SAFETY: capture taken in press.
@@ -1346,6 +1541,14 @@ impl Win {
         if let Some((_, _, i, collapse)) = self.press.take() {
             if collapse {
                 self.tab_mut().click(i, false, false);
+            }
+            // A second, slow click on the name of the one selected item renames it, as in Windows.
+            if collapse && self.tab().selected.len() == 1 && self.field == Field::None && self.real() {
+                self.slow = Some(i);
+                // SAFETY: own window; plain query.
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), T_RENAME, GetDoubleClickTime() + 60, None);
+                }
             }
             // Column view opens folders on a single click.
             if self.mode == Mode::Columns
@@ -1653,8 +1856,31 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_LBUTTONUP => {
             with(h, Win::release);
         }
+        WM_TIMER if w.0 == T_SEARCH => {
+            // SAFETY: own timer.
+            unsafe {
+                let _ = KillTimer(Some(h), T_SEARCH);
+            }
+            with(h, Win::search_everywhere);
+        }
+        WM_TIMER if w.0 == T_RENAME => {
+            // SAFETY: own timer.
+            unsafe {
+                let _ = KillTimer(Some(h), T_RENAME);
+            }
+            with(h, |s| {
+                if let Some(i) = s.slow.take()
+                    && s.tab().focus == Some(i)
+                    && s.tab().selected.len() == 1
+                {
+                    s.rename();
+                    s.dirty();
+                }
+            });
+        }
         WM_LBUTTONDBLCLK => {
             let (x, y) = xy(l);
+            with(h, |s| s.cancel_slow_rename());
             with(h, |s| match s.ui.hit(s, x, y) {
                 Hot::Item(i) => {
                     s.press = None;
@@ -1735,6 +1961,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             return def();
         }
         WM_COPYDATA => {
+            let json = unsafe {
+                let c = &*(l.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+                (c.dwData == FOUND && c.cbData < (8 << 20) && !c.lpData.is_null()).then(|| {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize))
+                        .into_owned()
+                })
+            };
+            if let Some(j) = json {
+                with(h, |s| s.found(&j));
+                return LRESULT(1);
+            }
             // SAFETY: lparam points to a COPYDATASTRUCT for the duration of the call.
             let p = unsafe {
                 let c = &*(l.0 as *const COPYDATASTRUCT);
@@ -1899,6 +2136,10 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             closed: vec![],
             band: None,
             quick: false,
+            selecting: false,
+            everywhere: false,
+            asked: String::new(),
+            slow: None,
             sheet: None,
             peek: None,
             job: None,

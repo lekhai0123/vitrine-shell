@@ -241,30 +241,47 @@ impl Mic {
     }
 }
 
-/// Volume of one application on the default output.
+/// Volume of one application on the default output: all its sessions together (a browser has several).
 pub struct Session {
     pub name: String,
-    vol: ISimpleAudioVolume,
+    /// Stable while the list is rebuilt: derived from the name.
+    pub id: u64,
+    vols: Vec<ISimpleAudioVolume>,
+    meters: Vec<IAudioMeterInformation>,
 }
 impl Session {
     pub fn get(&self) -> (f32, bool) {
+        let Some(v) = self.vols.first() else { return (0.0, false) };
         // SAFETY: live session object; a dead one only fails.
-        unsafe { (self.vol.GetMasterVolume().unwrap_or(0.0), self.vol.GetMute().is_ok_and(|m| m.as_bool())) }
+        unsafe { (v.GetMasterVolume().unwrap_or(0.0), v.GetMute().is_ok_and(|m| m.as_bool())) }
     }
     pub fn set(&self, v: f32) {
-        // SAFETY: as above.
-        unsafe {
-            let _ = self.vol.SetMasterVolume(v.clamp(0.0, 1.0), &GUID::zeroed());
-            let _ = self.vol.SetMute(false, &GUID::zeroed());
+        for s in &self.vols {
+            // SAFETY: as above.
+            unsafe {
+                let _ = s.SetMasterVolume(v.clamp(0.0, 1.0), &GUID::zeroed());
+                let _ = s.SetMute(false, &GUID::zeroed());
+            }
         }
     }
     pub fn toggle_mute(&self) {
-        let m = self.get().1;
-        // SAFETY: as above.
-        unsafe {
-            let _ = self.vol.SetMute(!m, &GUID::zeroed());
+        let m = !self.get().1;
+        for s in &self.vols {
+            // SAFETY: as above.
+            unsafe {
+                let _ = s.SetMute(m, &GUID::zeroed());
+            }
         }
     }
+    /// Whether something can be heard right now. A session stays "active" for a while after the sound stopped.
+    pub fn audible(&self) -> bool {
+        // SAFETY: as above.
+        self.meters.iter().any(|m| unsafe { m.GetPeakValue() }.is_ok_and(|p| p > 0.0005))
+    }
+}
+
+pub fn id_of(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 /// Applications currently playing sound, at most `max`.
@@ -285,12 +302,18 @@ pub fn sessions(max: usize) -> Vec<Session> {
                     continue;
                 }
                 let name = crate::process_name(c.GetProcessId()?);
-                if name.is_empty() || out.iter().any(|s| s.name == name) {
+                if name.is_empty() {
                     continue;
                 }
-                out.push(Session { name, vol: c.cast()? });
-                if out.len() == max {
-                    break;
+                let (v, m) = (c.cast()?, c.cast()?);
+                let full = out.len() >= max;
+                match out.iter_mut().find(|s| s.name == name) {
+                    Some(s) => {
+                        s.vols.push(v);
+                        s.meters.push(m);
+                    }
+                    None if !full => out.push(Session { id: id_of(&name), name, vols: vec![v], meters: vec![m] }),
+                    None => {}
                 }
             }
             Ok(())

@@ -34,6 +34,14 @@ impl AppId {
     }
 }
 
+/// Identity of an entry of the applications folder. Desktop programs there are paths, not app IDs, and many
+/// windows carry no app ID at all: the program behind the entry is what their windows can be matched with.
+pub fn app_id(parsing: &str, target: &str) -> AppId {
+    let exe = ui::shell::program_of(target).map(|p| p.to_lowercase()).unwrap_or_default();
+    let path = parsing.contains('\\');
+    AppId { aumid: if path { String::new() } else { parsing.into() }, exe }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
     pub name: String,

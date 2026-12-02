@@ -18,6 +18,8 @@ pub struct Tab {
     pub entries: Vec<Entry>,
     /// Display order: indices into `entries`.
     pub order: Vec<u32>,
+    /// Where each entry is, when they come from many folders (search results).
+    pub origins: Vec<PathBuf>,
     /// Positions in `order`.
     pub selected: HashSet<usize>,
     pub focus: Option<usize>,
@@ -42,6 +44,10 @@ impl Tab {
         if crate::places::is_overview(&self.path) {
             return ui::lang::t("Overview").into();
         }
+        if crate::places::is_search(&self.path) {
+            let q = self.path.to_string_lossy().trim_start_matches(crate::places::SEARCH).to_string();
+            return ui::lang::fill("Results for “{}”", &[&q]);
+        }
         self.path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -63,6 +69,7 @@ impl Tab {
     fn reset(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.origins.clear();
         self.selected.clear();
         self.focus = None;
         self.anchor = 0;
@@ -91,7 +98,7 @@ impl Tab {
         true
     }
     pub fn up(&self) -> Option<PathBuf> {
-        if crate::places::is_overview(&self.path) {
+        if crate::places::is_overview(&self.path) || crate::places::is_search(&self.path) {
             return None;
         }
         // Above a drive is the overview of all drives.
@@ -105,6 +112,9 @@ impl Tab {
         self.entries.get(*self.order.get(pos)? as usize)
     }
     pub fn path_at(&self, pos: usize) -> Option<PathBuf> {
+        if !self.origins.is_empty() {
+            return self.origins.get(*self.order.get(pos)? as usize).cloned();
+        }
         Some(self.path.join(&self.at(pos)?.name))
     }
     /// Selected paths in display order.
@@ -210,7 +220,8 @@ impl Geo {
         n.div_ceil(self.cols)
     }
     pub fn max_scroll(&self, n: usize) -> f32 {
-        (self.rows(n) as f32 * self.cell_h - self.h).max(0.0)
+        // Empty room under the last row: there the folder itself can be right-clicked.
+        (self.rows(n) as f32 * self.cell_h + 72.0 - self.h).max(0.0)
     }
     /// Positions intersecting the viewport.
     pub fn visible(&self, n: usize, scroll: f32) -> std::ops::Range<usize> {

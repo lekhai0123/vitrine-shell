@@ -49,13 +49,11 @@ enum Act {
     Mic,
     Awake,
     Mode,
-    /// Live glass or the look captures can see.
-    Share,
     Open(&'static str),
     Launch(&'static str, &'static [&'static str]),
     Media(Cmd),
-    AppVolume(usize),
-    AppMute(usize),
+    AppVolume(u64),
+    AppMute(u64),
     Month(i32),
     Today,
 }
@@ -75,6 +73,9 @@ pub struct Status {
 }
 
 struct State {
+    /// When each app was last heard.
+    heard: std::collections::HashMap<u64, Instant>,
+    ticks: u32,
     hwnd: HWND,
     owner: HWND,
     panel: Panel,
@@ -109,14 +110,6 @@ struct State {
     before: isize,
 }
 
-/// Whether there is a live glass that could hide.
-fn sharable(l: &Look) -> bool {
-    !l.plain && l.ap.preset.params().backend == theme::Backend::Dda
-}
-fn share_row(l: &Look) -> f32 {
-    if sharable(l) { 52.0 } else { 0.0 }
-}
-
 /// What screen readers hear for each control.
 fn spoken(s: &State, a: Act) -> String {
     let on = |v: bool| t(if v { "On" } else { "Off" });
@@ -129,7 +122,6 @@ fn spoken(s: &State, a: Act) -> String {
             format!("{}, {}", t("Microphone"), muted.map_or(t("No device"), |m| if m { t("Muted") } else { t("On") }))
         }
         Act::Awake => format!("{}, {}", t("Stay awake"), on(s.st.awake)),
-        Act::Share => format!("{}, {}", t("Visible when sharing"), on(s.look.ap.in_screenshots)),
         Act::Mode => {
             let m = match s.look.ap.mode {
                 ColorMode::Auto => "Auto",
@@ -138,9 +130,9 @@ fn spoken(s: &State, a: Act) -> String {
             };
             format!("{}, {}", t("Appearance"), t(m))
         }
-        Act::AppVolume(i) => s.apps.get(i).map_or(String::new(), |x| format!("{}, {}", x.name, vol(x.get().0))),
+        Act::AppVolume(i) => s.app(i).map_or(String::new(), |x| format!("{}, {}", x.name, vol(x.get().0))),
         Act::AppMute(i) => {
-            s.apps.get(i).map_or(String::new(), |x| format!("{}, {}, {}", t("Mute sound"), x.name, on(x.get().1)))
+            s.app(i).map_or(String::new(), |x| format!("{}, {}, {}", t("Mute sound"), x.name, on(x.get().1)))
         }
         Act::Media(Cmd::Toggle) => {
             t(if s.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" }).into()
@@ -275,6 +267,8 @@ impl Flyout {
                 st: Status::default(),
                 mic: None,
                 apps: vec![],
+                heard: Default::default(),
+                ticks: 0,
                 playing: None,
                 media: None,
                 asked: None,
@@ -322,7 +316,7 @@ impl Flyout {
         // SAFETY: own window; a click on the bar grants foreground rights.
         unsafe {
             let _ = SetForegroundWindow(self.0);
-            let _ = SetTimer(Some(self.0), T_TICK, 1000, None);
+            let _ = SetTimer(Some(self.0), T_TICK, 400, None);
         }
     }
     pub fn update(&mut self, st: Status) {
@@ -464,10 +458,15 @@ impl Frame<'_> {
     fn toggle(&mut self, r: D2D_RECT_F, glyph: &str, name: &'static str, state: &str, on: bool, a: Act) -> Result<()> {
         let hot = self.hit(r, a);
         if hot {
-            self.c.rrect(r, 14.0, self.fg, 0.08)?;
+            self.c.rrect(
+                rect(r.left + 6.0, r.top + 3.0, r.right - r.left - 12.0, r.bottom - r.top - 6.0),
+                12.0,
+                self.fg,
+                0.08,
+            )?;
         }
         let d = 34.0;
-        let o = rect(r.left + 8.0, (r.top + r.bottom - d) / 2.0, d, d);
+        let o = rect(r.left + 12.0, (r.top + r.bottom - d) / 2.0, d, d);
         let (bg, alpha, ink) = if on { (self.accent, 1.0, self.on) } else { (self.fg, 0.14, self.fg) };
         self.c.rrect(o, d / 2.0, bg, alpha)?;
         self.center(Font::Icon, glyph, o, ink)?;
@@ -541,7 +540,7 @@ impl State {
         match self.kind {
             Kind::Control => {
                 let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
-                PAD + 112.0 + share_row(&self.look) + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
+                PAD + 112.0 + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
             }
             Kind::Today => {
                 let usage = if self.look.ap.today_system { 130.0 } else { 0.0 };
@@ -557,7 +556,7 @@ impl State {
         self.month = (t.wYear as i32, t.wMonth as u32);
         if kind == Kind::Control {
             self.mic = Mic::open();
-            self.apps = sys::sessions(4);
+            self.listen();
         } else {
             let _ = self.load.sample();
         }
@@ -604,12 +603,48 @@ impl State {
         let (x, y) = self.local(l);
         self.hits.iter().rposition(|h| inside(&h.0, x, y))
     }
+    fn app(&self, id: u64) -> Option<&Session> {
+        self.apps.iter().find(|s| s.id == id)
+    }
+    /// Apps that were heard in the last moment; a stopped one leaves soon, a short pause does not flicker.
+    fn listen(&mut self) {
+        let now = Instant::now();
+        let all = sys::sessions(8);
+        for s in all.iter().filter(|s| s.audible()) {
+            self.heard.insert(s.id, now);
+        }
+        self.heard.retain(|_, t| now.duration_since(*t).as_millis() < 1500);
+        self.apps = all.into_iter().filter(|s| self.heard.contains_key(&s.id)).take(4).collect();
+    }
+    /// Turns the volume control under the pointer.
+    fn wheel(&mut self, x: f32, y: f32, notches: f32) {
+        let Some(a) = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1) else { return };
+        let step = notches * 0.04;
+        match a {
+            Act::Volume | Act::Mute => {
+                let v = self.st.vol.map_or(0.0, |v| v.0);
+                let v = (v + step).clamp(0.0, 1.0);
+                self.st.vol = Some((v, false));
+                self.tell(WM_SET_VOLUME, (v * 1000.0) as usize);
+            }
+            Act::AppVolume(i) | Act::AppMute(i) => {
+                if let Some(s) = self.app(i) {
+                    s.set(s.get().0 + step);
+                }
+            }
+            Act::Month(_) | Act::Today if self.kind == Kind::Today => {
+                self.run(Act::Month(if notches > 0.0 { -1 } else { 1 }));
+            }
+            _ => return,
+        }
+        self.dirty();
+    }
     fn slide(&mut self, a: Act, x: f32) {
         let Some(r) = self.hits.iter().find(|h| h.1 == a).map(|h| h.0) else { return };
         let v = ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
         match a {
             Act::AppVolume(i) => {
-                if let Some(s) = self.apps.get(i) {
+                if let Some(s) = self.app(i) {
                     s.set(v)
                 }
             }
@@ -679,11 +714,6 @@ impl State {
                 }
             }
             Act::Awake => self.tell(WM_AWAKE, 0),
-            Act::Share => {
-                if !ui::appearance::safe_mode() {
-                    let _ = ui::appearance::update(|a| a.in_screenshots = !a.in_screenshots);
-                }
-            }
             Act::Mode => {
                 if !ui::appearance::safe_mode() {
                     let _ = ui::appearance::update(|a| {
@@ -706,7 +736,7 @@ impl State {
                 }
             }
             Act::AppMute(i) => {
-                if let Some(s) = self.apps.get(i) {
+                if let Some(s) = self.app(i) {
                     s.toggle_mute()
                 }
             }
@@ -741,13 +771,14 @@ fn control(
 ) -> Result<()> {
     let half = (IN - 8.0) / 2.0;
     let mut y = PAD;
-    f.card(rect(PAD, y, IN, 112.0 + share_row(look)))?;
+    f.card(rect(PAD, y, IN, 112.0))?;
     let net = match st.net {
         Net::Offline => t("Offline"),
         Net::Wired => t("Connected"),
         Net::Wireless => "Wi-Fi",
     };
-    let cell = |i: usize| rect(PAD + (i % 2) as f32 * (half + 8.0), PAD + 4.0 + (i / 2) as f32 * 52.0, half, 52.0);
+    let cell =
+        |i: usize| rect(PAD + 4.0 + (i % 2) as f32 * (half + 4.0), PAD + 4.0 + (i / 2) as f32 * 52.0, half - 4.0, 52.0);
     f.toggle(
         cell(0),
         crate::net_glyph(st.net),
@@ -765,19 +796,7 @@ fn control(
         Some(false) => (true, t("On")),
     };
     f.toggle(cell(3), if muted { "\u{E720}" } else { "\u{EC54}" }, "Microphone", mstate, muted, Act::Mic)?;
-    if sharable(look) {
-        let on = look.ap.in_screenshots;
-        let state = if look.remote {
-            t("On, remote session")
-        } else if on {
-            t("Panels show up in captures")
-        } else {
-            t("Live glass hides from captures")
-        };
-        let r = rect(PAD, cell(4).top, IN, cell(4).bottom - cell(4).top);
-        f.toggle(r, "\u{E7F7}", "Visible when sharing", state, on, Act::Share)?;
-    }
-    y += 120.0 + share_row(look);
+    y += 120.0;
     let w4 = (IN - 24.0) / 4.0;
     let at = |i: usize, y: f32| rect(PAD + i as f32 * (w4 + 8.0), y, w4, 62.0);
     let mode = match look.ap.mode {
@@ -816,10 +835,10 @@ fn control(
             let (v, muted) = a.get();
             let r = y + 28.0 + i as f32 * 34.0;
             let g = rect(PAD + 10.0, r, 30.0, 30.0);
-            f.hit(g, Act::AppMute(i));
+            f.hit(g, Act::AppMute(a.id));
             f.center(Font::Icon, crate::volume_glyph(Some((v, muted))), g, f.fg)?;
             f.text(Font::Small, &a.name, rect(PAD + 46.0, r + 4.0, 108.0, 22.0))?;
-            f.slider(rect(PAD + 162.0, r + 2.0, IN - 182.0, 26.0), if muted { 0.0 } else { v }, Act::AppVolume(i))?;
+            f.slider(rect(PAD + 162.0, r + 2.0, IN - 182.0, 26.0), if muted { 0.0 } else { v }, Act::AppVolume(a.id))?;
         }
         y += h + 8.0;
     }
@@ -951,11 +970,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         m.send(Cmd::Refresh);
                     }
                 }
+                s.ticks += 1;
                 if s.kind == Kind::Today {
-                    s.usage = s.load.sample().or(s.usage);
+                    // CPU load is measured over a second.
+                    if s.ticks % 3 == 0 {
+                        s.usage = s.load.sample().or(s.usage);
+                    }
                 } else if s.drag.is_none() {
                     let before = s.height();
-                    s.apps = sys::sessions(4);
+                    s.listen();
                     if s.height() != before {
                         s.place();
                     }
@@ -1013,11 +1036,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_MOUSEWHEEL => {
-            let d = (w.0 >> 16) as i16 as i32;
+            // Touchpads send fractions of a notch.
+            let d = (w.0 >> 16) as i16 as f32 / 120.0;
             with(|s| {
-                if s.kind == Kind::Today {
-                    s.run(Act::Month(if d > 0 { -1 } else { 1 }));
+                let mut p = POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: (l.0 >> 16 & 0xFFFF) as i16 as i32 };
+                // SAFETY: own window.
+                unsafe {
+                    let _ = ScreenToClient(h, &mut p);
                 }
+                let (x, y) = s.local(LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF)));
+                s.wheel(x, y, d);
             });
         }
         // SAFETY: forwarding.

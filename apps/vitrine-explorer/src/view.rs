@@ -60,6 +60,10 @@ pub enum Hot {
     /// Breadcrumb bar of the inactive pane.
     OtherUp,
     Sheet(crate::compare::Button),
+    NewFolder,
+    More,
+    /// Switches the search field between this folder and everywhere.
+    Scope,
     Compare,
     Address,
     Filter,
@@ -122,6 +126,8 @@ pub struct Ui {
     crumbs: Vec<(f32, f32, PathBuf)>,
     /// Click targets recorded while painting; later ones lie on top.
     hits: Vec<(D2D_RECT_F, Hot)>,
+    /// Where the text field being edited was drawn, and its text slot.
+    pub field_at: std::cell::Cell<Option<(D2D_RECT_F, u64)>>,
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -157,6 +163,7 @@ impl Ui {
             spring: Spring::new(0.0, 22.0),
             crumbs: vec![],
             hits: vec![],
+            field_at: Default::default(),
         };
         me.place();
         Ok(me)
@@ -307,6 +314,12 @@ impl Ui {
         (l, t)
     }
     /// Whether a client x lies in the name column of the list.
+    /// Byte index under the pointer in the field being edited.
+    pub fn caret_at(&mut self, e: &ui::edit::Edit, x: i32) -> Option<usize> {
+        let (r, slot) = self.field_at.get()?;
+        let x = self.local(x, 0).0;
+        ui::caret_at(&mut self.text, slot, e, r, x).ok()
+    }
     pub fn on_name(&self, s: &Win, x: i32) -> bool {
         let (left, _, g) = self.area(s.mode, s.preview, s.tabs.len());
         self.local(x, 0).0 < left + columns(g.w)[1]
@@ -378,7 +391,7 @@ impl Ui {
             }
             for (i, p) in self.data.places.iter().enumerate().filter(|p| p.1.section == s) {
                 out.push((Row::Place(i), y));
-                y += if p.space.is_some() { ROW + 8.0 } else { ROW };
+                y += if p.space.is_some() { ROW + 22.0 } else { ROW };
             }
         }
         if tags > 0 {
@@ -843,6 +856,9 @@ fn draw_side(
                     if let Some((free, total)) = p.space {
                         let k = 1.0 - free as f32 / total as f32;
                         bar(c, rect(46.0, y + 28.0, w - 72.0, 3.0), k, ink)?;
+                        let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+                        let s = format!("{:.0}%  ·  {:.0} / {:.0} GB", k * 100.0, gb(total - free), gb(total));
+                        c.label(slot + 140, Font::Small, &s, rect(46.0, y + 33.0, w - 72.0, 16.0), ink.dim)?;
                     }
                 }
                 Row::Tag(t) => {
@@ -897,6 +913,9 @@ fn toolbar(
     capsule(c, modes, 96.0)?;
     capsule(c, modes + 108.0, 84.0)?;
     capsule(c, filter, 186.0)?;
+    let acts = modes - 76.0;
+    let real = !crate::places::is_overview(&t.path) && !crate::places::is_search(&t.path);
+    capsule(c, acts, 64.0)?;
     let split = win.ui.split.is_some();
     let buttons = [
         (toggle, "sidebar", true, Hot::Sidebar, false),
@@ -907,6 +926,8 @@ fn toolbar(
         (modes + 64.0, "columns", !split, Hot::Mode(Mode::Columns), win.mode == Mode::Columns && !split),
         (modes + 114.0, "split", true, Hot::Split, split),
         (modes + 148.0, "\u{E946}", true, Hot::Preview, win.preview),
+        (acts, "\u{E8F4}", real, Hot::NewFolder, false),
+        (acts + 32.0, "\u{E712}", real, Hot::More, false),
     ];
     for (i, (x, glyph, on, id, sel)) in buttons.into_iter().enumerate() {
         let r = rect(x + 2.0, cy + 2.0, 28.0, 28.0);
@@ -938,26 +959,42 @@ fn toolbar(
         c.label(1500 + i as u64, Font::Icon, glyph, rect(x + 16.0 - gw / 2.0, cy, 32.0, 32.0), col)?;
     }
     let tx = start + 80.0;
-    let room = (modes - tx - 16.0).max(30.0);
+    let room = (modes - 76.0 - tx - 16.0).max(30.0);
     if win.field == Field::Address {
         c.rrect(rect(tx - 4.0, cy, room, 32.0), 10.0, ink.control, 1.0)?;
         let r = rect(tx + 8.0, cy + 2.0, room - 24.0, 28.0);
         hits.push((rect(tx - 4.0, cy, room, 32.0), Hot::Field));
+        win.ui.field_at.set(Some((r, 1600)));
         ui::field(c, 1600, &win.edit, r, ink.fg, ink.accent)?;
     } else {
         let title = t.title();
         c.label(1601, Font::Heading, &title, rect(tx, 0.0, room, BAR), ink.fg)?;
     }
     c.label(1700, Font::Icon, "\u{E721}", rect(filter + 12.0, cy, 24.0, 32.0), ink.dim)?;
-    let fi = rect(filter + 36.0, cy + 2.0, 140.0, 28.0);
+    let fi = rect(filter + 36.0, cy + 2.0, 112.0, 28.0);
+    // Scope: this folder or everywhere.
+    let sr = rect(filter + 152.0, cy + 2.0, 30.0, 28.0);
+    if win.everywhere {
+        c.rrect(sr, 14.0, ink.accent, 1.0)?;
+    } else if *hot == Hot::Scope {
+        c.rrect(sr, 14.0, ink.fg, 0.07)?;
+    }
+    let scol = if win.everywhere { ink.on_accent } else { ink.dim };
+    c.label(1703, Font::Icon, "\u{E7F4}", rect(sr.left + 8.0, cy, 20.0, 32.0), scol)?;
     if win.field == Field::Filter {
-        hits.push((rect(filter, cy, 186.0, 32.0), Hot::Field));
+        hits.push((rect(filter, cy, 150.0, 32.0), Hot::Field));
+        win.ui.field_at.set(Some((fi, 1701)));
         ui::field(c, 1701, &win.edit, fi, ink.fg, ink.accent)?;
     } else {
-        hits.push((rect(filter, cy, 186.0, 32.0), Hot::Filter));
-        let f = if t.view.filter.is_empty() { tr("Filter") } else { &t.view.filter };
+        hits.push((rect(filter, cy, 150.0, 32.0), Hot::Filter));
+        let f = match (win.everywhere, t.view.filter.is_empty()) {
+            (true, _) => tr("Search everywhere"),
+            (_, true) => tr("Filter"),
+            _ => &t.view.filter,
+        };
         c.label(1702, Font::Body, f, fi, ink.dim)?;
     }
+    hits.push((sr, Hot::Scope));
     Ok(())
 }
 
@@ -1121,6 +1158,7 @@ fn list(c: &mut Canvas, win: &Win, ink: &Ink, hot: &Hot, l: &List) -> Result<()>
             (Some(e), ..) => e.as_str(),
             (_, true, _) => tr("Loading…"),
             (_, _, false) => tr("No matching items"),
+            _ if crate::places::is_search(&t.path) => tr("No results"),
             _ => tr("This folder is empty"),
         };
         let slot = l.slot - 190;
@@ -1177,6 +1215,7 @@ fn entry(
         }
         let nr = rect(x + 6.0, y + 98.0, g.cell_w - 12.0, 22.0);
         if editing {
+            win.ui.field_at.set(Some((nr, 1650)));
             return ui::field_box(c, 1650, &win.edit, nr, ink.bg, ink.fg, ink.accent);
         }
         let room = nr.right - nr.left;
@@ -1219,6 +1258,7 @@ fn entry(
     let end = if l.mode == Mode::List { cols[1] } else { g.cell_w - 12.0 };
     let nr = rect(x + 52.0, y, (end - 62.0).max(20.0), g.cell_h);
     if editing {
+        win.ui.field_at.set(Some((nr, 1650)));
         return ui::field_box(c, 1650, &win.edit, nr, ink.bg, ink.fg, ink.accent);
     }
     c.label(slot, Font::Body, name, nr, col)?;
@@ -1228,7 +1268,12 @@ fn entry(
     if l.mode == Mode::List {
         let sub = if on { on_sel } else { ink.dim };
         let size = if e.is_dir() { "--".into() } else { human_size(e.size) };
-        for (n, v) in [local_time(e.modified), kind(e), size].into_iter().enumerate() {
+        let what = if crate::places::is_search(&t.path) {
+            t.path_at(i).and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default()
+        } else {
+            kind(e)
+        };
+        for (n, v) in [local_time(e.modified), what, size].into_iter().enumerate() {
             let (a, b) = (cols[n + 1], if n < 2 { cols[n + 2] } else { g.w });
             if b - a >= 40.0 {
                 let r = rect(x + a + 4.0, y, b - a - 18.0, g.cell_h);
@@ -1443,7 +1488,9 @@ fn status(
         return Ok(());
     }
     let mut parts = vec![(tr("Overview").to_string(), PathBuf::from(places::OVERVIEW))];
-    parts.extend(file_system::crumbs(&t.path));
+    if !places::is_search(&t.path) {
+        parts.extend(file_system::crumbs(&t.path));
+    }
     let mut widths = vec![];
     for (i, p) in parts.iter().enumerate() {
         widths.push(c.measure(1610 + i as u64, Font::Small, &p.0)?.min(160.0));

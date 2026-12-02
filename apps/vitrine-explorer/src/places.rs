@@ -69,6 +69,12 @@ fn place(label: &str, path: impl Into<PathBuf>, kind: Kind, section: Section) ->
     Place { label: label.into(), path: path.into(), kind, section, space: None, file_system: String::new() }
 }
 
+/// Results of a search everywhere live under this pseudo path.
+pub const SEARCH: &str = "::search::";
+pub fn is_search(p: &Path) -> bool {
+    p.to_string_lossy().starts_with(SEARCH)
+}
+
 pub fn gather() -> Data {
     let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return Data::default() };
     let mut v = vec![place(t("Overview"), OVERVIEW, Kind::Overview, Section::Top)];
@@ -229,11 +235,13 @@ pub struct Layout {
     pub ratio: f32,
     /// Names of collapsed sidebar sections.
     pub collapsed: BTreeSet<String>,
+    /// Sort order chosen per folder (lower-case path): column and descending.
+    pub sorts: std::collections::BTreeMap<String, (u8, bool)>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { sidebar: true, width: 216.0, ratio: 0.5, collapsed: BTreeSet::new() }
+        Self { sidebar: true, width: 216.0, ratio: 0.5, collapsed: BTreeSet::new(), sorts: Default::default() }
     }
 }
 

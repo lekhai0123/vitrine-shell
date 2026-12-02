@@ -439,6 +439,10 @@ fn logo_menu(h: HWND) {
         (0, ""),
         (7, "Quit Vitrine (restore native shell only)"),
     ];
+    let look = Look::current();
+    // Live glass hides from captures; this makes it visible to whoever watches the screen.
+    let share =
+        (!look.plain && look.ap.preset.params().backend == theme::Backend::Dda).then_some(look.ap.in_screenshots);
     // SAFETY: menu destroyed; owner is our window.
     let id = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
@@ -446,6 +450,17 @@ fn logo_menu(h: HWND) {
             let w = wide(t(s));
             let f = if id == 0 { MF_SEPARATOR } else { MF_STRING };
             let _ = AppendMenuW(m, f, id, PCWSTR(w.as_ptr()));
+            if id == 1
+                && let Some(on) = share
+            {
+                let w = wide(t(if look.remote {
+                    "Visible when sharing (on for Remote Desktop)"
+                } else {
+                    "Visible when sharing"
+                }));
+                let f = if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(m, f, 12, PCWSTR(w.as_ptr()));
+            }
         }
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
@@ -466,6 +481,9 @@ fn logo_menu(h: HWND) {
             let _ = windows::Win32::System::Shutdown::LockWorkStation();
         },
         7 => ui::appearance::launch("vitrine.exe", &["--quit"]),
+        12 if !ui::appearance::safe_mode() => {
+            let _ = ui::appearance::update(|a| a.in_screenshots = !a.in_screenshots);
+        }
         // SAFETY: documented call; allows wake timers and asks applications first.
         8 => unsafe {
             let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);

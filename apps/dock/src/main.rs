@@ -73,6 +73,8 @@ struct Config {
 }
 
 struct Dock {
+    /// When a preview last opened: the next one follows without the full wait.
+    previewed: Option<f64>,
     /// Draws everything and lets input through.
     hwnd: HWND,
     /// Receives the input: invisible, only as large as the dock currently is. A window region on the
@@ -633,9 +635,16 @@ impl Dock {
                         fg
                     };
                     let a = if *active || *attention { 1.0 } else { 0.75 };
-                    let ring = rect(dot.left - 1.0, dot.top - 1.0, 6.5, 6.5);
-                    c.rrect(ring, 3.25, halo, 0.45)?;
-                    c.rrect(*dot, 2.25, col, a)?;
+                    // One dot per window, up to three, like a stack seen from the side.
+                    let n = (*wins).min(3);
+                    let along = matches!(edge, Edge::Bottom);
+                    for k in 0..n {
+                        let off = (k as f32 - (n - 1) as f32 / 2.0) * 7.0;
+                        let (dx, dy) = if along { (off, 0.0) } else { (0.0, off) };
+                        let d = rect(dot.left + dx, dot.top + dy, 4.5, 4.5);
+                        c.rrect(rect(d.left - 1.0, d.top - 1.0, 6.5, 6.5), 3.25, halo, 0.45)?;
+                        c.rrect(d, 2.25, col, a)?;
+                    }
                 }
                 if *hover && show_label && !name.is_empty() {
                     let l = c.text.layout(900, Font::Body, name, 400.0, 26.0)?;
@@ -902,7 +911,8 @@ impl Dock {
             }
             // SAFETY: own window.
             unsafe {
-                let _ = SetTimer(Some(self.hwnd), T_HOVER, 450, None);
+                let quick = self.previewed.is_some_and(|t| qpc() - t < 1.5);
+                let _ = SetTimer(Some(self.hwnd), T_HOVER, if quick { 60 } else { 280 }, None);
             }
         }
         self.dirty();
@@ -920,6 +930,16 @@ impl Dock {
             let _ = KillTimer(Some(self.hwnd), T_LEAVE);
             let _ = TrackMouseEvent(&mut t);
         }
+    }
+
+    /// Whether the pointer is on the way from item `i` to its open preview.
+    fn on_way(&self, i: usize, p: POINT) -> bool {
+        let Some(r) = self.preview.as_ref().filter(|v| v.visible()).map(Preview::rect) else { return false };
+        let a = self.anchor(i, 0.0);
+        let pad = (40.0 * self.scale) as i32;
+        let (l, t) = (r.left.min(a.x) - pad, r.top.min(a.y) - pad);
+        let (rr, b) = (r.right.max(a.x) + pad, r.bottom.max(a.y) + pad);
+        (l..rr).contains(&p.x) && (t..b).contains(&p.y)
     }
 
     fn anchor(&self, i: usize, above: f32) -> POINT {
@@ -999,7 +1019,7 @@ impl Dock {
     /// Pins an entry of the applications folder.
     fn pin_app(&mut self, name: &str, target: &str) {
         let Some(id) = target.strip_prefix("shell:AppsFolder\\") else { return };
-        let id = track::AppId { aumid: id.into(), exe: String::new() };
+        let id = track::app_id(id, target);
         if self.pins.iter().any(|p| p.target.eq_ignore_ascii_case(target) || p.id.same(&id)) {
             return;
         }
@@ -1305,6 +1325,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         }
                         if let Some(v) = &d.preview {
                             v.show(h, &wins, p, e, &d.look, d.scale);
+                            d.previewed = Some(qpc());
                         }
                         d.dirty();
                     }
@@ -1316,8 +1337,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = GetCursorPos(&mut p);
                         WindowFromPoint(p)
                     };
-                    let kept = over == d.sensor || d.preview.as_ref().is_some_and(|v| v.visible() && v.owns(over));
-                    if !kept && d.inside && d.press.is_none() {
+                    let kept = over == d.sensor
+                        || d.preview.as_ref().is_some_and(|v| v.visible() && v.owns(over))
+                        || stack::is_open();
+                    // Between the icon and its preview, on any path: look again shortly instead of leaving.
+                    let near = d.hover.is_some_and(|i| d.on_way(i, p));
+                    if near && !kept && d.inside {
+                        // SAFETY: own window.
+                        unsafe {
+                            let _ = SetTimer(Some(h), T_LEAVE, 60, None);
+                        }
+                    } else if !kept && d.inside && d.press.is_none() {
                         d.leave();
                     }
                 }
@@ -1666,7 +1696,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let cfg: Config =
             std::fs::read(dir.join("dock.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let first = cfg.pins.is_none();
-        let pins = cfg.pins.unwrap_or_else(track::import_pins);
+        let mut pins = cfg.pins.unwrap_or_else(track::import_pins);
+        // Pins made before programs were looked up: windows of e.g. VS Code carry no app ID, only their program.
+        for p in pins.iter_mut().filter(|p| p.id.exe.is_empty()) {
+            if let Some(id) = p.target.strip_prefix("shell:AppsFolder\\") {
+                p.id = track::app_id(id, &p.target);
+            }
+        }
         let folders = cfg.folders.unwrap_or_else(track::default_folders);
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {
@@ -1721,6 +1757,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             icon_rx,
             bitmaps: HashMap::new(),
             preview: None,
+            previewed: None,
             cursor: 0.0,
             hover: None,
             inside: false,

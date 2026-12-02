@@ -122,6 +122,8 @@ struct Job {
     generation: u64,
     text: String,
     t0: f64,
+    /// Files and folders only, and more of them: a search from the file manager.
+    files: bool,
 }
 
 struct Shared {
@@ -141,6 +143,8 @@ struct Shared {
 
 const MAX_DELTA: usize = 20_000;
 const RESULTS: usize = 40;
+/// For the file manager, which shows a whole list.
+const FILES: usize = 300;
 
 pub struct Engine {
     s: Arc<Shared>,
@@ -195,9 +199,20 @@ impl Engine {
     pub fn query(&self, text: &str) -> u64 {
         let generation = self.s.generation.fetch_add(1, AcqRel) + 1;
         let t0 = qpc();
-        self.s.local.put(Job { generation, text: text.into(), t0 });
+        self.s.local.put(Job { generation, text: text.into(), t0, files: false });
         if self.s.cfg.use_windows_search {
-            self.s.system.put(Job { generation, text: text.into(), t0 });
+            self.s.system.put(Job { generation, text: text.into(), t0, files: false });
+        }
+        generation
+    }
+
+    /// Like `query`, for files and folders only: other kinds are left out before the best are taken.
+    pub fn query_files(&self, text: &str) -> u64 {
+        let generation = self.s.generation.fetch_add(1, AcqRel) + 1;
+        let t0 = qpc();
+        self.s.local.put(Job { generation, text: text.into(), t0, files: true });
+        if self.s.cfg.use_windows_search {
+            self.s.system.put(Job { generation, text: text.into(), t0, files: true });
         }
         generation
     }
@@ -322,7 +337,8 @@ fn local(s: &Shared, cb: &Callback) {
         let cancelled = || s.generation.load(Acquire) != j.generation;
         let q = Query::new(&j.text);
         let mut hits = vec![];
-        if !q.is_empty() {
+        let n = if j.files { FILES } else { RESULTS };
+        if !q.is_empty() && !j.files {
             if let Some(v) = calc::eval(&j.text) {
                 let r = calc::format(v);
                 hits.push(Hit {
@@ -362,9 +378,11 @@ fn local(s: &Shared, cb: &Callback) {
                     });
                 }
             }
+        }
+        if !q.is_empty() {
             let idx = s.index.read().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(i) = idx {
-                for m in i.search(&q, RESULTS * 4, &cancelled) {
+                for m in i.search(&q, n * 4, &cancelled) {
                     hits.push(sources::file_hit(&i.path(m.id).to_string_lossy(), m.score));
                 }
             }
@@ -374,7 +392,7 @@ fn local(s: &Shared, cb: &Callback) {
                 }
             }
         }
-        let hits = settle(s, hits, RESULTS, &cancelled);
+        let hits = settle(s, hits, n, &cancelled);
         if !cancelled() {
             cb(Reply { generation: j.generation, part: Part::Local, hits, latency_ms: ms_since(j.t0) });
         }
@@ -409,7 +427,7 @@ fn system(s: &Shared, cb: &Callback) {
                 }
             }
         }
-        let hits = settle(s, hits, RESULTS, &cancelled);
+        let hits = settle(s, hits, if j.files { FILES } else { RESULTS }, &cancelled);
         if !cancelled() {
             cb(Reply { generation: j.generation, part: Part::System, hits, latency_ms: ms_since(j.t0) });
         }

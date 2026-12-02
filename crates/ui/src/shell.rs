@@ -49,6 +49,12 @@ pub fn run(action: Action, target: String) {
     });
 }
 
+/// Program an entry of the apps folder starts, if it is a file.
+pub fn program_of(target: &str) -> Option<String> {
+    let p = program(&HSTRING::from(target))?;
+    std::path::Path::new(&p).is_file().then_some(p)
+}
+
 /// File an entry of the apps folder starts.
 fn program(t: &HSTRING) -> Option<String> {
     // SAFETY: COM on this thread; shell strings freed once.
