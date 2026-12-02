@@ -112,19 +112,107 @@ fn needs_effects(a: &Appearance) -> Option<&'static str> {
     (a.preset == Preset::NoEffects).then_some("Quality is off")
 }
 
-/// Our shortcut in the user's Startup folder; no registry entry is made.
+/// Our shortcut in the user's Startup folder, the fallback; no registry entry is made.
 pub fn startup_link() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
         .join("Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Vitrine.lnk")
 }
+/// Name of the sign-in task, one per user.
+fn task_name() -> String {
+    format!("Vitrine ({})", std::env::var("USERNAME").unwrap_or_default())
+}
+
+/// The sign-in task: it runs as soon as the desktop is there, while Windows holds back the Startup folder for
+/// a while after sign-in. Runs as the user, without administrator rights.
+fn task(on: bool, exe: &std::path::Path) -> Result<()> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::TaskScheduler::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::core::BSTR;
+    // SAFETY: COM on the UI thread; every string is a BSTR that lives for its call.
+    unsafe {
+        let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        let none = VARIANT::default();
+        s.Connect(&none, &none, &none, &none)?;
+        let root = s.GetFolder(&BSTR::from("\\"))?;
+        let name = BSTR::from(task_name());
+        if !on {
+            return root.DeleteTask(&name, 0);
+        }
+        let def = s.NewTask(0)?;
+        def.RegistrationInfo()?
+            .SetDescription(&BSTR::from("Starts Vitrine at sign-in. Turn it off in Vitrine Settings."))?;
+        let p = def.Principal()?;
+        p.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
+        p.SetRunLevel(TASK_RUNLEVEL_LUA)?;
+        let st = def.Settings()?;
+        st.SetDisallowStartIfOnBatteries(false.into())?;
+        st.SetStopIfGoingOnBatteries(false.into())?;
+        st.SetExecutionTimeLimit(&BSTR::from("PT0S"))?;
+        st.SetMultipleInstances(TASK_INSTANCES_IGNORE_NEW)?;
+        let who = format!(
+            "{}\\{}",
+            std::env::var("USERDOMAIN").unwrap_or_default(),
+            std::env::var("USERNAME").unwrap_or_default()
+        );
+        let t: ILogonTrigger = def.Triggers()?.Create(TASK_TRIGGER_LOGON)?.cast()?;
+        t.SetUserId(&BSTR::from(who))?;
+        let a: IExecAction = def.Actions()?.Create(TASK_ACTION_EXEC)?.cast()?;
+        a.SetPath(&BSTR::from(exe.to_string_lossy().as_ref()))?;
+        if let Some(d) = exe.parent() {
+            a.SetWorkingDirectory(&BSTR::from(d.to_string_lossy().as_ref()))?;
+        }
+        root.RegisterTaskDefinition(
+            &name,
+            &def,
+            TASK_CREATE_OR_UPDATE.0,
+            &none,
+            &none,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            &none,
+        )?;
+        Ok(())
+    }
+}
+
+/// Whether Vitrine starts at sign-in, by task or by shortcut.
+pub fn starts_with_windows() -> bool {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::TaskScheduler::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::core::BSTR;
+    if startup_link().exists() {
+        return true;
+    }
+    // SAFETY: as in `task`.
+    unsafe {
+        (|| -> Result<bool> {
+            let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let none = VARIANT::default();
+            s.Connect(&none, &none, &none, &none)?;
+            Ok(s.GetFolder(&BSTR::from("\\"))?.GetTask(&BSTR::from(task_name())).is_ok())
+        })()
+        .unwrap_or(false)
+    }
+}
+
 fn set_startup(on: bool) {
     let link = startup_link();
-    if !on {
-        let _ = std::fs::remove_file(link);
-        return;
-    }
     let Ok(me) = std::env::current_exe() else { return };
     let exe = me.with_file_name("vitrine.exe");
+    if !on {
+        let _ = std::fs::remove_file(link);
+        let _ = task(false, &exe);
+        return;
+    }
+    // Only one of the two, or Vitrine would start twice.
+    match task(true, &exe) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(link);
+            return;
+        }
+        Err(e) => platform_windows::log::write(&format!("sign-in task not possible ({e}), using the Startup folder")),
+    }
     // SAFETY: COM on the UI thread; strings live for the calls.
     unsafe {
         use windows::Win32::System::Com::*;
@@ -444,9 +532,9 @@ pub fn pages() -> Vec<Page> {
                     vec![
                         row(
                             "Start with Windows",
-                            "A shortcut in your Startup folder",
+                            "Starts right after sign-in",
                             Kind::Toggle,
-                            |_| startup_link().exists() as u8 as f32,
+                            |_| starts_with_windows() as u8 as f32,
                             |_, v| set_startup(v > 0.5),
                         ),
                         act("Vitrine", "Menu bar, Dock and Search", "Start", |_, _| {

@@ -1590,7 +1590,7 @@ fn tagged(h: HWND, x: i32, y: i32, items: &[PathBuf]) {
             let w = wide(&p.to_string_lossy().replace('&', "&&"));
             let _ = AppendMenuW(m, MF_STRING, i + 1, PCWSTR(w.as_ptr()));
         }
-        let r = TrackPopupMenuEx(m, TPM_RETURNCMD.0, x, y, h, None);
+        let r = ui::menu::track(h, m, x, y);
         let _ = DestroyMenu(m);
         r.0 as usize
     };
@@ -1646,7 +1646,11 @@ fn run_modal(h: HWND) {
             menu.prepend(&own);
             let menu = Rc::new(menu);
             MENU.set(Some(menu.clone()));
-            let id = menu.track(h, x, y);
+            // Drawn like the rest of Vitrine; the shell's items and their actions are unchanged.
+            let id = match ui::menu::from_hmenu(menu.handle(), &|s| menu.init(s)) {
+                Some(e) => ui::menu::popup(h, POINT { x, y }, e).filter(|v| *v > 0),
+                None => menu.track(h, x, y),
+            };
             MENU.set(None);
             let Some(id) = id else { return };
             if id >= transfer::OWN {

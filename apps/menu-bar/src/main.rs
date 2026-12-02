@@ -48,6 +48,8 @@ enum Hot {
     Clock,
     /// Narrow strip at the very end: show desktop.
     Desktop,
+    /// Shows the hidden Windows taskbar for its notification area.
+    Tray,
 }
 
 pub struct Bar {
@@ -239,6 +241,8 @@ impl Bar {
         let vol = self.audio.as_ref().and_then(Audio::get);
         let (net, load, time) = (self.net, self.load_text.clone(), clock(self.look.ap.bar_seconds));
         let (bat, awake) = (sys::battery(), self.awake);
+        // Only while the Windows taskbar is hidden; then its tray icons are reached from here.
+        let tray = self.look.ap.replace_taskbar && !ui::appearance::safe_mode();
         let (text, accent) = (&mut self.text, self.look.accent);
         let mut hits = vec![];
         self.panel.render(|dc| {
@@ -296,6 +300,11 @@ impl Bar {
             if awake {
                 left -= 30.0;
                 c.label(10, Font::Icon, "\u{E7E8}", rect(left, 0.0, 24.0, HEIGHT), fg)?;
+            }
+            if tray {
+                left -= 34.0;
+                mark(&c, left - 2.0, left + 28.0, Hot::Tray)?;
+                c.label(11, Font::Icon, "\u{E70E}", rect(left + 6.0, 0.0, 24.0, HEIGHT), fg)?;
             }
             x = left - 46.0;
             mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
@@ -465,7 +474,7 @@ fn logo_menu(h: HWND) {
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
         let _ = SetForegroundWindow(h);
-        let id = TrackPopupMenuEx(m, TPM_RETURNCMD.0, r.left + 8, r.bottom, h, None);
+        let id = ui::menu::track(h, m, r.left + 8, r.bottom);
         let _ = DestroyMenu(m);
         id.0
     };
@@ -494,17 +503,13 @@ fn logo_menu(h: HWND) {
                 10 => ("/r", "Restart this computer now? Unsaved work may be lost."),
                 _ => ("/s", "Shut down this computer now? Unsaved work may be lost."),
             };
-            let what = wide(t(what));
-            // SAFETY: modal box owned by the bar.
-            let ok = unsafe {
-                MessageBoxW(
-                    Some(h),
-                    PCWSTR(what.as_ptr()),
-                    w!("Vitrine"),
-                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
-                )
+            let title = match arg {
+                "/l" => t("Sign out…"),
+                "/r" => t("Restart…"),
+                _ => t("Shut down…"),
             };
-            if ok == IDOK {
+            let ok = ui::menu::ask(h, title.trim_end_matches('…'), t(what), title.trim_end_matches('…'), t("Cancel"));
+            if ok {
                 let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
                 let mut c = std::process::Command::new(format!("{root}\\System32\\shutdown.exe"));
                 c.arg(arg);
@@ -616,6 +621,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     with(|b| b.flyout(Kind::Control));
                 }
                 Some(Hot::Desktop) => ui::actions::show_desktop(),
+                Some(Hot::Tray) => {
+                    if let Some(d) = ui::appearance::find("VitrineDock") {
+                        // SAFETY: posting to another window only fails if it is gone. WM_APP + 21 is the dock's WM_TRAY.
+                        unsafe {
+                            let _ = PostMessageW(Some(d), WM_APP + 21, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
                 Some(Hot::Clock) => {
                     with(|b| b.flyout(Kind::Today));
                 }

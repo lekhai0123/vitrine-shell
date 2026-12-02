@@ -775,12 +775,14 @@ fn menu(h: HWND) {
     let all = pages();
     let row = &all[id.0].groups[id.1].rows[id.2];
     if let Kind::Button(_) = row.kind {
-        let ask = wide(t("Set every Vitrine setting back to its default?"));
-        // SAFETY: modal box owned by our window.
-        let ok = unsafe {
-            MessageBoxW(Some(h), PCWSTR(ask.as_ptr()), w!("Vitrine"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)
-        };
-        if ok == IDOK {
+        let ok = ui::menu::ask(
+            h,
+            "Vitrine",
+            t("Set every Vitrine setting back to its default?"),
+            t("Reset…").trim_end_matches('…'),
+            t("Cancel"),
+        );
+        if ok {
             with(|a| a.change(id, 1.0, true));
         }
         return;
@@ -797,7 +799,7 @@ fn menu(h: HWND) {
         }
         let mut p = p;
         let _ = ClientToScreen(h, &mut p);
-        let r = TrackPopupMenuEx(m, TPM_RETURNCMD.0, p.x, p.y, h, None);
+        let r = ui::menu::track(h, m, p.x, p.y);
         let _ = DestroyMenu(m);
         r.0 as usize
     };

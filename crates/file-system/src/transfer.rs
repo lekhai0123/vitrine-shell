@@ -197,6 +197,14 @@ impl Menu {
         }
     }
 
+    pub fn handle(&self) -> HMENU {
+        self.hmenu
+    }
+    /// Lets the shell fill a submenu before it is read (Send to, New).
+    pub fn init(&self, sub: HMENU) {
+        let _ = self.message(WM_INITMENUPOPUP, WPARAM(sub.0 as usize), LPARAM(0));
+    }
+
     /// Modal. Returns the chosen command id.
     pub fn track(&self, hwnd: HWND, x: i32, y: i32) -> Option<u32> {
         // SAFETY: owner window belongs to this thread.

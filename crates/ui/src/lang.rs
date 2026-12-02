@@ -374,7 +374,7 @@ const VI: &[(&str, &str)] = &[
     ("General", "Chung"),
     ("Startup", "Khởi động"),
     ("Start with Windows", "Chạy cùng Windows"),
-    ("A shortcut in your Startup folder", "Một lối tắt trong thư mục Startup"),
+    ("Starts right after sign-in", "Mở ngay sau khi đăng nhập"),
     ("Menu bar, Dock and Search", "Thanh menu, Dock và Tìm kiếm"),
     ("Start", "Chạy"),
     ("Stop everything", "Dừng tất cả"),
@@ -414,6 +414,7 @@ const VI: &[(&str, &str)] = &[
     ("Update both", "Cập nhật cả hai"),
     ("Copy", "Chép"),
     ("Close", "Đóng"),
+    ("Cancel", "Hủy"),
 ];
 
 #[cfg(test)]

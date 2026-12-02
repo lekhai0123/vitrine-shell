@@ -1027,7 +1027,7 @@ fn menu(h: HWND, what: Option<What>) {
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
-        let r = TrackPopupMenuEx(m, TPM_RETURNCMD.0, p.x, p.y, h, None);
+        let r = ui::menu::track(h, m, p.x, p.y);
         let _ = DestroyMenu(m);
         r.0 as usize
     };
@@ -1091,19 +1091,16 @@ fn menu(h: HWND, what: Option<What>) {
         }
         (RESET, _) => {
             with(|a| a.armed = false);
-            let ask = wide(t("Sort all apps by name again and dissolve all groups?"));
-            // SAFETY: modal box owned by our window.
-            let ok = unsafe {
-                MessageBoxW(
-                    Some(h),
-                    PCWSTR(ask.as_ptr()),
-                    w!("Launchpad"),
-                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
-                )
-            };
+            let ok = ui::menu::ask(
+                h,
+                "Launchpad",
+                t("Sort all apps by name again and dissolve all groups?"),
+                t("Reset the arrangement…").trim_end_matches('…'),
+                t("Cancel"),
+            );
             with(|a| {
                 a.armed = true;
-                if ok == IDOK {
+                if ok {
                     a.store.items.clear();
                     a.store.merge(&a.apps, &admin_tools());
                     a.page = 0;

@@ -58,6 +58,10 @@ const T_HOVER: usize = 2;
 const T_LEAVE: usize = 3;
 const T_VISIBLE: usize = 4;
 const T_SNIP: usize = 5;
+/// Watches the taskbar shown for its notification area.
+const T_TRAY: usize = 9;
+/// From the menu bar: show the taskbar for its notification area.
+pub const WM_TRAY: u32 = WM_APP + 21;
 /// Thickness of the strip that reveals a hidden dock, physical pixels.
 const STRIP: i32 = 3;
 /// Transparent border for the shadow.
@@ -73,6 +77,9 @@ struct Config {
 }
 
 struct Dock {
+    /// The taskbar is shown for a moment for its notification area.
+    peeking: Option<std::time::Instant>,
+    tray_seen: std::time::Instant,
     /// When a preview last opened: the next one follows without the full wait.
     previewed: Option<f64>,
     /// Draws everything and lets input through.
@@ -1160,7 +1167,7 @@ fn menu(h: HWND, i: Option<usize>) {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(h);
-        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, p.x, p.y, h, None);
+        let r = ui::menu::track(h, m, p.x, p.y);
         let _ = DestroyMenu(m);
         r.0 as usize
     };
@@ -1272,7 +1279,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     return;
                 }
-                if e == EVENT_OBJECT_SHOW && d.replaced && taskbar::tray() == Some(src) {
+                if e == EVENT_OBJECT_SHOW && d.replaced && d.peeking.is_none() && taskbar::tray() == Some(src) {
                     taskbar::conceal(src);
                     return;
                 }
@@ -1285,6 +1292,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 // SAFETY: own window; restarting the timer debounces event bursts.
                 unsafe {
                     let _ = SetTimer(Some(h), T_REFRESH, 60, None);
+                }
+            });
+        }
+        WM_TIMER if w.0 == T_TRAY => {
+            with(|d| {
+                let Some(t0) = d.peeking else { return };
+                if taskbar::in_use() {
+                    d.tray_seen = std::time::Instant::now();
+                }
+                // A short look is allowed to start; then it stays while it is used.
+                if t0.elapsed().as_millis() > 1500 && d.tray_seen.elapsed().as_millis() > 1200 {
+                    d.peeking = None;
+                    taskbar::peek(false);
+                    // SAFETY: own timer.
+                    unsafe {
+                        let _ = KillTimer(Some(h), T_TRAY);
+                    }
                 }
             });
         }
@@ -1523,6 +1547,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_HOTKEY => corners::hotkey(w.0),
+        WM_TRAY => {
+            with(|d| {
+                if d.replaced {
+                    d.peeking = Some(std::time::Instant::now());
+                    d.tray_seen = std::time::Instant::now();
+                    taskbar::peek(true);
+                    // SAFETY: own window; repeating until the taskbar is no longer used.
+                    unsafe {
+                        let _ = SetTimer(Some(h), T_TRAY, 250, None);
+                    }
+                }
+            });
+        }
         WM_COPYDATA => {
             // SAFETY: COPYDATASTRUCT from the sender, valid during the message; length checked.
             let s = unsafe {
@@ -1758,6 +1795,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             bitmaps: HashMap::new(),
             preview: None,
             previewed: None,
+            peeking: None,
+            tray_seen: std::time::Instant::now(),
             cursor: 0.0,
             hover: None,
             inside: false,

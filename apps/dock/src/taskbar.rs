@@ -64,6 +64,40 @@ pub fn conceal(t: HWND) {
     }
 }
 
+/// Shows the hidden taskbar for a while, as it was before, so its notification area can be used.
+pub fn peek(on: bool) {
+    let (Some(t), Some(s)) = (tray(), saved()) else { return };
+    if on {
+        set_state(t, s);
+        // SAFETY: asynchronous, as in conceal.
+        unsafe {
+            let _ = ShowWindowAsync(t, SW_SHOWNA);
+            let _ = SetForegroundWindow(t);
+        }
+    } else {
+        set_state(t, s | ABS_AUTOHIDE);
+        conceal(t);
+    }
+}
+
+/// Whether the pointer or the focus is with the taskbar or one of Explorer's pop-ups (tray menus, flyouts).
+pub fn in_use() -> bool {
+    let Some(t) = tray() else { return false };
+    // SAFETY: plain queries.
+    unsafe {
+        let (mut p, mut r) = (POINT::default(), RECT::default());
+        let _ = GetCursorPos(&mut p);
+        let _ = GetWindowRect(t, &mut r);
+        if (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y) {
+            return true;
+        }
+        let (mut a, mut b) = (0, 0);
+        GetWindowThreadProcessId(t, Some(&mut a));
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut b));
+        a == b
+    }
+}
+
 /// Puts the taskbar back as it was; safe to call at any time.
 pub fn restore() {
     let Some(s) = saved() else { return };
