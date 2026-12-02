@@ -141,5 +141,6 @@ start benchmark-results\report.html
 
 ## Gỡ bỏ
 
+Nếu đã bật Chạy cùng Windows, tắt nó trong Settings > Chung trước (xóa tác vụ đăng nhập "Vitrine (tên người dùng)" trong Task Scheduler, hoặc lối tắt `Vitrine.lnk` trong thư mục Startup).
 Chạy `vitrine.exe --quit`, đóng Explorer và Settings, rồi xóa thư mục project và `%LOCALAPPDATA%\Vitrine`.
-Nếu đã chạy benchmark search, chạy `benchmark clean` trước. Không có thay đổi Registry hay startup nào cần hoàn tác.
+Nếu đã chạy benchmark search, chạy `benchmark clean` trước. Không có thay đổi Registry nào cần hoàn tác.

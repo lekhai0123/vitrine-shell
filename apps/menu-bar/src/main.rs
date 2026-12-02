@@ -686,6 +686,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with(|b| {
                 b.scale = ui::dpi(h) as f32 / 96.0;
+                // The panel is built for one scale; the next opening makes it anew.
+                b.pop = None;
                 b.restyle();
             });
         }

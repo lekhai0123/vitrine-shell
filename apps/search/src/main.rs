@@ -882,6 +882,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|k| parse_hotkey(k).is_some_and(|(m, v)| RegisterHotKey(Some(hwnd), 1, m, v).is_ok()))
             .cloned();
+        // Settings shows the shortcut that really works, which may be a fallback.
+        let _ = std::fs::write(dir.join("search.active"), hotkey.clone().unwrap_or_default());
         if hotkey.is_none() {
             MessageBoxW(
                 None,

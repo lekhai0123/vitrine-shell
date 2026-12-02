@@ -228,8 +228,12 @@ fn set_startup(on: bool) {
     }
 }
 
-/// The first configured search shortcut.
+/// The search shortcut in use, else the first configured one.
 fn search_key() -> String {
+    let active = std::fs::read_to_string(ui::appearance::data_dir().join("search.active")).unwrap_or_default();
+    if !active.trim().is_empty() {
+        return active.trim().into();
+    }
     let f = std::fs::read(ui::appearance::data_dir().join("search.json")).ok();
     let v: Option<serde_json::Value> = f.and_then(|b| serde_json::from_slice(&b).ok());
     let k = v.and_then(|v| v["hotkeys"][0].as_str().map(String::from));
