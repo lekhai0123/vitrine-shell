@@ -86,6 +86,13 @@ pub fn close() {
             let _ = DestroyWindow(h);
         }
     }
+    // The dock waited for us; let it look again where the pointer is.
+    if let Some(d) = ui::appearance::find("VitrineDock") {
+        // SAFETY: posting to our own dock window.
+        unsafe {
+            let _ = PostMessageW(Some(d), crate::WM_STACK_CLOSED, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn open(dir: PathBuf, name: String, anchor: POINT, edge: Edge, look: &Look, scale: f32) -> Result<()> {

@@ -62,6 +62,8 @@ const T_SNIP: usize = 5;
 const T_TRAY: usize = 9;
 /// From the menu bar: show the taskbar for its notification area.
 pub const WM_TRAY: u32 = WM_APP + 25;
+/// From the stack, once it closed.
+pub const WM_STACK_CLOSED: u32 = WM_APP + 26;
 /// Thickness of the strip that reveals a hidden dock, physical pixels.
 const STRIP: i32 = 3;
 /// Transparent border for the shadow.
@@ -77,6 +79,8 @@ struct Config {
 }
 
 struct Dock {
+    /// The dock's own menu is open.
+    menu_open: bool,
     /// The taskbar is shown for a moment for its notification area.
     peeking: Option<std::time::Instant>,
     tray_seen: std::time::Instant,
@@ -849,7 +853,22 @@ impl Dock {
         self.zoom.target = 1.0;
         self.dirty();
     }
+    /// A menu or a stack of this dock is open: the dock stays as it is until it closes.
+    fn held(&self) -> bool {
+        self.menu_open || stack::is_open()
+    }
+    /// After a menu or a stack closed: leave if the pointer is no longer on the dock.
+    fn recheck(&self) {
+        // SAFETY: own window.
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), T_LEAVE, 150, None);
+        }
+    }
+
     fn leave(&mut self) {
+        if self.held() {
+            return;
+        }
         self.inside = false;
         self.hover = None;
         self.press = None;
@@ -872,7 +891,7 @@ impl Dock {
         let over_icon = layout::hit(&cells, m).is_some_and(|k| d <= EDGE_GAP + PAD + 2.0 + cells[k].size);
         // The area above the panel belongs to the dock only where an enlarged icon really is.
         if !on || (d > EDGE_GAP + self.thickness() && !over_icon) {
-            if self.inside && self.press.is_none() {
+            if self.inside && self.press.is_none() && !self.held() {
                 if self.preview.as_ref().is_some_and(Preview::visible) {
                     // Probably on the way to the preview.
                     // SAFETY: own window.
@@ -1124,6 +1143,18 @@ fn menu(h: HWND, i: Option<usize>) {
     const FIRST: usize = 100;
     let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
     let replaced = with(|d| d.replaced).unwrap_or(false);
+    with(|d| d.menu_open = true);
+    // Released on every way out, the early ones included.
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            with(|d| {
+                d.menu_open = false;
+                d.recheck();
+            });
+        }
+    }
+    let held = Held;
     // SAFETY: menu destroyed; owner window is ours.
     let id = unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
@@ -1171,6 +1202,7 @@ fn menu(h: HWND, i: Option<usize>) {
         let _ = DestroyMenu(m);
         r.0 as usize
     };
+    drop(held);
     match (id, it, i) {
         (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
         (TASKBAR, ..) => {
@@ -1547,6 +1579,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_HOTKEY => corners::hotkey(w.0),
+        WM_STACK_CLOSED => {
+            with(|d| d.recheck());
+        }
         WM_TRAY => {
             with(|d| {
                 if d.replaced {
@@ -1795,6 +1830,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             bitmaps: HashMap::new(),
             preview: None,
             previewed: None,
+            menu_open: false,
             peeking: None,
             tray_seen: std::time::Instant::now(),
             cursor: 0.0,
