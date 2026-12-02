@@ -623,9 +623,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 Some(Hot::Desktop) => ui::actions::show_desktop(),
                 Some(Hot::Tray) => {
                     if let Some(d) = ui::appearance::find("VitrineDock") {
-                        // SAFETY: posting to another window only fails if it is gone. WM_APP + 21 is the dock's WM_TRAY.
+                        // SAFETY: posting to another window only fails if it is gone. WM_APP + 25 is the dock's WM_TRAY.
                         unsafe {
-                            let _ = PostMessageW(Some(d), WM_APP + 21, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(Some(d), WM_APP + 25, WPARAM(0), LPARAM(0));
                         }
                     }
                 }

@@ -61,7 +61,7 @@ const T_SNIP: usize = 5;
 /// Watches the taskbar shown for its notification area.
 const T_TRAY: usize = 9;
 /// From the menu bar: show the taskbar for its notification area.
-pub const WM_TRAY: u32 = WM_APP + 21;
+pub const WM_TRAY: u32 = WM_APP + 25;
 /// Thickness of the strip that reveals a hidden dock, physical pixels.
 const STRIP: i32 = 3;
 /// Transparent border for the shadow.

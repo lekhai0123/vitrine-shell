@@ -72,7 +72,6 @@ pub fn peek(on: bool) {
         // SAFETY: asynchronous, as in conceal.
         unsafe {
             let _ = ShowWindowAsync(t, SW_SHOWNA);
-            let _ = SetForegroundWindow(t);
         }
     } else {
         set_state(t, s | ABS_AUTOHIDE);
@@ -91,10 +90,12 @@ pub fn in_use() -> bool {
         if (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y) {
             return true;
         }
-        let (mut a, mut b) = (0, 0);
-        GetWindowThreadProcessId(t, Some(&mut a));
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut b));
-        a == b
+        // A menu of a tray icon (any program's) or the overflow of hidden icons is open.
+        let f = GetForegroundWindow();
+        let mut c = [0u16; 64];
+        let n = GetClassNameW(f, &mut c) as usize;
+        let class = String::from_utf16_lossy(&c[..n.min(c.len())]);
+        matches!(class.as_str(), "#32768" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland")
     }
 }
 
