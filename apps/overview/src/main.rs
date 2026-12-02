@@ -431,6 +431,7 @@ impl uia::Source for Access {
                 offscreen: false,
                 place: (k + 1, a.wins.len()),
                 help: String::new(),
+                range: None,
             })
         })
         .flatten()

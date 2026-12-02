@@ -198,6 +198,7 @@ impl uia::Source for Access {
                 offscreen: d.slide.x >= 1.0 || d.fullscreen,
                 place: (k + 1, d.items.len()),
                 help,
+                range: None,
             })
         })
         .flatten()

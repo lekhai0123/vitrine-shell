@@ -20,6 +20,8 @@ pub struct Info {
     pub place: (usize, usize),
     /// Secondary text, e.g. kind and size.
     pub help: String,
+    /// A slider's value, 0 to 100; such an item is a slider instead of a button.
+    pub range: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +43,8 @@ pub trait Source {
     fn at(&self, x: i32, y: i32) -> Option<u64>;
     fn focus(&self) -> Option<u64>;
     fn act(&self, id: u64, a: Act);
+    /// A slider (an item with `range`) set to a value, 0 to 100. Must not block either.
+    fn set(&self, _id: u64, _value: u8) {}
 }
 
 type Src = Rc<dyn Source>;
@@ -56,7 +60,13 @@ struct Root {
     src: Src,
 }
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider, ISelectionItemProvider)]
+#[implement(
+    IRawElementProviderSimple,
+    IRawElementProviderFragment,
+    IInvokeProvider,
+    ISelectionItemProvider,
+    IRangeValueProvider
+)]
 struct Item {
     hwnd: isize,
     src: Src,
@@ -199,7 +209,12 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
     }
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
         match id {
-            UIA_InvokePatternId => ComObjectInterface::<IInvokeProvider>::as_interface_ref(self).to_owned().cast(),
+            UIA_RangeValuePatternId if self.info()?.range.is_some() => {
+                ComObjectInterface::<IRangeValueProvider>::as_interface_ref(self).to_owned().cast()
+            }
+            UIA_InvokePatternId if self.info()?.range.is_none() => {
+                ComObjectInterface::<IInvokeProvider>::as_interface_ref(self).to_owned().cast()
+            }
             UIA_SelectionItemPatternId if self.src.is_list() => {
                 ComObjectInterface::<ISelectionItemProvider>::as_interface_ref(self).to_owned().cast()
             }
@@ -210,9 +225,13 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
         let list = self.src.is_list();
         let i = self.info()?;
         Ok(match id {
-            UIA_ControlTypePropertyId => {
-                VARIANT::from(if list { UIA_ListItemControlTypeId.0 } else { UIA_ButtonControlTypeId.0 })
-            }
+            UIA_ControlTypePropertyId => VARIANT::from(if i.range.is_some() {
+                UIA_SliderControlTypeId.0
+            } else if list {
+                UIA_ListItemControlTypeId.0
+            } else {
+                UIA_ButtonControlTypeId.0
+            }),
             UIA_NamePropertyId => VARIANT::from(i.name.as_str()),
             UIA_HelpTextPropertyId => VARIANT::from(i.help.as_str()),
             UIA_PositionInSetPropertyId => VARIANT::from(i.place.0 as i32),
@@ -221,7 +240,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             UIA_IsEnabledPropertyId | UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => {
                 VARIANT::from(true)
             }
-            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(list),
+            UIA_IsKeyboardFocusablePropertyId => VARIANT::from(list || i.range.is_some()),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(i.focused),
             _ => VARIANT::default(),
         })
@@ -278,6 +297,35 @@ impl IInvokeProvider_Impl for Item_Impl {
         self.info()?;
         self.src.act(self.id, Act::Invoke);
         Ok(())
+    }
+}
+
+impl IRangeValueProvider_Impl for Item_Impl {
+    fn SetValue(&self, v: f64) -> Result<()> {
+        self.info()?.range.ok_or_else(gone)?;
+        if !(0.0..=100.0).contains(&v) {
+            return Err(E_INVALIDARG.into());
+        }
+        self.src.set(self.id, v.round() as u8);
+        Ok(())
+    }
+    fn Value(&self) -> Result<f64> {
+        self.info()?.range.ok_or_else(gone)
+    }
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+    fn Maximum(&self) -> Result<f64> {
+        Ok(100.0)
+    }
+    fn Minimum(&self) -> Result<f64> {
+        Ok(0.0)
+    }
+    fn LargeChange(&self) -> Result<f64> {
+        Ok(10.0)
+    }
+    fn SmallChange(&self) -> Result<f64> {
+        Ok(2.0)
     }
 }
 

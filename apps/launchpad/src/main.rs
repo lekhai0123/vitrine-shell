@@ -926,6 +926,7 @@ impl uia::Source for Access {
                 offscreen: s.page != a.shown_page(),
                 place: (k + 1, a.active().len()),
                 help,
+                range: None,
             })
         })
         .flatten()

@@ -64,6 +64,7 @@ impl uia::Source for Access {
                 offscreen: !v.contains(&p),
                 place: (p + 1, t.len()),
                 help: crate::view::kind(e),
+                range: None,
             })
         })
         .flatten()

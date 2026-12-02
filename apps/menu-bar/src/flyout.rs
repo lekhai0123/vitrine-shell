@@ -27,6 +27,8 @@ const WM_MEDIA: u32 = WM_APP + 2;
 const WM_SNIP: u32 = WM_APP + 3;
 /// Posted to the bar: wparam = level in 0..=1000, usize::MAX toggles mute.
 pub const WM_SET_VOLUME: u32 = WM_APP + 30;
+/// From UI Automation: a slider (wParam: its item id) set to lParam percent.
+const WM_UIA_SET: u32 = WM_APP + 4;
 /// Posted to the bar: toggles keep-awake.
 pub const WM_AWAKE: u32 = WM_APP + 31;
 const T_TICK: usize = 1;
@@ -192,6 +194,7 @@ impl uia::Source for Access {
                 offscreen: !s.open,
                 place: (k + 1, s.hits.len()),
                 help: String::new(),
+                range: s.level(a).map(|v| (v * 100.0).round() as f64),
             })
         })
         .flatten()
@@ -204,6 +207,12 @@ impl uia::Source for Access {
     }
     fn focus(&self) -> Option<u64> {
         None
+    }
+    fn set(&self, id: u64, v: u8) {
+        // SAFETY: own window; handled after this call returns.
+        unsafe {
+            let _ = PostMessageW(Some(self.0), WM_UIA_SET, WPARAM(id as usize), LPARAM(v as isize));
+        }
     }
     /// The same path as a click, so nothing can behave differently. Sliders have no "press".
     fn act(&self, id: u64, act: uia::Act) {
@@ -639,9 +648,20 @@ impl State {
         }
         self.dirty();
     }
+    /// What a slider shows, 0 to 1.
+    fn level(&self, a: Act) -> Option<f32> {
+        match a {
+            Act::Volume => Some(self.st.vol.map_or(0.0, |v| v.0)),
+            Act::AppVolume(i) => self.app(i).map(|s| s.get().0),
+            _ => None,
+        }
+    }
     fn slide(&mut self, a: Act, x: f32) {
         let Some(r) = self.hits.iter().find(|h| h.1 == a).map(|h| h.0) else { return };
         let v = ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
+        self.set_level(a, v);
+    }
+    fn set_level(&mut self, a: Act, v: f32) {
         match a {
             Act::AppVolume(i) => {
                 if let Some(s) = self.app(i) {
@@ -990,6 +1010,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             close(h);
         }
         WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => hide(h),
+        WM_UIA_SET => {
+            with(|s| {
+                if let Some(a) = s.hits.get(w.0.wrapping_sub(1)).map(|h| h.1).filter(|a| a.slider()) {
+                    s.set_level(a, l.0 as f32 / 100.0);
+                }
+            });
+        }
         WM_LBUTTONDOWN => {
             with(|s| {
                 if let Some(a) = s.at(l).map(|i| s.hits[i].1)

@@ -31,6 +31,8 @@ const CLASS: PCWSTR = w!("VitrineSettings");
 const WM_BG: u32 = WM_APP + 1;
 const WM_MENU: u32 = WM_APP + 2;
 const WM_ACT: u32 = WM_APP + 3;
+/// From UI Automation: the slider row lParam (its code) set to wParam percent.
+const WM_UIA_SET: u32 = WM_APP + 4;
 const SIZE: (f32, f32) = (860.0, 680.0);
 const SIDE: f32 = 216.0;
 const PLACE: f32 = 36.0;
@@ -862,6 +864,12 @@ impl uia::Source for Access {
                 offscreen: r.bottom < BAR || r.top > a.size().1,
                 place: (k + 1, rows.len()),
                 help: t((row.blocked)(&a.ap).unwrap_or(row.help)).into(),
+                range: match row.kind {
+                    Kind::Slider { min, max, .. } if max > min => {
+                        Some((((v - min) / (max - min)).clamp(0.0, 1.0) * 100.0) as f64)
+                    }
+                    _ => None,
+                },
             })
         })
         .flatten()
@@ -885,6 +893,12 @@ impl uia::Source for Access {
         // SAFETY: own window.
         unsafe {
             let _ = PostMessageW(Some(self.0), WM_ACT, WPARAM(a as usize), LPARAM(id as isize));
+        }
+    }
+    fn set(&self, id: u64, v: u8) {
+        // SAFETY: own window.
+        unsafe {
+            let _ = PostMessageW(Some(self.0), WM_UIA_SET, WPARAM(v as usize), LPARAM(id as isize));
         }
     }
 }
@@ -1035,6 +1049,21 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         WM_MENU => menu(h),
+        WM_UIA_SET => {
+            with(|a| {
+                let all = pages();
+                if let Some((id, _)) = a.rows(&all).into_iter().find(|r| code(r.0) == l.0 as u64) {
+                    let row = &all[id.0].groups[id.1].rows[id.2];
+                    if let Kind::Slider { min, max, .. } = row.kind
+                        && (row.blocked)(&a.ap).is_none()
+                    {
+                        a.focus = Some(id);
+                        a.change(id, min + w.0.min(100) as f32 / 100.0 * (max - min), true);
+                        a.dirty();
+                    }
+                }
+            });
+        }
         WM_ACT => {
             with(|a| {
                 let rows = a.rows(&pages());
