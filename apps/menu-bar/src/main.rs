@@ -6,6 +6,7 @@ mod calendar;
 mod flyout;
 mod media;
 mod sys;
+mod tray;
 
 use flyout::{Flyout, Kind, Status};
 use glass_engine::panel::Panel;
@@ -17,6 +18,7 @@ use ui::lang::t;
 use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*; // a null locale name means the user default
+use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -33,6 +35,10 @@ const WM_BG: u32 = WM_APP + 1;
 const WM_SYS: u32 = WM_APP + 2;
 const WM_BAR: u32 = WM_APP + 3;
 const WM_FG: u32 = WM_APP + 4;
+/// The icons of other programs changed.
+const WM_TRAY_ICONS: u32 = WM_APP + 5;
+/// Room per icon, logical.
+const SLOT: f32 = 26.0;
 const T_CLOCK: usize = 1;
 const T_LOAD: usize = 2;
 pub const HEIGHT: f32 = 30.0;
@@ -50,6 +56,10 @@ enum Hot {
     Desktop,
     /// Shows the hidden Windows taskbar for its notification area.
     Tray,
+    /// A notification icon of another program, by index into the visible ones.
+    Icon(usize),
+    /// The icons that do not fit.
+    More,
 }
 
 pub struct Bar {
@@ -71,6 +81,13 @@ pub struct Bar {
     hits: Vec<(f32, f32, Hot)>,
     hot: Option<Hot>,
     _net: Option<NetWatch>,
+    /// Notification icons of other programs, when that option is on.
+    tray: Option<tray::Host>,
+    /// Bitmaps of those icons, with the picture serial they were made from.
+    tray_bitmaps: std::collections::HashMap<(isize, u32), (u64, Option<ID2D1Bitmap1>)>,
+    /// Visible icons as last drawn, and those that did not fit.
+    shown: Vec<tray::Icon>,
+    spare: Vec<tray::Icon>,
 }
 
 thread_local!(static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) });
@@ -241,8 +258,32 @@ impl Bar {
         let vol = self.audio.as_ref().and_then(Audio::get);
         let (net, load, time) = (self.net, self.load_text.clone(), clock(self.look.ap.bar_seconds));
         let (bat, awake) = (sys::battery(), self.awake);
+        // Icons of other programs, newest last, with bitmaps made for those that changed.
+        let icons: Vec<tray::Icon> = self
+            .tray
+            .as_ref()
+            .map(|t| {
+                t.icons
+                    .lock()
+                    .map(|v| v.iter().filter(|i| !i.hidden && i.icon != 0).cloned().collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let n = (16.0 * s).round() as i32;
+        for i in &icons {
+            let key = (i.hwnd, i.id);
+            if self.tray_bitmaps.get(&key).is_none_or(|b| b.0 != i.serial) {
+                let b =
+                    tray::pixels(i.icon, n).and_then(|px| ui::bitmap(self.panel.d2d(), &px, n as u32, n as u32).ok());
+                self.tray_bitmaps.insert(key, (i.serial, b));
+            }
+        }
+        self.tray_bitmaps.retain(|k, _| icons.iter().any(|i| (i.hwnd, i.id) == *k));
+        let bitmaps = &self.tray_bitmaps;
+        let mut shown = vec![];
+        let mut spare = vec![];
         // Only while the Windows taskbar is hidden; then its tray icons are reached from here.
-        let tray = self.look.ap.replace_taskbar && !ui::appearance::safe_mode();
+        let tray = self.look.ap.replace_taskbar && !ui::appearance::safe_mode() && !self.look.ap.tray_icons;
         let (text, accent) = (&mut self.text, self.look.accent);
         let mut hits = vec![];
         self.panel.render(|dc| {
@@ -308,6 +349,31 @@ impl Bar {
             }
             x = left - 46.0;
             mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
+            // Notification icons, from the search glyph leftwards, as far as there is room.
+            if !icons.is_empty() {
+                let room = ((x - 12.0 - (w * 0.45)) / SLOT).floor().max(1.0) as usize;
+                let fit = if icons.len() > room { room - 1 } else { icons.len() };
+                let mut ix = x - 8.0;
+                if fit < icons.len() {
+                    ix -= SLOT;
+                    mark(&c, ix, ix + SLOT - 2.0, Hot::More)?;
+                    c.label(20, Font::Icon, "\u{E712}", rect(ix + 5.0, 0.0, 20.0, HEIGHT), fg)?;
+                    spare = icons[..icons.len() - fit].to_vec();
+                }
+                for (k, i) in icons[icons.len() - fit..].iter().rev().enumerate() {
+                    ix -= SLOT;
+                    mark(&c, ix, ix + SLOT - 2.0, Hot::Icon(fit - 1 - k))?;
+                    if let Some((_, Some(b))) = bitmaps.get(&(i.hwnd, i.id)) {
+                        let r = rect(ix + 5.0, (HEIGHT - 16.0) / 2.0, 16.0, 16.0);
+                        // SAFETY: inside BeginDraw/EndDraw.
+                        unsafe {
+                            dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
+                        };
+                    }
+                }
+                shown = icons[icons.len() - fit..].to_vec();
+                x = ix + 18.0;
+            }
             c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, HEIGHT), fg)?;
             if !load.is_empty() {
                 let lw = c.measure(9, Font::Small, &load)?;
@@ -320,7 +386,20 @@ impl Bar {
             Ok(())
         })?;
         self.hits = hits;
+        self.shown = shown;
+        self.spare = spare;
         Ok(())
+    }
+
+    /// A click on a notification icon, passed on to its program.
+    fn icon_click(&self, k: usize, right: bool, double: bool) {
+        let Some(i) = self.shown.get(k) else { return };
+        let mut p = POINT::default();
+        // SAFETY: plain query.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        tray::click(i, right, double, p);
     }
 
     fn at(&self, l: LPARAM) -> Option<Hot> {
@@ -339,6 +418,14 @@ impl Bar {
         }
         if let Some(p) = &mut self.pop {
             p.restyle(&self.look);
+        }
+        // Experimental: icons of other programs in the bar.
+        let want = self.look.ap.tray_icons && !ui::appearance::safe_mode();
+        if want && self.tray.is_none() {
+            self.tray = Some(tray::Host::start(self.hwnd, WM_TRAY_ICONS));
+        } else if !want && self.tray.is_some() {
+            self.tray = None;
+            self.tray_bitmaps.clear();
         }
         self.dirty();
     }
@@ -428,6 +515,46 @@ pub fn process_name(pid: u32) -> String {
         }
         let d = platform_windows::from_wide(std::slice::from_raw_parts(q as *const u16, len as usize));
         if d.trim().is_empty() { stem } else { d.trim().to_string() }
+    }
+}
+
+/// The icons that did not fit, as a menu; choosing one clicks it, a submenu offers the right click.
+fn more_icons(h: HWND) {
+    let Some(spare) = with(|b| b.spare.clone()) else { return };
+    let entries: Vec<ui::menu::Entry> = spare
+        .iter()
+        .enumerate()
+        .map(|(k, i)| {
+            let name = if i.tip.is_empty() {
+                t("Notification icon").to_string()
+            } else {
+                i.tip.lines().next().unwrap_or("").to_string()
+            };
+            let icon = tray::pixels(i.icon, 16).map(|px| (px, 16));
+            ui::menu::Entry::Sub {
+                label: name,
+                entries: vec![
+                    ui::menu::item(1000 + k as u32 * 2, t("Open")),
+                    ui::menu::item(1001 + k as u32 * 2, t("Menu")),
+                ],
+                enabled: true,
+                icon,
+                native: None,
+            }
+        })
+        .collect();
+    let mut p = POINT::default();
+    // SAFETY: plain query.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    if let Some(id) = ui::menu::popup(h, POINT { x: p.x - 10, y: p.y + 12 }, entries)
+        && id >= 1000
+    {
+        let (k, right) = (((id - 1000) / 2) as usize, (id - 1000) % 2 == 1);
+        if let Some(i) = spare.get(k) {
+            tray::click(i, right, false, p);
+        }
     }
 }
 
@@ -612,9 +739,26 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 b.dirty();
             });
         }
+        WM_TRAY_ICONS => {
+            with(|b| b.dirty());
+        }
+        WM_RBUTTONUP => {
+            if let Some(Some(Hot::Icon(k))) = with(|b| b.at(l)) {
+                with(|b| b.icon_click(k, true, false));
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some(Some(Hot::Icon(k))) = with(|b| b.at(l)) {
+                with(|b| b.icon_click(k, false, true));
+            }
+        }
         WM_LBUTTONUP => {
             let hot = with(|b| b.at(l)).flatten();
             match hot {
+                Some(Hot::Icon(k)) => {
+                    with(|b| b.icon_click(k, false, false));
+                }
+                Some(Hot::More) => more_icons(h),
                 Some(Hot::Logo) => logo_menu(h),
                 Some(Hot::Search) => ui::appearance::launch("search.exe", &["--show"]),
                 Some(Hot::Status) => {
@@ -732,6 +876,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hInstance: inst,
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            style: CS_DBLCLKS,
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -759,10 +904,17 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hits: vec![],
             hot: None,
             _net: NetWatch::new(wake),
+            tray: None,
+            tray_bitmaps: Default::default(),
+            shown: vec![],
+            spare: vec![],
         }));
         with(|b| {
             let _ = b.place();
             b.timers();
+            if b.look.ap.tray_icons && !ui::appearance::safe_mode() {
+                b.tray = Some(tray::Host::start(b.hwnd, WM_TRAY_ICONS));
+            }
             b.paint();
         });
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

@@ -466,6 +466,13 @@ pub fn pages() -> Vec<Page> {
                         |a| a.today_system as u8 as f32,
                         |a, v| a.today_system = v > 0.5,
                     ),
+                    row(
+                        "App icons (experimental)",
+                        "Notification icons of other programs in the bar; Windows keeps its own too",
+                        Kind::Toggle,
+                        |a| a.tray_icons as u8 as f32,
+                        |a, v| a.tray_icons = v > 0.5,
+                    ),
                 ],
             )],
         },

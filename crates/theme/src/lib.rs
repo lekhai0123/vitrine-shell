@@ -208,6 +208,8 @@ pub struct Appearance {
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
+    /// Notification icons of other programs in the menu bar (experimental).
+    pub tray_icons: bool,
     /// Row of most used apps in Launchpad.
     pub launchpad_frequent: bool,
     /// Cheaper live glass while running on battery.
@@ -249,6 +251,7 @@ impl Default for Appearance {
             replace_taskbar: false,
             save_battery: true,
             launchpad_frequent: true,
+            tray_icons: false,
             corners: [Corner::None; 4],
             shortcuts: true,
             bar_reserve: true,

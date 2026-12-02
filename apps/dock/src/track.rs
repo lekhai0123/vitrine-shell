@@ -82,11 +82,17 @@ fn prop(s: &IPropertyStore) -> Option<String> {
 
 fn exe_of(h: HWND) -> String {
     let mut pid = 0;
+    // SAFETY: out pointer.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    exe_of_pid(pid)
+}
+
+/// Lower-case program path of a process.
+pub fn exe_of_pid(pid: u32) -> String {
     let mut b = [0u16; 1024];
     let mut n = b.len() as u32;
     // SAFETY: limited query works for elevated processes too; handle closed by RAII.
     unsafe {
-        GetWindowThreadProcessId(h, Some(&mut pid));
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
         let p = Handle(p);
         if QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_err() {

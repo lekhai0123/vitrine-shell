@@ -171,6 +171,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
         }
         stop_all(&mut parts);
+        // In case the menu bar held the notification icons: programs give them to Explorer again.
+        let _ = PostMessageW(Some(HWND_BROADCAST), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
         platform_windows::log::write("stopped");
     }
     Ok(())

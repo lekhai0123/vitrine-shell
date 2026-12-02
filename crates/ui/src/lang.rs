@@ -133,6 +133,13 @@ const VI: &[(&str, &str)] = &[
     ("Memory", "Bộ nhớ"),
     ("{} of {} GB", "{} / {} GB"),
     ("Mute sound", "Tắt tiếng"),
+    ("App icons (experimental)", "Icon ứng dụng (thử nghiệm)"),
+    (
+        "Notification icons of other programs in the bar; Windows keeps its own too",
+        "Icon khay của các app hiện trên thanh; khay Windows vẫn giữ nguyên",
+    ),
+    ("Notification icon", "Icon thông báo"),
+    ("Menu", "Menu"),
     ("Visible when sharing", "Hiện khi chia sẻ màn hình"),
     ("Visible when sharing (on for Remote Desktop)", "Hiện khi chia sẻ màn hình (đang bật vì Remote Desktop)"),
     ("Panels show up in captures", "Người xem thấy Dock và các bảng"),

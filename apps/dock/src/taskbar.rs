@@ -10,9 +10,21 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, w};
 
+/// Explorer's taskbar. The menu bar may own a window of the same class (its copy of the notification icons),
+/// so the one of explorer.exe is taken.
 pub fn tray() -> Option<HWND> {
-    // SAFETY: lookup only.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok()
+    let mut after: Option<HWND> = None;
+    loop {
+        // SAFETY: lookup only.
+        let h = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) }.ok()?;
+        let mut pid = 0;
+        // SAFETY: plain query.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if crate::track::exe_of_pid(pid).ends_with("\\explorer.exe") {
+            return Some(h);
+        }
+        after = Some(h);
+    }
 }
 
 fn marker() -> PathBuf {
