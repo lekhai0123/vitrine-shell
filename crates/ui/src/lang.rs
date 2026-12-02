@@ -125,6 +125,7 @@ const VI: &[(&str, &str)] = &[
     ("Focus", "Tập trung"),
     ("Night light", "Đèn đêm"),
     ("Display", "Màn hình"),
+    ("Brightness", "Độ sáng"),
     ("Sound", "Âm thanh"),
     ("Apps playing sound", "Ứng dụng đang phát tiếng"),
     ("Screenshot", "Chụp màn"),

@@ -25,6 +25,8 @@ const CLASS: PCWSTR = w!("VitrineMenuBarFlyout");
 const WM_BG: u32 = WM_APP + 1;
 const WM_MEDIA: u32 = WM_APP + 2;
 const WM_SNIP: u32 = WM_APP + 3;
+/// From the brightness worker: wParam the level in thousandths, usize::MAX for none.
+const WM_BRIGHT: u32 = WM_APP + 5;
 /// Posted to the bar: wparam = level in 0..=1000, usize::MAX toggles mute.
 pub const WM_SET_VOLUME: u32 = WM_APP + 30;
 /// From UI Automation: a slider (wParam: its item id) set to lParam percent.
@@ -47,6 +49,7 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Volume,
+    Brightness,
     Mute,
     Mic,
     Awake,
@@ -62,7 +65,7 @@ enum Act {
 
 impl Act {
     fn slider(self) -> bool {
-        matches!(self, Act::Volume | Act::AppVolume(_))
+        matches!(self, Act::Volume | Act::Brightness | Act::AppVolume(_))
     }
 }
 
@@ -87,6 +90,9 @@ struct State {
     kind: Kind,
     st: Status,
     mic: Option<Mic>,
+    /// Display brightness over DDC/CI; the level is None while no monitor offers it.
+    bright: Option<crate::bright::Bright>,
+    bright_level: Option<f32>,
     apps: Vec<Session>,
     playing: Option<Playing>,
     media: Option<Media>,
@@ -118,6 +124,7 @@ fn spoken(s: &State, a: Act) -> String {
     let vol = |v: f32| format!("{:.0}%", v * 100.0);
     match a {
         Act::Volume => format!("{}, {}", t("Sound"), s.st.vol.map_or(t("No device").into(), |v| vol(v.0))),
+        Act::Brightness => format!("{}, {}", t("Brightness"), vol(s.bright_level.unwrap_or(0.0))),
         Act::Mute => format!("{}, {}", t("Mute sound"), on(s.st.vol.is_some_and(|v| v.1))),
         Act::Mic => {
             let muted = s.mic.as_ref().map(Mic::muted);
@@ -275,6 +282,8 @@ impl Flyout {
                 kind: Kind::Control,
                 st: Status::default(),
                 mic: None,
+                bright: None,
+                bright_level: None,
                 apps: vec![],
                 heard: Default::default(),
                 ticks: 0,
@@ -558,7 +567,8 @@ impl State {
         match self.kind {
             Kind::Control => {
                 let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
-                PAD + 112.0 + 8.0 + 62.0 + 8.0 + 78.0 + 8.0 + media + apps + 62.0 + PAD
+                let bright = if self.bright_level.is_some() { 86.0 } else { 0.0 };
+                PAD + 112.0 + 8.0 + 62.0 + 8.0 + bright + 78.0 + 8.0 + media + apps + 62.0 + PAD
             }
             Kind::Today => {
                 let usage = if self.look.ap.today_system { 130.0 } else { 0.0 };
@@ -574,6 +584,10 @@ impl State {
         self.month = (t.wYear as i32, t.wMonth as u32);
         if kind == Kind::Control {
             self.mic = Mic::open();
+            match &self.bright {
+                Some(b) => b.refresh(),
+                None => self.bright = Some(crate::bright::Bright::start(self.hwnd, WM_BRIGHT)),
+            }
             self.listen();
         } else {
             let _ = self.load.sample();
@@ -650,6 +664,11 @@ impl State {
                     s.set(s.get().0 + step);
                 }
             }
+            Act::Brightness => {
+                if let Some(v) = self.bright_level {
+                    self.set_level(a, (v + step).clamp(0.0, 1.0));
+                }
+            }
             Act::Month(_) | Act::Today if self.kind == Kind::Today => {
                 self.run(Act::Month(if notches > 0.0 { -1 } else { 1 }));
             }
@@ -661,6 +680,7 @@ impl State {
     fn level(&self, a: Act) -> Option<f32> {
         match a {
             Act::Volume => Some(self.st.vol.map_or(0.0, |v| v.0)),
+            Act::Brightness => self.bright_level,
             Act::AppVolume(i) => self.app(i).map(|s| s.get().0),
             _ => None,
         }
@@ -672,6 +692,12 @@ impl State {
     }
     fn set_level(&mut self, a: Act, v: f32) {
         match a {
+            Act::Brightness => {
+                self.bright_level = Some(v);
+                if let Some(b) = &self.bright {
+                    b.set(v);
+                }
+            }
             Act::AppVolume(i) => {
                 if let Some(s) = self.app(i) {
                     s.set(v)
@@ -706,6 +732,7 @@ impl State {
         let hot = self.hot.and_then(|i| self.hits.get(i)).map(|h| h.1);
         let (look, kind, st) = (&self.look, self.kind, self.st);
         let (mic, apps, playing) = (self.mic.as_ref().map(Mic::muted), &self.apps, &self.playing);
+        let bright = self.bright_level;
         let (usage, month, text) = (self.usage, self.month, &mut self.text);
         let mut hits = vec![];
         self.panel.render(|dc| {
@@ -722,7 +749,7 @@ impl State {
                 slot: if kind == Kind::Control { 0 } else { 1000 },
             };
             match kind {
-                Kind::Control => control(&mut f, look, st, mic, apps, playing.as_ref())?,
+                Kind::Control => control(&mut f, look, st, mic, bright, apps, playing.as_ref())?,
                 Kind::Today => today(&mut f, month, playing.as_ref(), look.ap.today_system.then_some(usage))?,
             }
             hits = std::mem::take(&mut f.hits);
@@ -783,7 +810,7 @@ impl State {
                 ui::appearance::launch(e, args);
                 return true;
             }
-            Act::Volume | Act::AppVolume(_) => {}
+            Act::Volume | Act::Brightness | Act::AppVolume(_) => {}
         }
         self.dirty();
         false
@@ -795,6 +822,7 @@ fn control(
     look: &Look,
     st: Status,
     mic: Option<bool>,
+    bright: Option<f32>,
     apps: &[Session],
     playing: Option<&Playing>,
 ) -> Result<()> {
@@ -839,6 +867,14 @@ fn control(
     f.small(at(2, y), "\u{E7F5}", "Night light", false, Act::Open("ms-settings:nightlight"))?;
     f.small(at(3, y), "\u{E7F4}", "Display", false, Act::Open("ms-settings:display"))?;
     y += 70.0;
+    if let Some(b) = bright {
+        f.card(rect(PAD, y, IN, 78.0))?;
+        f.text(Font::SmallBold, t("Display"), rect(PAD + 14.0, y + 8.0, 120.0, 20.0))?;
+        f.center(Font::Small, &format!("{:.0}%", b * 100.0), rect(PAD + IN - 84.0, y + 8.0, 70.0, 20.0), f.fg)?;
+        f.center(Font::Icon, "\u{E706}", rect(PAD + 10.0, y + 34.0, 32.0, 32.0), f.fg)?;
+        f.slider(rect(PAD + 54.0, y + 36.0, IN - 74.0, 28.0), b, Act::Brightness)?;
+        y += 86.0;
+    }
     f.card(rect(PAD, y, IN, 78.0))?;
     f.text(Font::SmallBold, t("Sound"), rect(PAD + 14.0, y + 8.0, 120.0, 20.0))?;
     let pct =
@@ -970,6 +1006,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         // the panel again sets the exclusion afresh.
         WM_SNIP => {
             with(|s| s.panel.expose(true));
+        }
+        WM_BRIGHT => {
+            with(|s| {
+                // While the slider is held, its own position wins over a late reading.
+                if s.drag != Some(Act::Brightness) {
+                    let before = s.height();
+                    s.bright_level = (w.0 != usize::MAX).then(|| w.0 as f32 / 1000.0);
+                    if s.open && s.height() != before {
+                        s.place();
+                    }
+                    s.dirty();
+                }
+            });
         }
         WM_MEDIA => {
             with(|s| {

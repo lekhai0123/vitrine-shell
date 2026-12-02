@@ -2,6 +2,7 @@
 //! Menu bar at the top of the primary monitor. Space is reserved through the documented AppBar API
 //! and returned on exit. The native taskbar and system tray stay available.
 //! menu-bar [--safe] [--quit]
+mod bright;
 mod calendar;
 mod flyout;
 mod media;
