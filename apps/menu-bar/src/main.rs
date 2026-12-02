@@ -41,6 +41,7 @@ const WM_TRAY_ICONS: u32 = WM_APP + 5;
 const SLOT: f32 = 26.0;
 const T_CLOCK: usize = 1;
 const T_LOAD: usize = 2;
+const T_TIP: usize = 3;
 pub const HEIGHT: f32 = 30.0;
 /// Width of the show-desktop strip.
 const DESKTOP: f32 = 12.0;
@@ -88,6 +89,8 @@ pub struct Bar {
     /// Visible icons as last drawn, and those that did not fit.
     shown: Vec<tray::Icon>,
     spare: Vec<tray::Icon>,
+    /// The name of the notification icon the pointer rests on.
+    tip: Option<ui::menu::Tip>,
 }
 
 thread_local!(static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) });
@@ -392,6 +395,31 @@ impl Bar {
         Ok(())
     }
 
+    /// The name of the notification icon under the pointer, below it.
+    fn show_tip(&mut self) {
+        let Some(Hot::Icon(k)) = self.hot else { return };
+        let Some(text) = self.shown.get(k).map(|i| i.tip.clone()) else { return };
+        let Some(&(l, r, _)) = self.hits.iter().find(|x| x.2 == Hot::Icon(k)) else { return };
+        if self.tip.is_none() {
+            self.tip = ui::menu::Tip::new();
+        }
+        let mut wr = RECT::default();
+        // SAFETY: own window.
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let at = POINT { x: wr.left + ((l + r) / 2.0 * self.scale) as i32, y: wr.bottom };
+        if let Some(t) = &mut self.tip {
+            t.show(self.hwnd, at, &text);
+        }
+    }
+
+    fn hide_tip(&mut self) {
+        if let Some(t) = &mut self.tip {
+            t.hide();
+        }
+    }
+
     /// A click on a notification icon, passed on to its program.
     fn icon_click(&self, k: usize, right: bool, double: bool) {
         let Some(i) = self.shown.get(k) else { return };
@@ -686,7 +714,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_TIMER => {
             with(|b| {
-                if w.0 == T_LOAD {
+                if w.0 == T_TIP {
+                    // SAFETY: own one-shot timer.
+                    unsafe {
+                        let _ = KillTimer(Some(h), T_TIP);
+                    }
+                    b.show_tip();
+                    return;
+                } else if w.0 == T_LOAD {
                     if let Some((c, m)) = b.load.sample() {
                         b.load_text = format!("CPU {c}%   RAM {m}%");
                     }
@@ -719,6 +754,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 if hot != b.hot {
                     b.hot = hot;
                     b.dirty();
+                    b.hide_tip();
+                    if matches!(hot, Some(Hot::Icon(_))) {
+                        // SAFETY: own window.
+                        unsafe {
+                            let _ = SetTimer(Some(h), T_TIP, 450, None);
+                        }
+                    }
                     use windows::Win32::UI::Input::KeyboardAndMouse::*;
                     let mut t = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -738,22 +780,26 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             with(|b| {
                 b.hot = None;
                 b.dirty();
+                b.hide_tip();
             });
         }
         WM_TRAY_ICONS => {
             with(|b| b.dirty());
         }
         WM_RBUTTONUP => {
+            with(|b| b.hide_tip());
             if let Some(Some(Hot::Icon(k))) = with(|b| b.at(l)) {
                 with(|b| b.icon_click(k, true, false));
             }
         }
         WM_LBUTTONDBLCLK => {
+            with(|b| b.hide_tip());
             if let Some(Some(Hot::Icon(k))) = with(|b| b.at(l)) {
                 with(|b| b.icon_click(k, false, true));
             }
         }
         WM_LBUTTONUP => {
+            with(|b| b.hide_tip());
             let hot = with(|b| b.at(l)).flatten();
             match hot {
                 Some(Hot::Icon(k)) => {
@@ -909,6 +955,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             tray_bitmaps: Default::default(),
             shown: vec![],
             spare: vec![],
+            tip: None,
         }));
         with(|b| {
             let _ = b.place();

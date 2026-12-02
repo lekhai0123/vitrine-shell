@@ -242,7 +242,11 @@ impl Canvas<'_> {
         Ok(())
     }
     pub fn measure(&mut self, slot: u64, font: Font, s: &str) -> Result<f32> {
-        let l = self.text.layout(slot, font, s, 2000.0, 30.0)?;
+        Self::measure_with(self.text, slot, font, s)
+    }
+    /// Width of a line of text, without a drawing in progress.
+    pub fn measure_with(text: &mut Text, slot: u64, font: Font, s: &str) -> Result<f32> {
+        let l = text.layout(slot, font, s, 2000.0, 30.0)?;
         let mut m = DWRITE_TEXT_METRICS::default();
         // SAFETY: out param.
         unsafe { l.GetMetrics(&mut m)? };

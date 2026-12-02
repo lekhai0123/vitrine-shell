@@ -220,6 +220,108 @@ fn window() -> Result<HWND> {
     }
 }
 
+/// A hint for what the pointer rests on, in the look of the menus. Not modal and never takes the pointer:
+/// the caller shows and hides it.
+pub struct Tip {
+    hwnd: HWND,
+    shown: Option<(String, POINT)>,
+}
+
+impl Tip {
+    pub fn new() -> Option<Tip> {
+        let hwnd = window().ok()?;
+        // SAFETY: own window; clicks go through it.
+        unsafe {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT.0 as i32);
+        }
+        Some(Tip { hwnd, shown: None })
+    }
+
+    /// Shows `text` centred below `at` (screen pixels), kept on the monitor of `owner`.
+    pub fn show(&mut self, owner: HWND, at: POINT, text: &str) {
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
+        if lines.is_empty() {
+            self.hide();
+            return;
+        }
+        if self.shown.as_ref().is_some_and(|(t, p)| t == text && p.x == at.x && p.y == at.y) {
+            return;
+        }
+        let look = Look::current();
+        let col = colors(&look);
+        let s = crate::dpi(owner) as f32 / 96.0;
+        const LINE: f32 = 18.0;
+        const IN: f32 = 10.0;
+        let widths: Vec<f32> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                with_text(|t| crate::Canvas::measure_with(t, 2000 + i as u64, Font::Small, l)).unwrap_or(200.0)
+            })
+            .collect();
+        let (w, h) =
+            (widths.iter().fold(0f32, |a, b| a.max(*b)).min(420.0) + 2.0 * IN, lines.len() as f32 * LINE + 8.0);
+        let size = (((w + 2.0 * MARGIN) * s).ceil() as i32, ((h + 2.0 * MARGIN) * s).ceil() as i32);
+        let mut pos = POINT { x: at.x - size.0 / 2, y: at.y - (MARGIN * s) as i32 + (4.0 * s) as i32 };
+        // SAFETY: plain queries.
+        unsafe {
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+                pos.x = pos.x.clamp(mi.rcMonitor.left, (mi.rcMonitor.right - size.0).max(mi.rcMonitor.left));
+            }
+        }
+        let radius = 7.0;
+        let r = present(self.hwnd, pos, size, s, |c| {
+            card(c, w, h, &col, radius)?;
+            for (i, l) in lines.iter().enumerate() {
+                let y = MARGIN + 4.0 + i as f32 * LINE;
+                c.label(
+                    2000 + i as u64,
+                    Font::Small,
+                    l,
+                    rect(MARGIN + IN, y, w - IN, LINE),
+                    if i == 0 { col.fg } else { col.dim },
+                )?;
+            }
+            Ok(())
+        });
+        if r.is_ok() {
+            // SAFETY: own window, shown without activation.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            self.shown = Some((text.to_string(), at));
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.shown.take().is_some() {
+            // SAFETY: own window.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+impl Drop for Tip {
+    fn drop(&mut self) {
+        // SAFETY: own window, on its thread.
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
 /// One open menu: the root or a submenu.
 struct Level {
     hwnd: HWND,
