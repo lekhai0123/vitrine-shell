@@ -152,9 +152,9 @@ trình của nó, và hai bên không có cùng tính năng.</sub>
 
 Tải từ [Releases](https://github.com/lekhai0123/vitrine-shell/releases/latest):
 
-- **`Vitrine-0.1.0-setup.exe`**: cài riêng cho tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Vitrine`. Không cần quyền quản
+- **`Vitrine-0.1.1-setup.exe`**: cài riêng cho tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Vitrine`. Không cần quyền quản
   trị; thêm mục trong Start menu và mục gỡ cài đặt trong *Cài đặt › Ứng dụng*. Gỡ đi vẫn giữ lại cài đặt của bạn.
-- **`Vitrine-0.1.0-portable.zip`**: giải nén ở đâu cũng được rồi chạy `vitrine.exe`.
+- **`Vitrine-0.1.1-portable.zip`**: giải nén ở đâu cũng được rồi chạy `vitrine.exe`.
 
 > [!IMPORTANT]
 > Các tệp chưa được ký số, nên lần chạy đầu Windows SmartScreen sẽ cảnh báo: chọn *More info › Run anyway*.

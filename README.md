@@ -153,9 +153,9 @@ and the two do not offer the same features.</sub>
 
 Download from [Releases](https://github.com/lekhai0123/vitrine-shell/releases/latest):
 
-- **`Vitrine-0.1.0-setup.exe`**: installs for your account only, into `%LOCALAPPDATA%\Programs\Vitrine`. No administrator
+- **`Vitrine-0.1.1-setup.exe`**: installs for your account only, into `%LOCALAPPDATA%\Programs\Vitrine`. No administrator
   rights; adds a Start menu entry and an uninstall entry in *Settings › Apps*. Your settings are kept on removal.
-- **`Vitrine-0.1.0-portable.zip`**: unzip anywhere and run `vitrine.exe`.
+- **`Vitrine-0.1.1-portable.zip`**: unzip anywhere and run `vitrine.exe`.
 
 > [!IMPORTANT]
 > The files are not code-signed yet, so Windows SmartScreen warns on first run: choose *More info › Run anyway*.

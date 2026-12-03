@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "benchmark"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "compatibility",
  "glass-engine",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "compatibility"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "serde",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "file-system",
  "glass-engine",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "file-system"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "search-engine",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "glass-demo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "glass-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "theme",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "inspector"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "compatibility",
  "platform-windows",
@@ -92,7 +92,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "launchpad"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "menu-bar"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "overview"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "platform-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "windows",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "search"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "search-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memchr",
  "memmap2",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glass-engine",
  "platform-windows",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "windows",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "theme"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "serde_json",
@@ -319,7 +319,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vitrine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "platform-windows",
  "ui",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "vitrine-explorer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "file-system",
  "glass-engine",
