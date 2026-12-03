@@ -99,15 +99,34 @@ Trung vị đo trên một máy (Xeon E3-1240 v5, GTX 1080 Ti, 24 GiB, Windows 1
 từ cùng một commit. Số của Windows và của Vitrine chỉ được so khi cả hai đo trên cùng build và máy đang rảnh; không loại bỏ số
 ngoại lai, cái gì không đo được thì ghi N/A.
 
-<!-- BENCH-TABLE -->
+| Phép đo | Windows | Vitrine | |
+|---|--:|--:|:--:|
+| Tệp: mở thư mục 1.000 tệp, tệp đầu tiên hiện ra | 417 ms | **63 ms** (48 ms khi thường trú) | nhanh hơn 6,7× |
+| Tệp: mở thư mục 100.000 tệp, liệt kê đủ | 480 ms | **213 ms** | nhanh hơn 2,3× |
+| Tìm trong 10.000 tệp: đúng tên | 9,5 ms | **1,0 ms** | nhanh hơn 9,7× |
+| Tìm trong 10.000 tệp: tiền tố | 43,8 ms | **1,5 ms** | nhanh hơn 30× |
+| Tìm trong 10.000 tệp: chuỗi con | 54,9 ms | **1,1 ms** | nhanh hơn 50× |
+| Tìm trong 10.000 tệp: tiếng Việt không dấu | 42,3 ms | **2,5 ms** | nhanh hơn 17× |
+| Tìm trong 10.000 tệp: không có kết quả | 3,2 ms | **2,7 ms** | nhanh hơn 1,2× |
+| Chuyển cửa sổ từ Dock / taskbar, 10 cửa sổ | **27,8 ms** | 31,4 ms | chậm hơn 1,1× |
+
+| Chỉ có ở Vitrine | Trung vị |
+|---|--:|
+| Launchpad mở (thường trú) · đóng | 17,7 ms · 13,7 ms |
+| Bảng tìm kiếm, từ phím tắt đến khung hình | 46 ms |
+| Tìm trong một triệu tên, từ phổ biến · tiếng Việt | 4,9 ms · 9,4 ms |
+| Kính, thời gian GPU mỗi khung 1080p | 0,17 ms |
+| Kính trên nền chuyển động, khoảng cách khung (60 Hz) | 16,66 ms |
+| CPU khi rảnh: Dock · Launchpad (ẩn) · Tìm kiếm (ẩn) | 0,04% · 0% · 0% |
+| Bộ nhớ riêng khi rảnh: Dock · Launchpad · Tìm kiếm | 17 · 41 · 25 MiB |
 
 ```mermaid
 xychart-beta
     title "Tìm tên tệp, 10.000 tệp (ms, thấp hơn là tốt hơn)"
     x-axis ["chính xác", "tiền tố", "chuỗi con", "tiếng Việt", "CJK"]
-    y-axis "ms" 0 --> 65
-    bar [10.1, 47.4, 60.0, 49.5, 46.2]
-    bar [1.3, 1.7, 1.3, 3.1, 1.6]
+    y-axis "ms" 0 --> 60
+    bar [9.5, 43.8, 54.9, 42.3, 42.8]
+    bar [1.0, 1.5, 1.1, 2.5, 1.5]
 ```
 <sub>Cột thứ nhất: Windows Search. Cột thứ hai: Vitrine. Windows Search được đo qua tiến trình khác còn Vitrine đo trong chính tiến
 trình của nó, và hai bên không có cùng tính năng.</sub>

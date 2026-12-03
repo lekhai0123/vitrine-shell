@@ -100,15 +100,34 @@ Medians on one machine (Xeon E3-1240 v5, GTX 1080 Ti, 24 GiB, Windows 10 19044, 
 built from the same commit. Native and Vitrine rows are compared only when both runs were on that build and the machine was
 quiet; outliers are kept, and anything that could not be measured is reported as N/A.
 
-<!-- BENCH-TABLE -->
+| Case | Windows | Vitrine | |
+|---|--:|--:|:--:|
+| Files: open a folder of 1,000 files, first items on screen | 417 ms | **63 ms** (48 ms resident) | 6.7× faster |
+| Files: open a folder of 100,000 files, every entry listed | 480 ms | **213 ms** | 2.3× faster |
+| Search 10,000 files: exact name | 9.5 ms | **1.0 ms** | 9.7× faster |
+| Search 10,000 files: prefix | 43.8 ms | **1.5 ms** | 30× faster |
+| Search 10,000 files: substring | 54.9 ms | **1.1 ms** | 50× faster |
+| Search 10,000 files: Vietnamese without accents | 42.3 ms | **2.5 ms** | 17× faster |
+| Search 10,000 files: no result | 3.2 ms | **2.7 ms** | 1.2× faster |
+| Window switch from the Dock / taskbar, 10 windows | **27.8 ms** | 31.4 ms | 1.1× slower |
+
+| Vitrine only | Median |
+|---|--:|
+| Launchpad opens (resident) · closes | 17.7 ms · 13.7 ms |
+| Search panel, hotkey to composed frame | 46 ms |
+| Search one million names, common word · Vietnamese | 4.9 ms · 9.4 ms |
+| Glass, GPU time per 1080p frame | 0.17 ms |
+| Glass over an animation, frame interval (60 Hz) | 16.66 ms |
+| CPU while idle: Dock · Launchpad (hidden) · Search (hidden) | 0.04% · 0% · 0% |
+| Private working set while idle: Dock · Launchpad · Search | 17 · 41 · 25 MiB |
 
 ```mermaid
 xychart-beta
     title "Filename search, 10,000 files (ms, lower is better)"
     x-axis ["exact", "prefix", "substring", "Vietnamese", "CJK"]
-    y-axis "ms" 0 --> 65
-    bar [10.1, 47.4, 60.0, 49.5, 46.2]
-    bar [1.3, 1.7, 1.3, 3.1, 1.6]
+    y-axis "ms" 0 --> 60
+    bar [9.5, 43.8, 54.9, 42.3, 42.8]
+    bar [1.0, 1.5, 1.1, 2.5, 1.5]
 ```
 <sub>First bar: Windows Search. Second bar: Vitrine. Windows Search is measured across processes and Vitrine inside its own process,
 and the two do not offer the same features.</sub>
