@@ -24,6 +24,25 @@ fn click() {
     }
 }
 
+/// Program of the foreground window, for notes.
+fn foreground_name() -> String {
+    // SAFETY: read-only queries.
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        use windows::Win32::System::Threading::*;
+        let name = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().and_then(|h| {
+            let mut buf = [0u16; 260];
+            let mut n = buf.len() as u32;
+            let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n);
+            let _ = CloseHandle(h);
+            r.ok().map(|()| String::from_utf16_lossy(&buf[..n as usize]))
+        });
+        name.and_then(|p| p.rsplit(std::path::MAIN_SEPARATOR).next().map(str::to_string))
+            .unwrap_or_else(|| format!("process {pid}"))
+    }
+}
+
 fn ask(dock: HWND, m: u32, i: usize) -> isize {
     // SAFETY: the dock answers with plain numbers.
     unsafe { SendMessageW(dock, m, Some(WPARAM(i)), Some(LPARAM(0))) }.0
@@ -56,6 +75,22 @@ fn switching(o: &Opts, dock: HWND, n: usize, out: &mut Out) -> Res<()> {
         .map(|i| (i, ask(dock, WM_LOCATE + 1, i)))
         .filter(|(_, h)| hs.contains(h))
         .collect();
+    // Windows refuses to move the pointer while a program running as administrator is in front (UIPI);
+    // then no click can reach the dock and the case says so instead of counting failures.
+    // SAFETY: moves the pointer onto itself.
+    if unsafe { SetCursorPos(old.x, old.y) }.is_err() {
+        let front = foreground_name();
+        out.add(
+            &format!("switch-{n}-windows"),
+            "switch_latency",
+            "ms",
+            vec![],
+            &format!("the pointer cannot be moved: {front} is in front and runs with higher rights (UIPI)"),
+        );
+        stop.store(true, Relaxed);
+        let _ = j.join();
+        return Ok(());
+    }
     let (mut lat, mut rng, mut last, mut fails) = (vec![], Rng(o.seed), 0isize, 0);
     while known.len() >= 2 && lat.len() < o.iterations.max(30) && fails < 10 {
         let (i, h) = known[rng.below(known.len())];
@@ -71,6 +106,23 @@ fn switching(o: &Opts, dock: HWND, n: usize, out: &mut Out) -> Res<()> {
             last = h;
         } else {
             fails += 1;
+            if std::env::var_os("VITRINE_BENCH_DEBUG").is_some() {
+                // SAFETY: read-only queries.
+                unsafe {
+                    let f = GetForegroundWindow();
+                    let mut c = [0u16; 64];
+                    let n = GetClassNameW(f, &mut c);
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    eprintln!(
+                        "click on item {i} did not switch: foreground {} ({:?}), pointer {},{}",
+                        String::from_utf16_lossy(&c[..n as usize]),
+                        f.0,
+                        p.x,
+                        p.y
+                    );
+                }
+            }
         }
     }
     // SAFETY: restores the user's pointer.

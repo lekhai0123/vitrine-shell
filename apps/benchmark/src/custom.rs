@@ -373,33 +373,18 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
             mem(pid).into_iter().collect(),
             "Windows Search runs in its own service and is not included",
         );
-        let (mut vis, mut fails) = (vec![], 0);
+        // The window stays shown (parked away when idle), so visibility says nothing; the time to the panel
+        // being composed comes from search.exe's own statistics ("activation").
         for _ in 0..o.iterations.max(30) {
-            let t = qpc();
             hotkey(hwnd);
-            // SAFETY: foreign window, read-only.
-            if pump_until(2000.0, || unsafe { IsWindowVisible(hwnd) }.as_bool()) {
-                vis.push(ms_since(t));
-            } else {
-                fails += 1;
-            }
             std::thread::sleep(Duration::from_millis(120));
             for c in ['r', 'e'] {
                 type_char(hwnd, c);
                 std::thread::sleep(Duration::from_millis(60));
             }
             hotkey(hwnd);
-            // SAFETY: as above.
-            pump_until(2000.0, || !unsafe { IsWindowVisible(hwnd) }.as_bool());
-            std::thread::sleep(Duration::from_millis(80));
+            std::thread::sleep(Duration::from_millis(200));
         }
-        out.add(
-            "ui",
-            "key_to_visible",
-            "ms",
-            vis,
-            &format!("WM_HOTKEY posted to the window to IsWindowVisible (the keyboard driver's few ms before Windows sends WM_HOTKEY are not included), about 1 ms polling, software-estimated; failures {fails}"),
-        );
         std::thread::sleep(Duration::from_secs(2));
         out.add(
             "ui",

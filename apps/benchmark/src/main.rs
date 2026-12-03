@@ -83,7 +83,7 @@ fn environment(o: &Opts) -> Res<()> {
         "timestamp": sh("powershell.exe", &["-NoProfile", "-Command", "(Get-Date).ToString('o')"]),
         "app_version": env!("CARGO_PKG_VERSION"),
         "git_commit": sh("git", &["rev-parse", "HEAD"]),
-        "git_dirty": sh("git", &["status", "--porcelain"]).map(|s| !s.is_empty()),
+        "git_dirty": sh("git", &["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)benchmark-results"]).map(|s| !s.is_empty()),
         "binary": if cfg!(debug_assertions) { "debug (do not publish)" } else { "release, thin LTO, crt-static" },
         "seed": o.seed, "iterations": o.iterations,
         "power_plan": sh("powercfg", &["/getactivescheme"]),
@@ -146,7 +146,7 @@ fn save(o: &Opts, suite: &str, ms: &[Metric], before: (f64, Option<f64>), after:
     std::fs::write(
         base.with_extension("json"),
         serde_json::to_string_pretty(&json!({"timestamp": ts, "git_commit": sh("git", &["rev-parse", "HEAD"]),
-        "git_dirty": sh("git", &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()), "seed": o.seed,
+        "git_dirty": sh("git", &["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)benchmark-results"]).map(|s| !s.is_empty()), "seed": o.seed,
         "conditions": {"cpu_before": before.0, "gpu_before": before.1, "cpu_after": after.0, "gpu_after": after.1, "valid": quiet(&before) && quiet(&after)},
         "metrics": ms}))?,
     )?;
