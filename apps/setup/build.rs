@@ -3,6 +3,12 @@
 use std::path::Path;
 
 fn main() {
+    // Common Controls 6: the dialogs in the current Windows look (task dialogs need it).
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!(
+        "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' \
+         version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+    );
     println!("cargo:rerun-if-env-changed=VITRINE_PAYLOAD");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let to = Path::new(&out).join("payload.bin");

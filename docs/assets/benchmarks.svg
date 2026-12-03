@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-label="Vitrine benchmarks: opens folders 6.7 times faster than File Explorer, searches file names up to 50 times faster than Windows Search">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07090f"/>
+      <stop offset="0.6" stop-color="#0b0f1c"/>
+      <stop offset="1" stop-color="#140c24"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.92" cy="0.05" r="0.55">
+      <stop offset="0" stop-color="#5e5ce6" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#5e5ce6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.05" cy="0.95" r="0.45">
+      <stop offset="0" stop-color="#0a84ff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#0a84ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5ac8fa"/>
+      <stop offset="1" stop-color="#7d7aff"/>
+    </linearGradient>
+    <linearGradient id="accentV" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7fd8ff"/>
+      <stop offset="1" stop-color="#8e8bff"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.075"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="logo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ac8fa"/>
+      <stop offset="1" stop-color="#5e5ce6"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.045"/>
+    </pattern>
+  </defs>
+  <style>
+    text { font-family: "Segoe UI Variable Display", "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; }
+    .lbl { font-size: 26px; fill: #e8ecf6; }
+    .dim { fill: #8a93a8; }
+    .cap { font-size: 21px; font-weight: 600; letter-spacing: 1.6px; fill: #7d8699; }
+    .val { font-size: 28px; font-weight: 600; fill: #e8ecf6; }
+  </style>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <rect width="1920" height="1080" fill="url(#dots)"/>
+  <rect width="1920" height="1080" fill="url(#glowA)"/>
+  <rect width="1920" height="1080" fill="url(#glowB)"/>
+
+  <!-- brand -->
+  <rect x="84" y="78" width="54" height="54" rx="14" fill="url(#logo)"/>
+  <path d="M100 95 L111 117 L122 95" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="156" y="117" font-size="34" font-weight="600" fill="#f2f4fa">Vitrine</text>
+
+  <!-- headline -->
+  <text x="84" y="232" font-size="80" font-weight="700" letter-spacing="-1.5" fill="#f5f7fc">Opens folders <tspan fill="url(#accent)">6.7× faster</tspan> than File Explorer</text>
+  <text x="86" y="290" font-size="29" fill="#9aa3b8">Each app as it is used every day: already running. Time until the first files are on screen.</text>
+
+  <!-- left: folders -->
+  <text x="86" y="368" class="cap">OPENING A FOLDER OF 1,000 FILES</text>
+  <text x="86" y="420" class="lbl" font-weight="600">Vitrine, resident</text>
+  <rect x="330" y="404" width="680" height="16" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="330" y="404" width="78" height="16" rx="8" fill="url(#accent)"/>
+  <text x="1150" y="421" class="val" text-anchor="end" fill="url(#accentV)">48 ms</text>
+  <text x="86" y="472" class="lbl dim">Vitrine, 2nd window</text>
+  <rect x="330" y="456" width="680" height="16" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="330" y="456" width="103" height="16" rx="8" fill="#7f8aa3"/>
+  <text x="1150" y="473" class="val" text-anchor="end">63 ms</text>
+  <text x="86" y="524" class="lbl dim">File Explorer</text>
+  <rect x="330" y="508" width="680" height="16" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="330" y="508" width="680" height="16" rx="8" fill="#4a5164"/>
+  <text x="1150" y="525" class="val" text-anchor="end">417 ms</text>
+
+  <text x="86" y="620" class="cap">OPENING A FOLDER OF 100,000 FILES · EVERY ENTRY LISTED</text>
+  <text x="86" y="672" class="lbl" font-weight="600">Vitrine Files</text>
+  <rect x="330" y="656" width="680" height="16" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="330" y="656" width="302" height="16" rx="8" fill="url(#accent)"/>
+  <text x="1150" y="673" class="val" text-anchor="end" fill="url(#accentV)">213 ms</text>
+  <text x="86" y="724" class="lbl dim">File Explorer</text>
+  <rect x="330" y="708" width="680" height="16" rx="8" fill="#ffffff" fill-opacity="0.07"/>
+  <rect x="330" y="708" width="680" height="16" rx="8" fill="#4a5164"/>
+  <text x="1150" y="725" class="val" text-anchor="end">480 ms</text>
+
+  <text x="86" y="820" class="cap">ALWAYS READY</text>
+  <text x="86" y="866" font-size="26" fill="#c9cfdd">Launchpad opens in <tspan font-weight="700" fill="url(#accentV)">18 ms</tspan>   ·   a new Files window in <tspan font-weight="700" fill="url(#accentV)">32 ms</tspan>   ·   <tspan font-weight="700" fill="url(#accentV)">0 %</tspan> CPU while idle</text>
+
+  <!-- right: search card -->
+  <rect x="1240" y="330" width="600" height="590" rx="30" fill="url(#card)"/>
+  <rect x="1240.5" y="330.5" width="599" height="589" rx="29.5" fill="none" stroke="url(#edge)"/>
+  <text x="1284" y="390" class="cap">FILE-NAME SEARCH</text>
+  <text x="1284" y="436" font-size="26" fill="#aab2c5">Against Windows Search on the same</text>
+  <text x="1284" y="470" font-size="26" fill="#aab2c5">10,000 files, complete results.</text>
+
+  <text x="1284" y="590" font-size="112" font-weight="800" letter-spacing="-3" fill="url(#accentV)">50×</text>
+  <text x="1500" y="545" font-size="30" font-weight="600" fill="#eef1f8">faster</text>
+  <text x="1500" y="582" font-size="23" fill="#8a93a8">substring · 1.1 vs 54.9 ms</text>
+
+  <text x="1284" y="724" font-size="112" font-weight="800" letter-spacing="-3" fill="url(#accentV)">30×</text>
+  <text x="1500" y="679" font-size="30" font-weight="600" fill="#eef1f8">faster</text>
+  <text x="1500" y="716" font-size="23" fill="#8a93a8">prefix · 1.5 vs 43.8 ms</text>
+
+  <text x="1284" y="858" font-size="112" font-weight="800" letter-spacing="-3" fill="url(#accentV)">17×</text>
+  <text x="1500" y="813" font-size="30" font-weight="600" fill="#eef1f8">faster</text>
+  <text x="1500" y="850" font-size="23" fill="#8a93a8">Vietnamese, no accents typed</text>
+
+  <text x="1284" y="900" font-size="22" fill="#7d8699">One million names: 4.9 ms</text>
+
+  <!-- footnote -->
+  <text x="86" y="975" font-size="21" fill="#6b7488">One PC (Xeon E3-1240 v5, GTX 1080 Ti, 24 GB, Windows 10 LTSC 2021), Vitrine 0.1.0, warm cache; median of 30 runs (10 for 100,000 files), lower is better.</text>
+  <text x="86" y="1005" font-size="21" fill="#6b7488">Native and Vitrine measured on the same build with the repository's own harness. Search: Windows Search is queried across processes, Vitrine in its own.</text>
+  <text x="86" y="1050" font-size="27" font-weight="600" fill="#dfe4ef">github.com/lekhai0123/vitrine-shell</text>
+  <text x="1836" y="1050" font-size="25" text-anchor="end" fill="#7d8699">Free · open source · pure Rust</text>
+</svg>

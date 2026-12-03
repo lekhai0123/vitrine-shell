@@ -8,10 +8,11 @@
 //! Installing writes the programs, a Start menu shortcut and an entry under
 //! HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitrine. Removing takes all of that away, and the
 //! sign-in task if *Start with Windows* was on; the user's settings in %LOCALAPPDATA%\Vitrine are kept.
+mod wizard;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -53,12 +54,16 @@ struct Opts {
     dir: PathBuf,
 }
 
-fn ask(title: &str, text: &str, yes: &str, no: &str, o: &Opts) -> bool {
-    o.quiet || ui::menu::ask(HWND::default(), title, text, yes, no)
-}
-fn tell(title: &str, text: &str, o: &Opts) {
-    if !o.quiet {
-        ui::menu::ask(HWND::default(), title, text, "OK", "Close");
+fn failed(text: &str, o: &Opts) {
+    if o.quiet {
+        eprintln!("{text}");
+    } else {
+        wizard::show(&wizard::Page {
+            instruction: "Setup could not finish",
+            content: text,
+            error: true,
+            ..Default::default()
+        });
     }
 }
 
@@ -179,21 +184,68 @@ fn install(o: &Opts) -> Result<(), String> {
     let Some(list) = files(PAYLOAD).filter(|l| !l.is_empty()) else {
         return Err("This setup carries no programs. Build it with scripts\\package.ps1.".into());
     };
-    if !ask(
-        &format!("Install Vitrine {VERSION}"),
-        &format!("For you only, into {}. No administrator rights needed.", o.dir.display()),
-        "Install",
-        "Cancel",
-        o,
-    ) {
+    let mut start = false;
+    if !o.quiet {
+        let content = format!(
+            "A Dock, a menu bar, Search, Launchpad and Files for Windows, in the spirit of macOS. It runs beside \
+             the Windows shell and can be removed at any time.\n\nInstalled for your account only, in:\n{}",
+            o.dir.display()
+        );
+        let (go, tick) = wizard::show(&wizard::Page {
+            instruction: &format!("Install Vitrine {VERSION}"),
+            content: &content,
+            primary: Some("Install"),
+            check: Some("Start Vitrine when setup is done"),
+            details: Some(
+                "Programs: Vitrine, menu bar, Dock, Search, Launchpad, Files, Overview and Settings.\n\
+                 Start menu: \"Vitrine\" and \"Vitrine Settings\".\n\
+                 Settings › Apps: an entry to remove it again.\n\
+                 No administrator rights, nothing for other users, Explorer is not changed. \
+                 Your settings are kept in %LOCALAPPDATA%\\Vitrine.",
+            ),
+            footer: Some(
+                "Free and open source (MIT or Apache-2.0) · \
+                 <a href=\"https://github.com/lekhai0123/vitrine-shell\">github.com/lekhai0123/vitrine-shell</a>",
+            ),
+            ..Default::default()
+        });
+        if !go {
+            return Ok(());
+        }
+        start = tick;
+    }
+    let (dir, register) = (o.dir.clone(), o.register);
+    let job = move |report: &dyn Fn(f32, &str)| put(&dir, register, &list, report);
+    if o.quiet {
+        job(&|_, _| {})?;
         return Ok(());
     }
+    wizard::progress("Installing Vitrine", job)?;
+    wizard::show(&wizard::Page {
+        instruction: "Vitrine is installed",
+        content: "It is in the Start menu. Quit it from the menu bar or with Ctrl+Alt+Shift+Backspace, and remove it in \
+                  Settings › Apps whenever you like.",
+        ..Default::default()
+    });
+    if start {
+        let _ = Command::new(o.dir.join("vitrine.exe")).spawn();
+    }
+    Ok(())
+}
+
+/// Writes the programs, the uninstaller, the Start menu entries and the Apps entry, reporting progress.
+fn put(dir: &Path, register_it: bool, list: &[(String, &[u8])], report: &dyn Fn(f32, &str)) -> Result<(), String> {
+    // Shortcuts are COM objects; this runs on its own thread.
+    let _com = platform_windows::ComApartment::new(COINIT_APARTMENTTHREADED);
     let names: Vec<String> = list.iter().map(|(n, _)| n.clone()).collect();
-    std::fs::create_dir_all(&o.dir).map_err(|e| format!("{}: {e}", o.dir.display()))?;
-    stop(&o.dir, &names);
+    report(0.02, "Closing Vitrine if it is running…");
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    stop(dir, &names);
+    let total: u64 = list.iter().map(|(_, d)| d.len() as u64).sum::<u64>().max(1);
     let mut bytes = 0u64;
-    for (name, data) in &list {
-        let to = o.dir.join(name);
+    for (name, data) in list {
+        report(0.05 + 0.85 * bytes as f32 / total as f32, &format!("Copying {name}"));
+        let to = dir.join(name);
         // Written beside the target first, so a failure never leaves half a program behind.
         let part = to.with_extension("part");
         patiently(|| std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, &to))).map_err(|e| {
@@ -203,22 +255,22 @@ fn install(o: &Opts) -> Result<(), String> {
         bytes += data.len() as u64;
     }
     // A copy of the installer stays as the uninstaller.
+    report(0.92, "Adding the uninstaller…");
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let setup = o.dir.join(SELF_NAME);
+    let setup = dir.join(SELF_NAME);
     if !same(&me, &setup) {
         std::fs::copy(&me, &setup).map_err(|e| format!("{SELF_NAME}: {e}"))?;
     }
-    if o.register {
+    if register_it {
+        report(0.96, "Adding Vitrine to the Start menu…");
         let menu = start_menu();
-        shortcut(&menu.join("Vitrine.lnk"), &o.dir.join("vitrine.exe"), "Dock, menu bar, Search, Launchpad and Files")
+        shortcut(&menu.join("Vitrine.lnk"), &dir.join("vitrine.exe"), "Dock, menu bar, Search, Launchpad and Files")
             .map_err(|e| format!("Start menu shortcut: {e}"))?;
-        shortcut(&menu.join("Vitrine Settings.lnk"), &o.dir.join("settings.exe"), "Settings of Vitrine")
+        shortcut(&menu.join("Vitrine Settings.lnk"), &dir.join("settings.exe"), "Settings of Vitrine")
             .map_err(|e| format!("Start menu shortcut: {e}"))?;
-        register(&o.dir, bytes).map_err(|e| format!("Apps entry: {e}"))?;
+        register(dir, bytes).map_err(|e| format!("Apps entry: {e}"))?;
     }
-    if ask("Vitrine is installed", "It is in the Start menu. Start it now?", "Start", "Later", o) && !o.quiet {
-        let _ = Command::new(o.dir.join("vitrine.exe")).spawn();
-    }
+    report(1.0, "Done");
     Ok(())
 }
 
@@ -246,25 +298,53 @@ fn uninstall(o: &Opts, from_temp: bool) -> Result<(), String> {
         c.spawn().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    if !ask(
-        "Remove Vitrine?",
-        "Windows' own taskbar comes back. Your settings stay, in case you return.",
-        "Remove",
-        "Cancel",
-        o,
-    ) {
-        return Ok(());
+    if !o.quiet {
+        let (go, _) = wizard::show(&wizard::Page {
+            instruction: "Remove Vitrine?",
+            content: "Vitrine closes, and Windows' own taskbar comes back if it was hidden. Your settings stay in \
+                      %LOCALAPPDATA%\\Vitrine, in case you return.",
+            primary: Some("Remove"),
+            ..Default::default()
+        });
+        if !go {
+            return Ok(());
+        }
     }
+    let (dir, register_it, me2) = (o.dir.clone(), o.register, me.clone());
+    let job = move |report: &dyn Fn(f32, &str)| take_away(&dir, register_it, from_temp, &me2, report);
+    if o.quiet {
+        return job(&|_, _| {});
+    }
+    wizard::progress("Removing Vitrine", job)?;
+    wizard::show(&wizard::Page {
+        instruction: "Vitrine is removed",
+        content: "Your settings are still in %LOCALAPPDATA%\\Vitrine; delete that folder to forget them too.",
+        ..Default::default()
+    });
+    Ok(())
+}
+
+fn take_away(
+    dir: &Path,
+    register_it: bool,
+    from_temp: bool,
+    me: &Path,
+    report: &dyn Fn(f32, &str),
+) -> Result<(), String> {
+    let o = Opts { quiet: true, register: register_it, dir: dir.to_path_buf() };
     // Every program of the bundle, plus the uninstaller; nothing else in the folder is touched.
     let mut names: Vec<String> = files(PAYLOAD).unwrap_or_default().into_iter().map(|(n, _)| n).collect();
     names.push(SELF_NAME.into());
     // Start with Windows off: the sign-in task or the Startup shortcut goes.
+    report(0.1, "Turning off Start with Windows…");
     let settings = o.dir.join("settings.exe");
     if o.register && settings.exists() {
         let _ = Command::new(&settings).arg("--startup-off").status();
     }
+    report(0.25, "Closing Vitrine…");
     stop(&o.dir, &names);
     if o.register {
+        report(0.45, "Removing the Start menu and Apps entries…");
         let menu = start_menu();
         let _ = std::fs::remove_file(menu.join("Vitrine.lnk"));
         let _ = std::fs::remove_file(menu.join("Vitrine Settings.lnk"));
@@ -273,6 +353,7 @@ fn uninstall(o: &Opts, from_temp: bool) -> Result<(), String> {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(KEY));
         }
     }
+    report(0.6, "Removing the programs…");
     let mut left = vec![];
     for n in &names {
         let p = o.dir.join(n);
@@ -287,12 +368,12 @@ fn uninstall(o: &Opts, from_temp: bool) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         let _ = Command::new("cmd")
             .args(["/c", "ping", "-n", "3", "127.0.0.1", ">nul", "&", "del", "/q"])
-            .arg(&me)
+            .arg(me)
             .creation_flags(0x0800_0000)
             .spawn();
     }
     if left.is_empty() {
-        tell("Vitrine is removed", "Settings stay in %LOCALAPPDATA%\\Vitrine; delete that folder to forget them.", o);
+        report(1.0, "Done");
         Ok(())
     } else {
         Err(format!("Still in use, not removed: {}", left.join(", ")))
@@ -307,14 +388,15 @@ fn main() {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs\\Vitrine")
         });
     let o = Opts { quiet: has("--quiet"), register: !has("--no-register"), dir };
+    // SAFETY: process-wide setting, first thing; sharp text at any display scaling.
+    unsafe {
+        use windows::Win32::UI::HiDpi::*;
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let _com = platform_windows::ComApartment::new(COINIT_APARTMENTTHREADED);
     let r = if has("--uninstall") { uninstall(&o, has("--from-temp")) } else { install(&o) };
     if let Err(e) = r {
-        if o.quiet {
-            eprintln!("{e}");
-        } else {
-            tell("Vitrine setup", &e, &o);
-        }
+        failed(&e, &o);
         std::process::exit(1);
     }
 }

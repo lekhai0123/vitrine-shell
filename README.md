@@ -96,6 +96,8 @@ GPU and process memory: they are never written to disk or sent anywhere.
 
 ## Benchmarks
 
+<p align="center"><img src="docs/assets/benchmarks.png" width="100%" alt="Vitrine opens folders 6.7 times faster than File Explorer and searches file names up to 50 times faster than Windows Search"></p>
+
 Medians on one machine (Xeon E3-1240 v5, GTX 1080 Ti, 24 GiB, Windows 10 19044, 1080p 60 Hz), full profile, all suites
 built from the same commit. Native and Vitrine rows are compared only when both runs were on that build and the machine was
 quiet; outliers are kept, and anything that could not be measured is reported as N/A.

@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
@@ -107,8 +107,12 @@ impl Look {
 pub fn dpi(h: HWND) -> u32 {
     static TEST: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let set = TEST.get_or_init(|| std::env::var("VITRINE_DPI").ok()?.parse().ok().filter(|d| (96..=480).contains(d)));
-    // SAFETY: plain query.
-    set.unwrap_or_else(|| unsafe { GetDpiForWindow(h) })
+    // SAFETY: plain queries. Without a window (an installer's first question) the system's value applies;
+    // 0 would make everything zero-sized.
+    set.unwrap_or_else(|| match unsafe { GetDpiForWindow(h) } {
+        0 => unsafe { GetDpiForSystem() }.max(96),
+        d => d,
+    })
 }
 
 fn on_battery() -> bool {

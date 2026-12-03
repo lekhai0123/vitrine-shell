@@ -759,10 +759,23 @@ pub fn ask(owner: HWND, title: &str, text: &str, yes: &str, no: &str) -> bool {
     };
     paint(hot);
     let mut answer = false;
+    // Without an owner (an installer, a first question) there is no window of ours in front to borrow the input
+    // from: the question becomes an ordinary window that takes the focus and shows in the taskbar.
+    let alone = owner.is_invalid();
     // SAFETY: modal loop as in `popup`.
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if alone {
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) & !(WS_EX_NOACTIVATE.0 as i32) & !(WS_EX_TOOLWINDOW.0 as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_APPWINDOW.0 as i32);
+            let _ = SetWindowTextW(hwnd, &HSTRING::from(title));
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
         SetCapture(hwnd);
+        // Capture can be refused (no input to this program yet); losing it later still means "dismissed".
+        let mut held = GetCapture() == hwnd;
         let mut msg = MSG::default();
         let which = |l: LPARAM, from: HWND| {
             let p = screen_point(l, from);
@@ -773,7 +786,13 @@ pub fn ask(owner: HWND, title: &str, text: &str, yes: &str, no: &str) -> bool {
             })
         };
         loop {
-            if GetCapture() != hwnd {
+            // Closed from the taskbar.
+            if !IsWindow(Some(hwnd)).as_bool() {
+                break;
+            }
+            if GetCapture() == hwnd {
+                held = true;
+            } else if held || !alone {
                 break;
             }
             let r = GetMessageW(&mut msg, None, 0, 0);

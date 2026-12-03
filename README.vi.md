@@ -95,6 +95,8 @@ trong GPU và bộ nhớ tiến trình: không bao giờ ghi ra đĩa hay gửi 
 
 ## Hiệu năng
 
+<p align="center"><img src="docs/assets/benchmarks.png" width="100%" alt="Vitrine mở thư mục nhanh hơn File Explorer 6,7 lần và tìm tên tệp nhanh hơn Windows Search tới 50 lần"></p>
+
 Trung vị đo trên một máy (Xeon E3-1240 v5, GTX 1080 Ti, 24 GiB, Windows 10 19044, 1080p 60 Hz), profile đầy đủ, mọi suite build
 từ cùng một commit. Số của Windows và của Vitrine chỉ được so khi cả hai đo trên cùng build và máy đang rảnh; không loại bỏ số
 ngoại lai, cái gì không đo được thì ghi N/A.

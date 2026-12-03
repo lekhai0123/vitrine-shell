@@ -12,4 +12,3 @@ path = "src/main.rs"
 [dependencies]
 windows.workspace = true
 platform-windows.workspace = true
-ui.workspace = true

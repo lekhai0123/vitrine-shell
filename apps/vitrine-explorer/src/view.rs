@@ -1,7 +1,7 @@
 //! Layout, hit testing and painting. Everything is in logical pixels; only visible rows are touched.
 use crate::icons::{self, Kind};
 use crate::model::{Geo, Mode, Tab};
-use crate::places::{self, Data, Layout, Section};
+use crate::places::{self, Data, Layout, Place, Section};
 use crate::tags;
 use crate::work::{Image, ImageKey, Images, Wake};
 use crate::{WM_BG, Win};
@@ -22,6 +22,11 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsZoomed, Set
 use windows::core::{Result, w};
 
 const ROW: f32 = 30.0;
+
+/// Height of a sidebar place: drives also show a usage bar and its numbers.
+fn place_height(p: &Place) -> f32 {
+    if p.space.is_some() { ROW + 22.0 } else { ROW }
+}
 const HEAD: f32 = 28.0;
 /// Header of each pane in split view.
 const PANE: f32 = 34.0;
@@ -394,7 +399,7 @@ impl Ui {
             }
             for (i, p) in self.data.places.iter().enumerate().filter(|p| p.1.section == s) {
                 out.push((Row::Place(i), y));
-                y += if p.space.is_some() { ROW + 22.0 } else { ROW };
+                y += place_height(p);
             }
         }
         if tags > 0 {
@@ -841,7 +846,8 @@ fn draw_side(
                 }
                 Row::Place(i) => {
                     let p = &u.data.places[i];
-                    let tall = if p.space.is_some() { ROW + 8.0 } else { ROW };
+                    // The whole row, the usage numbers below the bar included, is one target and one highlight.
+                    let tall = place_height(p);
                     let r = rect(8.0, y, w - 16.0, tall - 2.0);
                     hits.push((clipped(r), Hot::Place(i)));
                     let on = p.path == *here;
