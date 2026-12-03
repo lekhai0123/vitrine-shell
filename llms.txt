@@ -5,4 +5,5 @@
 - [README](README.md): features, benchmarks, build, FAQ
 - [Architecture](docs/ARCHITECTURE.md): design, measurements, known limits (Vietnamese)
 - [Feature research](docs/FEATURE-RESEARCH.md): what was added or left out, and why (Vietnamese)
-- [Benchmark results](benchmark-results/report.md): raw comparison with the native Windows shell
+- [Benchmark harness](apps/benchmark): reproduces the README numbers against the native Windows shell
+- [Releases](https://github.com/lekhai0123/vitrine-shell/releases): per-user installer and portable zip

@@ -1120,6 +1120,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // For the uninstaller: Start with Windows off where it starts this copy, nothing else.
+    if std::env::args().any(|a| a == "--startup-off") {
+        let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
+        model::startup_off_if_ours();
+        return Ok(());
+    }
     // SAFETY: window and COM objects live on this thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

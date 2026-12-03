@@ -42,7 +42,7 @@ desktop you had.
 
 > [!NOTE]
 > **Early release.** Developed and tested on one machine: Windows 10 LTSC 2021 (build 19044), a 1080p 60 Hz display at 100%
-> scaling. Windows 11, other scaling and multiple monitors are untested. There are no prebuilt binaries yet.
+> scaling. Windows 11, other scaling and multiple monitors are untested.
 
 ## Highlights
 
@@ -147,6 +147,20 @@ and the two do not offer the same features.</sub>
 
 ## Quick start
 
+### Install
+
+Download from [Releases](https://github.com/lekhai0123/vitrine-shell/releases/latest):
+
+- **`Vitrine-0.1.0-setup.exe`**: installs for your account only, into `%LOCALAPPDATA%\Programs\Vitrine`. No administrator
+  rights; adds a Start menu entry and an uninstall entry in *Settings › Apps*. Your settings are kept on removal.
+- **`Vitrine-0.1.0-portable.zip`**: unzip anywhere and run `vitrine.exe`.
+
+> [!IMPORTANT]
+> The files are not code-signed yet, so Windows SmartScreen warns on first run: choose *More info › Run anyway*.
+> Each release lists SHA-256 checksums to compare with `Get-FileHash`.
+
+### Build from source
+
 Requirements: Windows 10, [Rust](https://rustup.rs) (edition 2024), Visual Studio 2022 Build Tools with the Windows SDK.
 
 ```powershell
@@ -156,6 +170,7 @@ cargo build --release --workspace
 .\target\release\vitrine.exe            # menu bar, Dock, Search, Launchpad and Files
 .\target\release\vitrine.exe --quit     # stop everything and give the desktop back
 .\target\release\vitrine.exe --safe     # no glass, no capture
+.\scripts\package.ps1                   # installer and portable zip in dist\
 ```
 
 | Shortcut | Action |

@@ -175,6 +175,54 @@ fn task(on: bool, exe: &std::path::Path) -> Result<()> {
     }
 }
 
+/// For the uninstaller: turns Start with Windows off only where it starts this copy of Vitrine, so removing one
+/// installation never changes another (for example a build started from its own folder).
+pub fn startup_off_if_ours() {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::TaskScheduler::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::BSTR;
+    let Ok(me) = std::env::current_exe() else { return };
+    let ours = me.with_file_name("vitrine.exe");
+    let same = |p: &str| {
+        let p = p.trim_matches('"');
+        !p.is_empty()
+            && match (std::fs::canonicalize(p), std::fs::canonicalize(&ours)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => p.eq_ignore_ascii_case(&ours.to_string_lossy()),
+            }
+    };
+    // SAFETY: COM initialised by the caller; strings live for their calls.
+    unsafe {
+        let _ = (|| -> Result<()> {
+            let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let none = VARIANT::default();
+            s.Connect(&none, &none, &none, &none)?;
+            let root = s.GetFolder(&BSTR::from("\\"))?;
+            let name = BSTR::from(task_name());
+            let a: IExecAction = root.GetTask(&name)?.Definition()?.Actions()?.get_Item(1)?.cast()?;
+            let mut path = BSTR::new();
+            a.Path(&mut path)?;
+            if same(&path.to_string()) {
+                root.DeleteTask(&name, 0)?;
+            }
+            Ok(())
+        })();
+        let link = startup_link();
+        let target = (|| -> Result<String> {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            l.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
+            let mut buf = [0u16; 260];
+            l.GetPath(&mut buf, std::ptr::null_mut(), 0)?;
+            Ok(String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)]))
+        })();
+        if target.is_ok_and(|t| same(&t)) {
+            let _ = std::fs::remove_file(link);
+        }
+    }
+}
+
 /// Whether Vitrine starts at sign-in, by task or by shortcut.
 pub fn starts_with_windows() -> bool {
     use windows::Win32::System::Com::*;

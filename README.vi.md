@@ -41,7 +41,7 @@ chạy native. Không chèn mã vào Explorer, không cần quyền quản trị
 
 > [!NOTE]
 > **Phiên bản đầu.** Mới phát triển và thử trên một máy: Windows 10 LTSC 2021 (build 19044), màn hình 1080p 60 Hz, tỉ lệ 100%.
-> Windows 11, tỉ lệ khác và nhiều màn hình chưa được thử. Chưa có bản cài sẵn.
+> Windows 11, tỉ lệ khác và nhiều màn hình chưa được thử.
 
 ## Điểm nổi bật
 
@@ -146,6 +146,20 @@ trình của nó, và hai bên không có cùng tính năng.</sub>
 
 ## Bắt đầu nhanh
 
+### Cài đặt
+
+Tải từ [Releases](https://github.com/lekhai0123/vitrine-shell/releases/latest):
+
+- **`Vitrine-0.1.0-setup.exe`**: cài riêng cho tài khoản của bạn vào `%LOCALAPPDATA%\Programs\Vitrine`. Không cần quyền quản
+  trị; thêm mục trong Start menu và mục gỡ cài đặt trong *Cài đặt › Ứng dụng*. Gỡ đi vẫn giữ lại cài đặt của bạn.
+- **`Vitrine-0.1.0-portable.zip`**: giải nén ở đâu cũng được rồi chạy `vitrine.exe`.
+
+> [!IMPORTANT]
+> Các tệp chưa được ký số, nên lần chạy đầu Windows SmartScreen sẽ cảnh báo: chọn *More info › Run anyway*.
+> Mỗi bản phát hành có kèm mã SHA-256 để đối chiếu bằng `Get-FileHash`.
+
+### Tự build từ mã nguồn
+
 Yêu cầu: Windows 10, [Rust](https://rustup.rs) (edition 2024), Visual Studio 2022 Build Tools kèm Windows SDK.
 
 ```powershell
@@ -155,6 +169,7 @@ cargo build --release --workspace
 .\target\release\vitrine.exe            # thanh menu, Dock, Tìm kiếm, Launchpad và Tệp
 .\target\release\vitrine.exe --quit     # dừng tất cả, trả lại màn hình như cũ
 .\target\release\vitrine.exe --safe     # không kính, không chụp nền
+.\scripts\package.ps1                   # bộ cài và bản zip trong dist\
 ```
 
 | Phím tắt | Tác dụng |

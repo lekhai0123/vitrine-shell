@@ -3,3 +3,7 @@
 /benchmark-results/traces/
 /bench-data/
 *.etl
+/dist/
+/benchmark-results/
+/reports/system-profile.json
+/reports/hardware-profile.json
