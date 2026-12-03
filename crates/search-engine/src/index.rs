@@ -196,7 +196,10 @@ impl Index {
         let mut at = off[row] as usize;
         while let Some(p) = finder.find(&blob[at..]) {
             let pos = (at + p) as u32;
-            row += off[row..range.end].partition_point(|o| *o <= pos) - 1;
+            // Usually the match is in the row the search started from (a common word): no binary search.
+            if off[row + 1] <= pos {
+                row += off[row..range.end].partition_point(|o| *o <= pos) - 1;
+            }
             if !f(row) {
                 return;
             }
@@ -247,12 +250,32 @@ impl Index {
             return vec![];
         }
         let accents = q.has_accents();
+        let (off, bytes, qlen) = (self.fold_off(), self.fold_bytes(), q.folded.len());
         let top = self.spread(limit, |range, top| {
             let mut seen = 0u32;
             self.rows(range, q.needle(), |r| {
                 seen += 1;
                 if seen.is_multiple_of(4096) && cancelled() {
                     return false;
+                }
+                // Once the list is full, a row whose best possible score cannot beat the last kept one is
+                // skipped unscored. Rows come in order and an equal score keeps the earlier row, so the
+                // result is exactly what scoring everything gives; a query matching most names gets cheap.
+                if top.floor != i32::MIN {
+                    let (start, len) = (off[r] as usize, (off[r + 1] - off[r]) as usize - 1);
+                    let bonus = if len == qlen {
+                        400
+                    } else if len > qlen && bytes[start + qlen] == b'.' {
+                        350
+                    } else if q.tokens.len() > 1 {
+                        100
+                    } else {
+                        0
+                    };
+                    let best = 800 + bonus + if accents { 150 } else { 0 } - (len.min(120) as i32) / 2;
+                    if best <= top.floor {
+                        return true;
+                    }
                 }
                 if let Some(mut s) = score(q, self.folded(r)) {
                     if accents && self.name(r as u32).to_lowercase().contains(&q.raw) {
@@ -433,6 +456,44 @@ mod tests {
             }
             assert!(!want.is_empty(), "{q}");
             assert_eq!(got, want, "{q}");
+        }
+    }
+    /// The shortcut for full lists must give exactly the ranking of scoring every row.
+    #[test]
+    fn top_k_equals_full_ranking() {
+        let words = ["report", "archive", "báo cáo", "design", "rep", "report.txt", "x report"];
+        let mut names: Vec<String> = (0..60_000u32)
+            .map(|n| {
+                let w = words[(n.wrapping_mul(2_654_435_761) >> 29) as usize % words.len()];
+                match n % 5 {
+                    0 => w.to_string(),
+                    1 => format!("{w}.{}", n % 7),
+                    2 => format!("{w} {n:05}.txt"),
+                    3 => format!("a {w} b {}", "z".repeat((n % 90) as usize)),
+                    _ => format!("{n} {w}"),
+                }
+            })
+            .collect();
+        names.push("Báo cáo".into());
+        let (_t, i) = build("topk", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        for q in ["report", "rep", "báo cáo", "bao cao", "report txt", "design", "x", "0001"] {
+            let qq = Query::new(q);
+            for k in [1, 7, 40, 300] {
+                let got: Vec<u32> = i.search(&qq, k, &|| false).iter().map(|m| m.id).collect();
+                let mut all = Top::new(names.len() + 1);
+                for r in 0..i.len() {
+                    if let Some(mut s) = score(&qq, i.folded(r)) {
+                        if qq.has_accents() && i.name(r as u32).to_lowercase().contains(&qq.raw) {
+                            s += 150;
+                        }
+                        all.push(Match { score: s, id: r as u32 });
+                    }
+                }
+                let mut want = all.finish();
+                want.truncate(k);
+                let want: Vec<u32> = want.iter().map(|m| m.id).collect();
+                assert_eq!(got, want, "{q} top {k}");
+            }
         }
     }
     #[test]
