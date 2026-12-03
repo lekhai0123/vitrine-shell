@@ -50,6 +50,7 @@ impl Policy {
 
 struct Part {
     exe: &'static str,
+    args: &'static [&'static str],
     child: Option<Child>,
     policy: Policy,
 }
@@ -58,6 +59,7 @@ impl Part {
     fn start(&mut self, safe: bool) {
         let Ok(me) = std::env::current_exe() else { return };
         let mut c = Command::new(me.with_file_name(self.exe));
+        c.args(self.args);
         if safe || self.policy.safe {
             c.arg("--safe");
         }
@@ -103,7 +105,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if has("--quit") {
             SetEvent(quit.0)?;
             // Components may run without a supervisor.
-            for e in ["dock.exe", "menu-bar.exe", "search.exe"] {
+            for e in ["dock.exe", "menu-bar.exe", "search.exe", "launchpad.exe"] {
                 ui::appearance::launch(e, &["--quit"]);
             }
             return Ok(());
@@ -114,12 +116,18 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         ResetEvent(quit.0)?;
         let safe = has("--safe");
-        let mut parts: Vec<Part> =
-            [("menu-bar.exe", "--no-menu-bar"), ("dock.exe", "--no-dock"), ("search.exe", "--no-search")]
-                .into_iter()
-                .filter(|(_, off)| !has(off))
-                .map(|(exe, _)| Part { exe, child: None, policy: Policy::default() })
-                .collect();
+        let all: [(&str, &str, &[&str]); 4] = [
+            ("menu-bar.exe", "--no-menu-bar", &[]),
+            ("dock.exe", "--no-dock", &[]),
+            ("search.exe", "--no-search", &[]),
+            // Waits hidden, so opening it is instant.
+            ("launchpad.exe", "--no-launchpad", &["--background"]),
+        ];
+        let mut parts: Vec<Part> = all
+            .into_iter()
+            .filter(|(_, off, _)| !has(off))
+            .map(|(exe, _, args)| Part { exe, args, child: None, policy: Policy::default() })
+            .collect();
         for p in &mut parts {
             p.start(safe);
         }

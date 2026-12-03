@@ -9,7 +9,7 @@ pub fn run(c: Corner) {
         Corner::None => {}
         Corner::Overview => launch("overview.exe", &["--show"]),
         Corner::AppWindows => launch("overview.exe", &["--show", "--app"]),
-        Corner::Launchpad => launch("launchpad.exe", &["--show"]),
+        Corner::Launchpad => crate::appearance::launchpad(),
         Corner::Search => launch("search.exe", &["--show"]),
         Corner::Desktop => show_desktop(),
         // SAFETY: documented call.

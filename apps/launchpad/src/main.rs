@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 //! Every installed app in a full-screen grid: folders, drag to arrange, the most used first, instant filtering.
-//! Started on demand, gone when done.
-//! launchpad [--show] [--safe]
+//! Stays resident and hidden after its first opening (or from the start with --background), so opening it
+//! again is a matter of showing a window that is ready.
+//! launchpad [--show] [--background] [--quit] [--safe]
 mod icon;
 mod model;
 
@@ -38,6 +39,8 @@ const WM_ICON: u32 = WM_APP + 2;
 const WM_APPS: u32 = WM_APP + 3;
 const WM_UIA: u32 = WM_APP + 60;
 const T_BYE: usize = 1;
+/// The app list is read again on opening when it is older than this, seconds.
+const STALE: f64 = 30.0;
 const T_FLIP: usize = 2;
 const ICON: f32 = 76.0;
 const CELL: (f32, f32) = (150.0, 144.0);
@@ -121,6 +124,9 @@ struct App {
     icon_rx: Receiver<shell::Icon>,
     bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
     armed: bool,
+    /// When the app list was last read, and when focus moving away last hid the window (qpc seconds).
+    refreshed: f64,
+    lost: f64,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -951,14 +957,81 @@ impl uia::Source for Access {
     }
 }
 
-/// Hides at once and ends the process after `ms`.
-fn quit(ms: u32) {
+thread_local!(static HIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Hides Launchpad; it stays ready for the next opening. `_ms` was the delay before the old process ended.
+fn quit(_ms: u32) {
+    // The focus leaving because of this is not a click elsewhere.
+    HIDING.set(true);
     // SAFETY: own window; posted so it also works from inside `with`.
     unsafe {
         if let Some(h) = ui::appearance::find("VitrineLaunchpad") {
             let _ = ShowWindowAsync(h, SW_HIDE);
-            let _ = SetTimer(Some(h), T_BYE, ms.max(10), None);
+            let _ = SetTimer(Some(h), T_BYE, 10, None);
         }
+    }
+}
+
+/// Reads the installed apps on a worker; the result arrives as WM_APPS.
+fn read_apps(hwnd: HWND) -> Receiver<Vec<sources::App>> {
+    let (tx, rx) = channel();
+    let raw = hwnd.0 as isize;
+    let _ = std::thread::Builder::new().name("apps".into()).spawn(move || {
+        let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return };
+        if tx.send(sources::apps().unwrap_or_default()).is_ok() {
+            // SAFETY: posting to a window that may be gone only fails.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(raw as _)), WM_APPS, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+    rx
+}
+
+impl App {
+    /// After hiding: back to the first page with an empty search, nothing held.
+    fn rest(&mut self) {
+        self.armed = false;
+        self.open = None;
+        self.press = None;
+        self.drag = None;
+        self.sel = None;
+        self.edit = Edit::default();
+        self.utf16 = Utf16::default();
+        self.page = 0;
+        self.slide = Spring::new(0.0, 16.0);
+        self.refilter();
+        // SAFETY: own window.
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = KillTimer(Some(self.hwnd), T_FLIP);
+        }
+    }
+    fn visible(&self) -> bool {
+        // SAFETY: plain query.
+        unsafe { IsWindowVisible(self.hwnd).as_bool() }
+    }
+    /// Shows the ready window: drawn first, then put on screen and given the keyboard.
+    fn show(&mut self) {
+        let look = Look::current();
+        if look.ap != self.look.ap || look.dark != self.look.dark {
+            self.look = look;
+            self.panel.restyle(params(&self.look), self.look.palette);
+            self.panel.reset_background();
+        }
+        let now = qpc();
+        if now - self.refreshed > STALE {
+            self.refreshed = now;
+            self.rx = read_apps(self.hwnd);
+        }
+        self.last = now;
+        self.paint();
+        // SAFETY: own window; the opener passed its foreground right on.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        self.armed = true;
     }
 }
 
@@ -1189,8 +1262,31 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
-        // SAFETY: the goodbye timer.
-        WM_TIMER => unsafe { PostQuitMessage(0) },
+        WM_TIMER if w.0 == T_BYE => {
+            // SAFETY: own timer.
+            unsafe {
+                let _ = KillTimer(Some(h), T_BYE);
+            }
+            HIDING.set(false);
+            with(|a| {
+                if !a.visible() {
+                    a.rest();
+                }
+            });
+        }
+        m if m == ui::appearance::LAUNCHPAD_TOGGLE => {
+            with(|a| {
+                if a.visible() {
+                    quit(0);
+                } else if qpc() - a.lost > 0.3 {
+                    // A click on the opener (Dock, corner) takes the focus first and hides it: that click
+                    // meant "close", so it stays closed.
+                    a.show();
+                }
+            });
+        }
+        // SAFETY: plain request to end the message loop.
+        m if m == ui::appearance::LAUNCHPAD_EXIT => unsafe { PostQuitMessage(0) },
         WM_LBUTTONDOWN => {
             with(|a| {
                 let (x, y) = a.logical(l);
@@ -1291,7 +1387,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
-            if with(|a| a.armed) == Some(true) {
+            if with(|a| a.armed) == Some(true) && !HIDING.get() {
+                with(|a| a.lost = qpc());
                 quit(400);
             }
         }
@@ -1309,12 +1406,21 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _mutex = Handle(CreateMutexW(None, false, w!("Local\\VitrineLaunchpad"))?);
+        let has = |a: &str| std::env::args().any(|x| x == a);
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Some(o) = ui::appearance::find("VitrineLaunchpad") {
-                let _ = PostMessageW(Some(o), WM_CLOSE, WPARAM(0), LPARAM(0));
+                if has("--quit") {
+                    let _ = PostMessageW(Some(o), ui::appearance::LAUNCHPAD_EXIT, WPARAM(0), LPARAM(0));
+                } else if !has("--background") {
+                    ui::appearance::launchpad();
+                }
             }
             return Ok(());
         }
+        if has("--quit") {
+            return Ok(());
+        }
+        let background = has("--background");
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
@@ -1348,13 +1454,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let _ = PostMessageW(Some(HWND(raw as _)), m, WPARAM(0), LPARAM(0));
         };
         // The shell needs the longest, so it starts first.
-        let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("apps".into()).spawn(move || {
-            let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return };
-            if tx.send(sources::apps().unwrap_or_default()).is_ok() {
-                post(WM_APPS);
-            }
-        });
+        let rx = read_apps(hwnd);
         let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, pw as u32, ph as u32, params(&look), look.palette, WM_BG)?;
@@ -1393,13 +1493,17 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             icon_rx,
             bitmaps: HashMap::new(),
             armed: false,
+            refreshed: qpc(),
+            lost: 0.0,
         }));
-        // The list is usually ready by now; avoids a flash of "Loading".
-        platform_windows::window::pump_until(120.0, || with(|a| a.loaded) == Some(true));
-        with(App::paint);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        with(|a| a.armed = true);
+        if !background {
+            // The list is usually ready by now; avoids a flash of "Loading".
+            platform_windows::window::pump_until(120.0, || with(|a| a.loaded) == Some(true));
+            with(App::paint);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            with(|a| a.armed = true);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

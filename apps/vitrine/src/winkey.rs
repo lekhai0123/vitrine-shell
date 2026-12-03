@@ -137,7 +137,7 @@ pub fn start() {
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 match m.message {
                     WM_TIMER => refresh(),
-                    WM_OPEN => ui::appearance::launch("launchpad.exe", &["--show"]),
+                    WM_OPEN => ui::appearance::launchpad(),
                     _ => {
                         DispatchMessageW(&m);
                     }

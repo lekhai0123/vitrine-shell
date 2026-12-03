@@ -94,6 +94,27 @@ pub fn launch(exe: &str, args: &[&str]) {
     }
 }
 
+/// Sent to the resident Launchpad: shows it, or hides it when it is on screen.
+pub const LAUNCHPAD_TOGGLE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
+/// Sent to the resident Launchpad: ends it.
+pub const LAUNCHPAD_EXIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 5;
+
+/// Opens or closes Launchpad. A running one gets a message, which is instant; otherwise it is started.
+pub fn launchpad() {
+    match find("VitrineLaunchpad") {
+        Some(h) => {
+            // SAFETY: plain queries and a posted message; the foreground right we hold is passed on.
+            unsafe {
+                let mut pid = 0;
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
+                let _ = PostMessageW(Some(h), LAUNCHPAD_TOGGLE, WPARAM(0), LPARAM(0));
+            }
+        }
+        None => launch("launchpad.exe", &["--show"]),
+    }
+}
+
 /// Finds a window by class name.
 pub fn find(class: &str) -> Option<windows::Win32::Foundation::HWND> {
     let c = wide(class);

@@ -993,6 +993,10 @@ impl Dock {
         if it.tail {
             return shell::run(Action::Open, it.target);
         }
+        // Launchpad stays resident: a message opens it at once, no bounce.
+        if it.target.to_lowercase().ends_with("\\launchpad.exe") {
+            return ui::appearance::launchpad();
+        }
         if it.windows.is_empty() || new_instance {
             if self.look.ap.dock_bounce {
                 self.launching.insert(i, qpc());
