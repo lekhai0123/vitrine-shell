@@ -1765,6 +1765,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if exists {
             return Ok(());
         }
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         // Drag and drop needs OLE on this thread.
         OleInitialize(None)?;
         let _ole = Ole;
@@ -1802,6 +1804,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             CreateWindowExW(base, SENSOR, w!("Dock"), WS_POPUP, 0, 0, 1, 1, Some(hwnd), None, Some(inst), None)?;
         // Invisible, but alpha 0 would let the pointer through.
         SetLayeredWindowAttributes(sensor, COLORREF(0), 1, LWA_ALPHA)?;
+        platform_windows::log::mark("dock: windows");
         let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
@@ -1875,6 +1878,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.save_pins();
             }
         });
+        platform_windows::log::mark("dock: items");
         let _ = RegisterDragDrop(sensor, &drop::target());
         // The first desktop frame arrives asynchronously; give it a moment before showing.
         pump_until(60.0, || false);
@@ -1886,6 +1890,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.panel.reveal();
                 d.doze();
                 let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
+                platform_windows::log::mark("dock: shown");
             }
             d.dirty()
         });

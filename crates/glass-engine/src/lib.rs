@@ -17,17 +17,58 @@ pub(crate) fn missing() -> Error {
     Error::from(windows::Win32::Foundation::E_POINTER)
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
 }
 
+/// A device made ahead of time on another thread. Measured on build 19044 + GTX 1080 Ti: creating the first
+/// device of a process takes about 190 ms (the driver loads), more than all other start-up work together.
+struct Ready(Gpu);
+// SAFETY: the device is free-threaded; the immediate context is handed over whole and only ever used by the
+// one thread that takes it.
+unsafe impl Send for Ready {}
+
+static PREWARM: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Ready>>>> = std::sync::Mutex::new(None);
+
+thread_local!(static SHARED: std::cell::RefCell<Option<Gpu>> = const { std::cell::RefCell::new(None) });
+
 impl Gpu {
+    /// Starts making the device now, while the caller does its other start-up work. The first `shared` call
+    /// takes it.
+    pub fn prewarm() {
+        let Ok(mut p) = PREWARM.lock() else { return };
+        if p.is_none() {
+            *p = std::thread::Builder::new().name("gpu".into()).spawn(|| Gpu::new().ok().map(Ready)).ok();
+        }
+    }
+
+    /// The device of this thread, shared by all its panels; made (or taken from `prewarm`) on first use.
+    pub fn shared() -> Result<Self> {
+        if let Some(g) = SHARED.with_borrow(Clone::clone) {
+            return Ok(g);
+        }
+        let pre = PREWARM.lock().ok().and_then(|mut p| p.take()).and_then(|j| j.join().ok().flatten());
+        let g = match pre {
+            Some(Ready(g)) => g,
+            None => Gpu::new()?,
+        };
+        SHARED.set(Some(g.clone()));
+        Ok(g)
+    }
+
+    /// After the device was lost: the next `shared` call makes a new one.
+    pub fn forget_shared() {
+        SHARED.set(None);
+    }
+
     /// Hardware only. WARP is never selected silently; callers fall back to `Backend::Flat`.
     pub fn new() -> Result<Self> {
         let (mut d, mut c) = (None, None);
         // SAFETY: valid out pointers. Each thread owns its own device and immediate context.
         unsafe {
+            platform_windows::log::mark("gpu: creating device");
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -46,6 +87,7 @@ impl Gpu {
 }
 
 /// Render target that can be sampled.
+#[derive(Clone)]
 pub struct Tex {
     pub tex: ID3D11Texture2D,
     pub rtv: Option<ID3D11RenderTargetView>,

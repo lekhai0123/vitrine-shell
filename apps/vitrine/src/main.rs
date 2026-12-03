@@ -105,7 +105,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if has("--quit") {
             SetEvent(quit.0)?;
             // Components may run without a supervisor.
-            for e in ["dock.exe", "menu-bar.exe", "search.exe", "launchpad.exe"] {
+            for e in ["dock.exe", "menu-bar.exe", "search.exe", "launchpad.exe", "vitrine-explorer.exe"] {
                 ui::appearance::launch(e, &["--quit"]);
             }
             return Ok(());
@@ -116,12 +116,14 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         ResetEvent(quit.0)?;
         let safe = has("--safe");
-        let all: [(&str, &str, &[&str]); 4] = [
+        let all: [(&str, &str, &[&str]); 5] = [
             ("menu-bar.exe", "--no-menu-bar", &[]),
             ("dock.exe", "--no-dock", &[]),
             ("search.exe", "--no-search", &[]),
             // Waits hidden, so opening it is instant.
             ("launchpad.exe", "--no-launchpad", &["--background"]),
+            // Files: ready for its first window.
+            ("vitrine-explorer.exe", "--no-explorer", &["--background"]),
         ];
         let mut parts: Vec<Part> = all
             .into_iter()

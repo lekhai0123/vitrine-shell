@@ -1421,6 +1421,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         let background = has("--background");
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);

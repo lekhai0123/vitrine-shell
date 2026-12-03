@@ -9,20 +9,52 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result};
 
+/// The last texture made on this thread: (device, size, wallpaper file and its change time, texture). Reading
+/// and scaling the picture took about 25 ms per window; every panel of the thread shares the device, so one
+/// texture serves them all until the wallpaper or the size changes.
+type Cached = (usize, u32, u32, Vec<u16>, u64, Tex);
+thread_local!(static CACHE: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) });
+
+fn changed_at(path: &[u16]) -> u64 {
+    let s = String::from_utf16_lossy(&path[..path.iter().position(|c| *c == 0).unwrap_or(path.len())]);
+    std::fs::metadata(s)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
 /// Requires COM on this thread. Fails when there is no image wallpaper (solid color, slideshow off...).
 pub fn load(g: &Gpu, w: u32, h: u32) -> Result<Tex> {
-    // SAFETY: buffers sized as documented; WIC objects used on this thread only.
+    let mut path = [0u16; 260];
+    // SAFETY: buffer sized as documented.
     unsafe {
-        let mut path = [0u16; 260];
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,
             260,
             Some(path.as_mut_ptr().cast()),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )?;
-        if path[0] == 0 {
-            return Err(missing());
-        }
+    }
+    if path[0] == 0 {
+        return Err(missing());
+    }
+    let dev = windows::core::Interface::as_raw(&g.dev) as usize;
+    let stamp = changed_at(&path);
+    let hit = CACHE.with_borrow(|c| {
+        c.as_ref().filter(|c| c.0 == dev && c.1 == w && c.2 == h && c.3 == path && c.4 == stamp).map(|c| c.5.clone())
+    });
+    if let Some(t) = hit {
+        return Ok(t);
+    }
+    let t = decode(g, &path, w, h)?;
+    CACHE.set(Some((dev, w, h, path.to_vec(), stamp, t.clone())));
+    Ok(t)
+}
+
+fn decode(g: &Gpu, path: &[u16; 260], w: u32, h: u32) -> Result<Tex> {
+    // SAFETY: buffers sized as documented; WIC objects used on this thread only.
+    unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let dec =
             f.CreateDecoderFromFilename(PCWSTR(path.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;

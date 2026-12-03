@@ -1976,19 +1976,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 with(h, |s| s.found(&j));
                 return LRESULT(1);
             }
-            // SAFETY: lparam points to a COPYDATASTRUCT for the duration of the call.
-            let p = unsafe {
-                let c = &*(l.0 as *const COPYDATASTRUCT);
-                (c.dwData == COPYDATA_OPEN && c.cbData.is_multiple_of(2) && c.cbData < 70_000).then(|| {
-                    platform_windows::from_wide(std::slice::from_raw_parts(
-                        c.lpData as *const u16,
-                        c.cbData as usize / 2,
-                    ))
-                })
-            };
-            if let Some(p) = p {
-                let _ = create(Path::new(&p));
-            }
+            open_request(l);
             return LRESULT(1);
         }
         _ if m == ui::appearance::changed() => {
@@ -2045,7 +2033,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 w.remove(&(h.0 as isize));
                 w.is_empty()
             });
-            if last {
+            // A resident process (started in the background by Vitrine) waits for the next window.
+            if last && !RESIDENT.get() {
                 // SAFETY: ends our loop.
                 unsafe { PostQuitMessage(0) };
             }
@@ -2098,6 +2087,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             work::Images::start(itx, wake(WM_IMAGE)),
             (ptx, wake(WM_PLACES)),
         )?;
+        platform_windows::log::mark("explorer: ui made");
         let dark = BOOL::from(ui.dark());
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
         let (list_tx, list_rx) = channel();
@@ -2153,16 +2143,19 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             told: (None, 0),
             columns: HashMap::new(),
         };
+        platform_windows::log::mark("explorer: state made");
         WINS.with_borrow_mut(|m| m.insert(hwnd.0 as isize, Rc::new(RefCell::new(w))));
         let target = drop::target(hwnd);
         if RegisterDragDrop(hwnd, &target).is_ok() {
             with(hwnd, |w| w.target = Some(target));
         }
+        platform_windows::log::mark("explorer: drop target");
         with(hwnd, |w| {
             w.set_field(Field::None);
             w.reload(true);
             view::paint(w);
         });
+        platform_windows::log::mark("explorer: painted");
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(hwnd);
         with(hwnd, |w| w.ui.reload_places());
@@ -2170,8 +2163,51 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
     }
 }
 
+/// Hidden window of a resident process: receives open requests while no folder window exists.
+const HOST: PCWSTR = w!("VitrineExplorerHost");
+
+thread_local!(static RESIDENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// An open request from another process (WM_COPYDATA): a new window for the path.
+fn open_request(l: LPARAM) {
+    // SAFETY: lparam points to a COPYDATASTRUCT for the duration of the call.
+    let p = unsafe {
+        let c = &*(l.0 as *const COPYDATASTRUCT);
+        (c.dwData == COPYDATA_OPEN && c.cbData.is_multiple_of(2) && c.cbData < 70_000).then(|| {
+            platform_windows::from_wide(std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2))
+        })
+    };
+    if let Some(p) = p {
+        platform_windows::log::mark("explorer: open request");
+        view::FIRST_TOLD.set(false);
+        let _ = create(Path::new(&p));
+        platform_windows::log::mark("explorer: window made");
+    }
+}
+
+unsafe extern "system" fn hostproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_COPYDATA => {
+            open_request(l);
+            LRESULT(1)
+        }
+        // From `--quit`: gone now, or once the last window the user still has open is closed.
+        WM_CLOSE => {
+            RESIDENT.set(false);
+            if WINS.with_borrow(|w| w.is_empty()) {
+                // SAFETY: ends our loop.
+                unsafe { PostQuitMessage(0) };
+            }
+            LRESULT(0)
+        }
+        // SAFETY: forwarding.
+        _ => unsafe { DefWindowProcW(h, m, w, l) },
+    }
+}
+
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |a: &str| args.iter().any(|x| x == a);
     let path = match args.iter().find(|a| !a.starts_with("--")) {
         Some(p) => std::path::absolute(p)?,
         None => PathBuf::from(places::OVERVIEW),
@@ -2180,9 +2216,17 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mutex = Handle(CreateMutexW(None, false, w!("Local\\VitrineExplorer"))?);
-        if GetLastError() == ERROR_ALREADY_EXISTS
-            && let Ok(other) = FindWindowW(CLASS, None)
-        {
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        if has("--quit") {
+            if exists && let Ok(host) = FindWindowW(HOST, None) {
+                let _ = PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
+        if exists && has("--background") {
+            return Ok(());
+        }
+        if exists && let Ok(other) = FindWindowW(CLASS, None).or_else(|_| FindWindowW(HOST, None)) {
             let mut pid = 0;
             GetWindowThreadProcessId(other, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
@@ -2192,6 +2236,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             SendMessageW(other, WM_COPYDATA, None, Some(LPARAM(&raw const c as isize)));
             return Ok(());
         }
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         OleInitialize(None)?;
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
@@ -2203,7 +2249,30 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        create(&path)?;
+        // Resident (started by Vitrine): a hidden window takes the requests, folder windows come and go.
+        let hc = WNDCLASSW { lpfnWndProc: Some(hostproc), lpszClassName: HOST, ..Default::default() };
+        RegisterClassW(&hc);
+        let _host = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            HOST,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?;
+        if has("--background") {
+            RESIDENT.set(true);
+            // The device is wanted ready for the first window.
+            let _ = glass_engine::Gpu::shared();
+        } else {
+            create(&path)?;
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

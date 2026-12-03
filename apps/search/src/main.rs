@@ -817,6 +817,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if has("--quit") {
             return Ok(());
         }
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         let dir: PathBuf = match opt("--data") {
             Some(d) => d.into(),

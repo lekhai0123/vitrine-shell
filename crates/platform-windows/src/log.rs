@@ -34,6 +34,33 @@ pub fn start(component: &'static str, dir: PathBuf) {
     }
 }
 
+/// Milliseconds since this process was created.
+pub fn since_start() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut c, mut e, mut k, mut u) =
+        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: valid out pointers for our own process.
+    unsafe {
+        if GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).is_err() {
+            return 0.0;
+        }
+        let now = GetSystemTimePreciseAsFileTime();
+        let v = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64;
+        (v(now) - v(c)) / 10_000.0
+    }
+}
+
+/// With VITRINE_TIMING set: logs how long after process creation `what` happened. For finding where a
+/// start spends its time; silent otherwise.
+pub fn mark(what: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("VITRINE_TIMING").is_some()) {
+        write(&format!("timing {what} at {:.1} ms", since_start()));
+    }
+}
+
 pub fn write(text: &str) {
     let Some((name, path)) = TO.get() else { return };
     if std::fs::metadata(path).is_ok_and(|m| m.len() > LIMIT) {

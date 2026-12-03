@@ -1131,6 +1131,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         std::fs::create_dir_all(ui::appearance::data_dir())?;
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();

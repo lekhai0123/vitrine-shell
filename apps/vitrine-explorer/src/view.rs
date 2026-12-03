@@ -30,6 +30,9 @@ const PREVIEW: f32 = 260.0;
 const COLUMN: f32 = 200.0;
 const IMAGE_BUDGET: usize = 64 << 20;
 
+// For the start-up timing log: whether the newest window already had its first frame with entries.
+thread_local!(pub static FIRST_TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     None,
@@ -619,6 +622,9 @@ pub fn paint(s: &mut Win) {
         // SAFETY: integer property read by the benchmark harness: content has been presented.
         unsafe {
             let _ = SetPropW(s.hwnd, w!("Vitrine.First"), Some(HANDLE((t.entries.len() + 1) as _)));
+            if !FIRST_TOLD.replace(true) {
+                platform_windows::log::mark("explorer: first frame with entries");
+            }
         }
     }
 }

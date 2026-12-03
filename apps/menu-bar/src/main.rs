@@ -922,6 +922,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if exists {
             return Ok(());
         }
+        // The graphics device takes longest to make: it starts now, alongside the rest.
+        glass_engine::Gpu::prewarm();
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {

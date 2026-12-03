@@ -62,8 +62,13 @@ pub struct Panel {
 impl Panel {
     /// `w`/`h` include `SHADOW_MARGIN` on each side. `msg` is posted when the background changes.
     pub fn new(hwnd: HWND, w: u32, h: u32, params: GlassParams, palette: Palette, msg: u32) -> Result<Self> {
-        let gpu = Gpu::new()?;
-        let (glass, surface) = (Glass::new(&gpu)?, Surface::new(&gpu, hwnd, w, h)?);
+        platform_windows::log::mark("panel: start");
+        let gpu = Gpu::shared()?;
+        platform_windows::log::mark("panel: device");
+        let glass = Glass::new(&gpu)?;
+        platform_windows::log::mark("panel: shaders");
+        let surface = Surface::new(&gpu, hwnd, w, h)?;
+        platform_windows::log::mark("panel: surface");
         let mut p = Self {
             capture: None,
             wall: None,
@@ -95,6 +100,7 @@ impl Panel {
             band: None,
         };
         p.start_backend();
+        platform_windows::log::mark("panel: background");
         Ok(p)
     }
 
@@ -114,6 +120,7 @@ impl Panel {
         let (rect, radius, shadow, backdrop, solid) = (self.rect, self.radius, self.shadow, self.backdrop, self.solid);
         let (band, frame, paused) = (self.band, self.frame, self.paused.get());
         platform_windows::log::write("drawing failed, graphics rebuilt");
+        Gpu::forget_shared();
         *self = Self::new(self.hwnd, w, h, self.params, self.palette, self.msg)?;
         (self.rect, self.radius, self.shadow, self.backdrop, self.solid) = (rect, radius, shadow, backdrop, solid);
         (self.band, self.frame) = (band, frame);
