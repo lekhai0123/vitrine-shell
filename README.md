@@ -109,7 +109,7 @@ quiet; outliers are kept, and anything that could not be measured is reported as
 | Search 10,000 files: substring | 54.9 ms | **1.1 ms** | 50× faster |
 | Search 10,000 files: Vietnamese without accents | 42.3 ms | **2.5 ms** | 17× faster |
 | Search 10,000 files: no result | 3.2 ms | **2.7 ms** | 1.2× faster |
-| Window switch from the Dock / taskbar, 10 windows | **27.8 ms** | 31.4 ms | 1.1× slower |
+| Window switch from the Dock / taskbar, 10 windows | 28.0 ms | **23.7 ms** | on par (not significant) |
 
 | Vitrine only | Median |
 |---|--:|

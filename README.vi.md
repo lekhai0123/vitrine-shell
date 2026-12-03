@@ -108,7 +108,7 @@ ngoại lai, cái gì không đo được thì ghi N/A.
 | Tìm trong 10.000 tệp: chuỗi con | 54,9 ms | **1,1 ms** | nhanh hơn 50× |
 | Tìm trong 10.000 tệp: tiếng Việt không dấu | 42,3 ms | **2,5 ms** | nhanh hơn 17× |
 | Tìm trong 10.000 tệp: không có kết quả | 3,2 ms | **2,7 ms** | nhanh hơn 1,2× |
-| Chuyển cửa sổ từ Dock / taskbar, 10 cửa sổ | **27,8 ms** | 31,4 ms | chậm hơn 1,1× |
+| Chuyển cửa sổ từ Dock / taskbar, 10 cửa sổ | 28,0 ms | **23,7 ms** | ngang nhau (chưa đủ ý nghĩa thống kê) |
 
 | Chỉ có ở Vitrine | Trung vị |
 |---|--:|
