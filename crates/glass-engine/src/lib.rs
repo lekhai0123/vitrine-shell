@@ -32,7 +32,10 @@ unsafe impl Send for Ready {}
 
 static PREWARM: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Ready>>>> = std::sync::Mutex::new(None);
 
-thread_local!(static SHARED: std::cell::RefCell<Option<Gpu>> = const { std::cell::RefCell::new(None) });
+// Never released by the thread-local destructor: that runs while the process exits, when releasing a device
+// made the driver fail (exit code 0x87A on build 19044 + GTX 1080 Ti). The system frees it with the process.
+type Kept = std::mem::ManuallyDrop<Gpu>;
+thread_local!(static SHARED: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) });
 
 impl Gpu {
     /// Starts making the device now, while the caller does its other start-up work. The first `shared` call
@@ -46,7 +49,7 @@ impl Gpu {
 
     /// The device of this thread, shared by all its panels; made (or taken from `prewarm`) on first use.
     pub fn shared() -> Result<Self> {
-        if let Some(g) = SHARED.with_borrow(Clone::clone) {
+        if let Some(g) = SHARED.with_borrow(|s| s.as_deref().cloned()) {
             return Ok(g);
         }
         let pre = PREWARM.lock().ok().and_then(|mut p| p.take()).and_then(|j| j.join().ok().flatten());
@@ -54,13 +57,16 @@ impl Gpu {
             Some(Ready(g)) => g,
             None => Gpu::new()?,
         };
-        SHARED.set(Some(g.clone()));
+        SHARED.set(Some(std::mem::ManuallyDrop::new(g.clone())));
         Ok(g)
     }
 
     /// After the device was lost: the next `shared` call makes a new one.
     pub fn forget_shared() {
-        SHARED.set(None);
+        if let Some(mut g) = SHARED.take() {
+            // SAFETY: taken out of the slot, dropped once, while the process still runs normally.
+            unsafe { std::mem::ManuallyDrop::drop(&mut g) };
+        }
     }
 
     /// Hardware only. WARP is never selected silently; callers fall back to `Backend::Flat`.

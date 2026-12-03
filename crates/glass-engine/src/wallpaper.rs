@@ -12,7 +12,8 @@ use windows::core::{PCWSTR, Result};
 /// The last texture made on this thread: (device, size, wallpaper file and its change time, texture). Reading
 /// and scaling the picture took about 25 ms per window; every panel of the thread shares the device, so one
 /// texture serves them all until the wallpaper or the size changes.
-type Cached = (usize, u32, u32, Vec<u16>, u64, Tex);
+/// Kept until the process ends, for the same reason as the shared device (see `Gpu::shared`).
+type Cached = (usize, u32, u32, Vec<u16>, u64, std::mem::ManuallyDrop<Tex>);
 thread_local!(static CACHE: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) });
 
 fn changed_at(path: &[u16]) -> u64 {
@@ -42,13 +43,19 @@ pub fn load(g: &Gpu, w: u32, h: u32) -> Result<Tex> {
     let dev = windows::core::Interface::as_raw(&g.dev) as usize;
     let stamp = changed_at(&path);
     let hit = CACHE.with_borrow(|c| {
-        c.as_ref().filter(|c| c.0 == dev && c.1 == w && c.2 == h && c.3 == path && c.4 == stamp).map(|c| c.5.clone())
+        c.as_ref()
+            .filter(|c| c.0 == dev && c.1 == w && c.2 == h && c.3 == path && c.4 == stamp)
+            .map(|c| Tex::clone(&c.5))
     });
     if let Some(t) = hit {
         return Ok(t);
     }
     let t = decode(g, &path, w, h)?;
-    CACHE.set(Some((dev, w, h, path.to_vec(), stamp, t.clone())));
+    // The texture it replaces is released now, while the process runs normally.
+    if let Some(old) = CACHE.take() {
+        drop(std::mem::ManuallyDrop::into_inner(old.5));
+    }
+    CACHE.set(Some((dev, w, h, path.to_vec(), stamp, std::mem::ManuallyDrop::new(t.clone()))));
     Ok(t)
 }
 

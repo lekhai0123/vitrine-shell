@@ -114,12 +114,16 @@ fn switching(o: &Opts, dock: HWND, n: usize, out: &mut Out) -> Res<()> {
                     let n = GetClassNameW(f, &mut c);
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
+                    let under = WindowFromPoint(p);
+                    let mut u = [0u16; 64];
+                    let un = GetClassNameW(under, &mut u);
                     eprintln!(
-                        "click on item {i} did not switch: foreground {} ({:?}), pointer {},{}",
+                        "click on item {i} did not switch: foreground {} ({:?}), pointer {},{} over {}",
                         String::from_utf16_lossy(&c[..n as usize]),
                         f.0,
                         p.x,
-                        p.y
+                        p.y,
+                        String::from_utf16_lossy(&u[..un as usize])
                     );
                 }
             }
@@ -130,7 +134,7 @@ fn switching(o: &Opts, dock: HWND, n: usize, out: &mut Out) -> Res<()> {
         let _ = SetCursorPos(old.x, old.y);
     }
     let note = format!(
-        "SendInput click on the dock icon to foreground change, about 1 ms polling; {}/{n} windows addressable, failures {fails}. The native figure uses UIA Invoke, so the input path differs",
+        "SendInput click on the dock icon to foreground change, about 1 ms polling, dock always shown; {}/{n} windows addressable, failures {fails}. The native figure uses UIA Invoke, so the input path differs",
         known.len()
     );
     out.add(&format!("switch-{n}-windows"), "switch_latency", "ms", lat, &note);
@@ -149,6 +153,9 @@ pub fn run(o: &Opts) -> Res<Vec<Metric>> {
     let data = std::env::temp_dir().join(format!("vitrine-dockbench-{}", std::process::id()));
     std::fs::create_dir_all(&data)?;
     std::fs::write(data.join("dock.json"), "{\"pins\": []}")?;
+    // Always shown: with the default smart hiding, a maximised window (an editor in front) sends the dock
+    // away and the clicks land on that window instead. Hiding is not what this suite measures.
+    std::fs::write(data.join("appearance.json"), "{\"dock_hide\": \"never\"}")?;
     let stats = data.join("stats.json");
     let exe = std::env::current_exe()?.with_file_name("dock.exe");
     let t = qpc();
@@ -200,7 +207,9 @@ pub fn run(o: &Opts) -> Res<Vec<Metric>> {
             "intervals between consecutive animation frames (magnification, slide), paint to paint; frame pacing proxy";
         out.add("hover-magnification", "render_interval", "ms", iv.collect(), note);
     }
-    let _ = std::fs::remove_dir_all(&data);
+    if std::env::var_os("VITRINE_BENCH_DEBUG").is_none() {
+        let _ = std::fs::remove_dir_all(&data);
+    }
     r?;
     for m in &mut out.v {
         m.config = "D-balanced".into();
