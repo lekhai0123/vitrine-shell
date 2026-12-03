@@ -126,6 +126,31 @@ pub fn run(o: &Opts) -> Res<Vec<Metric>> {
                 let _ = c.wait();
             }
         }
+        // Resident, as Vitrine runs it: the process waits in the background without any window.
+        let exe = std::env::current_exe()?.with_file_name("vitrine-explorer.exe");
+        let mut host = Command::new(&exe).arg("--background").spawn()?;
+        std::thread::sleep(Duration::from_secs(3));
+        let (mut v, mut f, mut all) = (vec![], vec![], vec![]);
+        for _ in 0..iters {
+            let (s, mut c) = open(&dir, n)?;
+            v.push(s.visible);
+            f.push(s.first);
+            all.push(s.full);
+            close(s.hwnd);
+            let _ = c.wait();
+            pump_until(150.0, || false);
+        }
+        let note = "resident with no window (how Vitrine starts it), opened from a new process like a shortcut; warm cache; software-estimated";
+        let case = format!("resident-open-{n}");
+        out.add(&case, "window_visible", "ms", v, note);
+        out.add(&case, "first_items", "ms", f, note);
+        out.add(&case, "full_enumeration", "ms", all, note);
+        let _ = Command::new(&exe).arg("--quit").status();
+        let t = qpc();
+        while matches!(host.try_wait(), Ok(None)) && ms_since(t) < 5000.0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = host.kill();
     }
     for m in &mut out.v {
         m.config = "B-custom".into();
