@@ -2,6 +2,7 @@
 mod custom;
 mod custom_dock;
 mod custom_explorer;
+mod custom_launchpad;
 mod dataset;
 mod glass;
 mod native;
@@ -38,6 +39,7 @@ commands:
   custom-explorer   vitrine-explorer on the native explorer datasets
   custom-dock       dock switching, idle cost, frame pacing (moves the mouse)
   custom-search     index, engine and search.exe on the native search dataset
+  custom-launchpad  Launchpad opening: new process each time vs resident
   glass             glass-demo desktop cost + offscreen stage cost
   report            rebuild summary/comparison/report from raw data
   clean             delete generated datasets (marker-protected)
@@ -168,6 +170,7 @@ fn suite(o: &Opts, name: &str) -> Res<()> {
         "custom-search" => custom::search(o)?,
         "custom-dock" => custom_dock::run(o)?,
         "custom-explorer" => custom_explorer::run(o)?,
+        "custom-launchpad" => custom_launchpad::run(o)?,
         _ => native::idle(o)?,
     };
     let after = background()?;
@@ -205,7 +208,8 @@ fn run() -> Res<()> {
             }
             Ok(())
         }
-        "explorer" | "search" | "dock" | "idle" | "glass" | "custom-search" | "custom-dock" | "custom-explorer" => {
+        "explorer" | "search" | "dock" | "idle" | "glass" | "custom-search" | "custom-dock" | "custom-explorer"
+        | "custom-launchpad" => {
             environment(&o)?;
             suite(&o, cmd)?;
             report::write(&o.out)

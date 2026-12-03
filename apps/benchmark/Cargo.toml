@@ -14,3 +14,4 @@ compatibility.workspace = true
 theme.workspace = true
 glass-engine.workspace = true
 search-engine.workspace = true
+ui.workspace = true

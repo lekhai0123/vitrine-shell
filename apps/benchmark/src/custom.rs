@@ -17,7 +17,6 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -314,26 +313,23 @@ fn scale(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
     Ok(())
 }
 
-fn tap(keys: &[VIRTUAL_KEY]) {
-    let mk = |k: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: k,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                ..Default::default()
-            },
-        },
-    };
-    let mut v: Vec<INPUT> = keys.iter().map(|k| mk(*k, false)).collect();
-    v.extend(keys.iter().rev().map(|k| mk(*k, true)));
-    // SAFETY: well-formed INPUT array.
+/// The hotkey as search.exe receives it from Windows, posted to its own window: no global key press, so
+/// whatever else has the keyboard (a chat, an editor) never gets keys from the benchmark.
+fn hotkey(hwnd: HWND) {
+    // SAFETY: our own child's window.
     unsafe {
-        SendInput(&v, size_of::<INPUT>() as i32);
+        let _ = PostMessageW(Some(hwnd), WM_HOTKEY, WPARAM(1), LPARAM(0));
+    }
+}
+/// Typing, delivered the same way.
+fn type_char(hwnd: HWND, c: char) {
+    // SAFETY: as above.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_CHAR, WPARAM(c as usize), LPARAM(1));
     }
 }
 
-/// Real search.exe toggled with real key presses.
+/// Real search.exe toggled through its hotkey message.
 fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
     let exe = std::env::current_exe()?.with_file_name("search.exe");
     let data = state.join("ui");
@@ -377,11 +373,10 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
             mem(pid).into_iter().collect(),
             "Windows Search runs in its own service and is not included",
         );
-        let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_F11];
         let (mut vis, mut fails) = (vec![], 0);
         for _ in 0..o.iterations.max(30) {
             let t = qpc();
-            tap(&keys);
+            hotkey(hwnd);
             // SAFETY: foreign window, read-only.
             if pump_until(2000.0, || unsafe { IsWindowVisible(hwnd) }.as_bool()) {
                 vis.push(ms_since(t));
@@ -389,11 +384,11 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
                 fails += 1;
             }
             std::thread::sleep(Duration::from_millis(120));
-            for k in [VK_R, VK_E] {
-                tap(&[k]);
+            for c in ['r', 'e'] {
+                type_char(hwnd, c);
                 std::thread::sleep(Duration::from_millis(60));
             }
-            tap(&keys);
+            hotkey(hwnd);
             // SAFETY: as above.
             pump_until(2000.0, || !unsafe { IsWindowVisible(hwnd) }.as_bool());
             std::thread::sleep(Duration::from_millis(80));
@@ -403,7 +398,7 @@ fn ui(o: &Opts, state: &Path, out: &mut Out) -> Res<()> {
             "key_to_visible",
             "ms",
             vis,
-            &format!("SendInput to IsWindowVisible, about 1 ms polling, software-estimated; failures {fails}"),
+            &format!("WM_HOTKEY posted to the window to IsWindowVisible (the keyboard driver's few ms before Windows sends WM_HOTKEY are not included), about 1 ms polling, software-estimated; failures {fails}"),
         );
         std::thread::sleep(Duration::from_secs(2));
         out.add(
