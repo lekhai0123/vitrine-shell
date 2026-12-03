@@ -1,0 +1,37 @@
+{
+    "version": "0.1.1",
+    "description": "macOS-inspired desktop shell for Windows in pure Rust: Dock, menu bar, Spotlight-style search, Finder-style files, Launchpad and live glass.",
+    "homepage": "https://github.com/lekhai0123/vitrine-shell",
+    "license": "MIT|Apache-2.0",
+    "notes": [
+        "Start Vitrine from the Start menu or with 'vitrine'. Stop it with 'vitrine --quit' or Ctrl+Alt+Shift+Backspace.",
+        "Settings are kept in %LOCALAPPDATA%\\Vitrine across updates and removal."
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/lekhai0123/vitrine-shell/releases/download/v0.1.1/Vitrine-0.1.1-portable.zip",
+            "hash": "cef30320b2c683481fc94a4f08a9c4739b74d2b5cecb2275883c2a47e3a3dcfc"
+        }
+    },
+    "bin": "vitrine.exe",
+    "shortcuts": [
+        [
+            "vitrine.exe",
+            "Vitrine"
+        ],
+        [
+            "settings.exe",
+            "Vitrine Settings"
+        ]
+    ],
+    "pre_install": "if (Test-Path \"$dir\\..\\current\\vitrine.exe\") { & \"$dir\\..\\current\\vitrine.exe\" --quit; Start-Sleep -Seconds 2 }",
+    "pre_uninstall": "if (Test-Path \"$dir\\vitrine.exe\") { & \"$dir\\vitrine.exe\" --quit; Start-Sleep -Seconds 2 }",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/lekhai0123/vitrine-shell/releases/download/v$version/Vitrine-$version-portable.zip"
+            }
+        }
+    }
+}

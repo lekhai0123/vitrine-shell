@@ -26,6 +26,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="README.vi.md">Tiếng Việt</a>
 </p>
 
@@ -259,8 +260,9 @@ over moving content costs a few percent of one core; the Performance preset and 
 ## Contributing
 
 Bug reports with your Windows build, GPU, display scaling and refresh rate help most, especially from Windows 11 and
-multi-monitor setups. Before a pull request, run `cargo fmt`, `cargo clippy --workspace --all-targets` and
-`cargo test --workspace`.
+multi-monitor setups: use the [bug report form](https://github.com/lekhai0123/vitrine-shell/issues/new/choose). Issues
+labelled [good first issue](https://github.com/lekhai0123/vitrine-shell/labels/good%20first%20issue) are a gentle start;
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the build, the checks and the ground rules.
 
 ## License
 

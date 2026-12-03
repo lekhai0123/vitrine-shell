@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: lekhai0123.Vitrine
+PackageVersion: 0.1.1
+PackageLocale: en-US
+Publisher: Vitrine contributors
+PublisherUrl: https://github.com/lekhai0123/vitrine-shell
+PublisherSupportUrl: https://github.com/lekhai0123/vitrine-shell/issues
+PackageName: Vitrine
+PackageUrl: https://github.com/lekhai0123/vitrine-shell
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/lekhai0123/vitrine-shell/blob/main/LICENSE-MIT
+ShortDescription: macOS-inspired desktop shell for Windows in pure Rust - Dock, menu bar, Spotlight-style search, Finder-style files, Launchpad and live glass.
+Description: |-
+  Vitrine adds a Dock, a menu bar with Control Center, Spotlight-style search, a Finder-style file manager, Launchpad and a
+  window overview to Windows, drawn natively with Direct3D 11, Direct2D and DirectComposition with real-time liquid glass.
+  It runs beside the Windows shell: nothing is injected into Explorer, no administrator rights are needed, and quitting it
+  gives the desktop back as it was.
+Moniker: vitrine
+Tags:
+  - dock
+  - launcher
+  - macos
+  - menu-bar
+  - rust
+  - search
+  - shell
+  - taskbar
+  - file-manager
+ReleaseNotesUrl: https://github.com/lekhai0123/vitrine-shell/releases/tag/v0.1.1
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

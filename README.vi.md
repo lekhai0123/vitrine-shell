@@ -26,6 +26,7 @@
   <a href="#cách-hoạt-động">Cách hoạt động</a> ·
   <a href="#hỏi-đáp">Hỏi đáp</a> ·
   <a href="docs/ARCHITECTURE.md">Kiến trúc</a> ·
+  <a href="CHANGELOG.md">Nhật ký thay đổi</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -256,8 +257,10 @@ chuyển động tốn vài phần trăm một nhân; preset Performance và Doc
 
 ## Đóng góp
 
-Báo lỗi kèm phiên bản Windows, GPU, tỉ lệ màn hình và tần số quét là hữu ích nhất, đặc biệt từ Windows 11 và máy nhiều màn hình.
-Trước khi gửi pull request, chạy `cargo fmt`, `cargo clippy --workspace --all-targets` và `cargo test --workspace`.
+Báo lỗi kèm phiên bản Windows, GPU, tỉ lệ màn hình và tần số quét là hữu ích nhất, đặc biệt từ Windows 11 và máy nhiều màn hình:
+dùng [mẫu báo lỗi](https://github.com/lekhai0123/vitrine-shell/issues/new/choose). Các issue gắn nhãn
+[good first issue](https://github.com/lekhai0123/vitrine-shell/labels/good%20first%20issue) là điểm bắt đầu nhẹ nhàng;
+[CONTRIBUTING.md](CONTRIBUTING.md) hướng dẫn build, các bước kiểm tra và nguyên tắc chung.
 
 ## Giấy phép
 

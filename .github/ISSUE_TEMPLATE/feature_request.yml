@@ -1,0 +1,25 @@
+name: Feature request
+description: An idea for Vitrine
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The situation and what gets in the way today. A reference (a macOS feature, another app) is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options: [Dock, Menu bar / Control Center, Search, Files, Launchpad, Overview, Settings, Glass, New component]
+  - type: markdown
+    attributes:
+      value: |
+        Vitrine only uses public Windows APIs and never injects code into Explorer or needs administrator rights, so some ideas are out of reach; see [CONTRIBUTING.md](https://github.com/lekhai0123/vitrine-shell/blob/main/CONTRIBUTING.md#ground-rules).

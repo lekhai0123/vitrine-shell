@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: lekhai0123.Vitrine
+PackageVersion: 0.1.1
+MinimumOSVersion: 10.0.19041.0
+InstallerType: exe
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: --quiet
+  SilentWithProgress: --quiet
+  InstallLocation: --dir "<INSTALLPATH>"
+UpgradeBehavior: install
+ElevationRequirement: elevationProhibited
+ProductCode: Vitrine
+AppsAndFeaturesEntries:
+  - DisplayName: Vitrine
+    Publisher: Vitrine contributors
+    ProductCode: Vitrine
+ReleaseDate: 2026-12-04
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/lekhai0123/vitrine-shell/releases/download/v0.1.1/Vitrine-0.1.1-setup.exe
+    InstallerSha256: 3AA38644D223B999758D439192E1514AFCDF77ED6FFADF339DA1DF823E76B640
+ManifestType: installer
+ManifestVersion: 1.6.0

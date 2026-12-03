@@ -1,0 +1,58 @@
+name: Bug report
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! If your desktop is stuck, **Ctrl+Alt+Shift+Backspace** or `vitrine.exe --quit` stops Vitrine and gives the Windows taskbar back.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Screenshots or a short recording help.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options: [Dock, Menu bar / Control Center, Search, Files, Launchpad, Overview, Settings, Glass, Installer, Other]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vitrine version
+      placeholder: "0.1.1 (installer), or the commit if you built it yourself"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows edition and build
+      description: Press Win+R, run `winver`.
+      placeholder: "Windows 11 Pro 23H2 (22631.4460)"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU, displays and scaling
+      placeholder: "RTX 3060; two displays, 2560x1440 at 150% and 1920x1080 at 100%, 144 Hz"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The end of `%LOCALAPPDATA%\Vitrine\vitrine.log`. It records start, stop, failures and crashes only; please read it before pasting.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues.
+          required: true
