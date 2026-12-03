@@ -435,46 +435,58 @@ pub fn pages() -> Vec<Page> {
             glyph: "\u{E8A7}",
             color: [0.13, 0.67, 0.52],
             preview: false,
-            groups: vec![group(
-                "",
-                vec![
-                    row(
-                        "Reserve screen space",
-                        "Maximized windows stop below the bar",
-                        Kind::Toggle,
-                        |a| a.bar_reserve as u8 as f32,
-                        |a, v| a.bar_reserve = v > 0.5,
-                    ),
-                    row(
-                        "Seconds in the clock",
-                        "",
-                        Kind::Toggle,
-                        |a| a.bar_seconds as u8 as f32,
-                        |a, v| a.bar_seconds = v > 0.5,
-                    ),
-                    row(
-                        "CPU and memory in the bar",
-                        "Updated every two seconds",
-                        Kind::Toggle,
-                        |a| a.bar_system as u8 as f32,
-                        |a, v| a.bar_system = v > 0.5,
-                    ),
-                    row(
-                        "CPU, memory and disk in Today",
-                        "The panel under the clock",
-                        Kind::Toggle,
-                        |a| a.today_system as u8 as f32,
-                        |a, v| a.today_system = v > 0.5,
-                    ),
-                    row(
-                        "App icons (experimental)",
-                        "Notification icons of other programs in the bar; Windows keeps its own too",
-                        Kind::Toggle,
-                        |a| a.tray_icons as u8 as f32,
-                        |a, v| a.tray_icons = v > 0.5,
-                    ),
-                ],
-            )],
+            groups: vec![
+                group(
+                    "",
+                    vec![
+                        row(
+                            "Reserve screen space",
+                            "Maximized windows stop below the bar",
+                            Kind::Toggle,
+                            |a| a.bar_reserve as u8 as f32,
+                            |a, v| a.bar_reserve = v > 0.5,
+                        ),
+                        row(
+                            "Seconds in the clock",
+                            "",
+                            Kind::Toggle,
+                            |a| a.bar_seconds as u8 as f32,
+                            |a, v| a.bar_seconds = v > 0.5,
+                        ),
+                        row(
+                            "CPU and memory in the bar",
+                            "Updated every two seconds",
+                            Kind::Toggle,
+                            |a| a.bar_system as u8 as f32,
+                            |a, v| a.bar_system = v > 0.5,
+                        ),
+                        row(
+                            "CPU, memory and disk in Today",
+                            "The panel under the clock",
+                            Kind::Toggle,
+                            |a| a.today_system as u8 as f32,
+                            |a, v| a.today_system = v > 0.5,
+                        ),
+                        row(
+                            "App icons (experimental)",
+                            "Notification icons of other programs in the bar; Windows keeps its own too",
+                            Kind::Toggle,
+                            |a| a.tray_icons as u8 as f32,
+                            |a, v| a.tray_icons = v > 0.5,
+                        ),
+                    ],
+                ),
+                group(
+                    "Control Center",
+                    vec![row(
+                        "Wheel step",
+                        "How much one notch turns volume or brightness",
+                        Kind::Slider { min: 0.01, max: 0.1, unit: "%" },
+                        |a| a.wheel_step,
+                        |a, v| a.wheel_step = v,
+                    )],
+                ),
+            ],
         },
         Page {
             name: "Hot Corners",
@@ -512,6 +524,16 @@ pub fn pages() -> Vec<Page> {
                         keys("Launchpad", "Ctrl+Alt+A"),
                         keys("Show desktop", "Ctrl+Alt+D"),
                     ],
+                ),
+                group(
+                    "Windows key",
+                    vec![row(
+                        "Windows key opens Launchpad",
+                        "Instead of the Start menu; Ctrl+Esc still opens Start",
+                        Kind::Toggle,
+                        |a| a.win_launchpad as u8 as f32,
+                        |a, v| a.win_launchpad = v > 0.5,
+                    )],
                 ),
                 group(
                     "Always",

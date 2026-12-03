@@ -839,7 +839,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     && let Some(a) = &b.audio
                     && let Some((v, _)) = a.get()
                 {
-                    a.set(v + d * 0.04);
+                    a.set(v + d * b.look.ap.wheel_step);
                 }
             });
         }

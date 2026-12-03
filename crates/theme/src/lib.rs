@@ -222,6 +222,10 @@ pub struct Appearance {
     pub bar_system: bool,
     /// CPU, memory and disk in the Today panel.
     pub today_system: bool,
+    /// How much one notch of the mouse wheel turns volume or brightness, 0.01 to 0.1.
+    pub wheel_step: f32,
+    /// The Windows key on its own opens Launchpad instead of Start.
+    pub win_launchpad: bool,
 }
 
 impl Default for Appearance {
@@ -258,6 +262,8 @@ impl Default for Appearance {
             bar_seconds: false,
             bar_system: false,
             today_system: true,
+            wheel_step: 0.04,
+            win_launchpad: false,
         }
     }
 }
@@ -283,6 +289,7 @@ impl Appearance {
         fix(&mut self.radius, 0.0, 40.0, d.radius);
         fix(&mut self.dock_size, 32.0, 96.0, d.dock_size);
         fix(&mut self.dock_zoom, 1.0, 2.2, d.dock_zoom);
+        fix(&mut self.wheel_step, 0.01, 0.1, d.wheel_step);
         self
     }
 

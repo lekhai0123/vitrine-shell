@@ -651,7 +651,7 @@ impl State {
     /// Turns the volume control under the pointer.
     fn wheel(&mut self, x: f32, y: f32, notches: f32) {
         let Some(a) = self.hits.iter().rev().find(|h| inside(&h.0, x, y)).map(|h| h.1) else { return };
-        let step = notches * 0.04;
+        let step = notches * self.look.ap.wheel_step;
         match a {
             Act::Volume | Act::Mute => {
                 let v = self.st.vol.map_or(0.0, |v| v.0);
