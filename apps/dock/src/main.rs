@@ -51,6 +51,67 @@ const WM_INVOKE: u32 = WM_APP + 5;
 const WM_TRASH: u32 = WM_APP + 6;
 /// The Windows screen snip is starting.
 const WM_SNIP: u32 = WM_APP + 7;
+/// From the pacing thread: the next animation frame is due.
+const WM_FRAME: u32 = WM_APP + 8;
+
+/// Animation pacing on its own thread. Waiting for the next composition (`DwmFlush`) on the window's thread
+/// kept a click waiting up to a refresh while the icons were moving; here it waits elsewhere and only posts
+/// "draw the next frame", so input is handled at once and frames keep the display's rhythm.
+mod pacing {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
+    use std::thread::Thread;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    static RUN: AtomicBool = AtomicBool::new(false);
+    /// A frame message is on its way; at most one is ever queued.
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    static TARGET: AtomicIsize = AtomicIsize::new(0);
+    static THREAD: OnceLock<Thread> = OnceLock::new();
+
+    pub fn run(hwnd: HWND, on: bool) {
+        RUN.store(on, Relaxed);
+        if !on {
+            return;
+        }
+        TARGET.store(hwnd.0 as isize, Relaxed);
+        let t = THREAD.get_or_init(|| {
+            std::thread::Builder::new()
+                .name("pacing".into())
+                .spawn(|| {
+                    loop {
+                        if !RUN.load(Relaxed) {
+                            std::thread::park();
+                            continue;
+                        }
+                        // SAFETY: no arguments.
+                        if unsafe { DwmFlush() }.is_err() {
+                            std::thread::sleep(std::time::Duration::from_millis(16));
+                        }
+                        if RUN.load(Relaxed) && !PENDING.swap(true, AcqRel) {
+                            // SAFETY: posting to our own window; a dead one only fails.
+                            unsafe {
+                                let h = HWND(TARGET.load(Relaxed) as _);
+                                if PostMessageW(Some(h), super::WM_FRAME, WPARAM(0), LPARAM(0)).is_err() {
+                                    PENDING.store(false, Release);
+                                }
+                            }
+                        }
+                    }
+                })
+                .map(|j| j.thread().clone())
+                .unwrap_or_else(|_| std::thread::current())
+        });
+        t.unpark();
+    }
+
+    /// Called when the frame message is handled.
+    pub fn arrived() {
+        PENDING.store(false, Release);
+    }
+}
 /// Harness: wparam = item index, returns its screen centre packed as x | y << 16, or 0.
 const WM_LOCATE: u32 = WM_APP + 20;
 const T_REFRESH: usize = 1;
@@ -1279,9 +1340,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
     match m {
         WM_PAINT => {
             with(Dock::paint);
+            let moving = with(|d| d.animating()).unwrap_or(false);
+            let main = HWND(HWND_.with_borrow(|h| *h) as _);
+            pacing::run(main, moving);
+        }
+        WM_FRAME => {
+            pacing::arrived();
             with(|d| {
                 if d.animating() {
-                    d.panel.wait_frame();
                     d.dirty();
                 }
             });
