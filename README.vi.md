@@ -1,146 +1,232 @@
-# Vitrine
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
+    <img alt="Vitrine: giao diện kiểu macOS cho Windows, viết hoàn toàn bằng Rust" src="docs/assets/banner-dark.svg" width="100%">
+  </picture>
+</p>
 
-Bộ giao diện Windows native bằng Rust, lấy cảm hứng từ macOS, chạy song song với shell gốc.
-Không thay thế shell, không cần quyền Administrator. Tùy chọn ẩn taskbar (mặc định tắt) dùng trạng thái auto-hide của Windows và hoàn tác được.
+<p align="center">
+  <b>Dock · Thanh menu · Control Center · Tìm kiếm kiểu Spotlight · Quản lý tệp kiểu Finder · Launchpad · Tổng quan cửa sổ</b><br>
+  Hiệu ứng kính lỏng thời gian thực, vẽ trực tiếp bằng Direct3D 11, Direct2D và DirectComposition.
+</p>
 
-## Trạng thái
+<p align="center">
+  <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white">
+  <img alt="Windows 10" src="https://img.shields.io/badge/Windows-10%20LTSC%202021-0078D4?logo=windows&logoColor=white">
+  <img alt="Giấy phép: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
+  <img alt="Không Electron, không WebView" src="https://img.shields.io/badge/UI-no%20Electron%20%C2%B7%20no%20WebView-success">
+  <img alt="Trạng thái: giai đoạn đầu" src="https://img.shields.io/badge/status-early-orange">
+</p>
 
-| Phần | Trạng thái |
+<p align="center">
+  <a href="#điểm-nổi-bật">Điểm nổi bật</a> ·
+  <a href="#hiệu-năng">Hiệu năng</a> ·
+  <a href="#bắt-đầu-nhanh">Bắt đầu nhanh</a> ·
+  <a href="#cách-hoạt-động">Cách hoạt động</a> ·
+  <a href="#hỏi-đáp">Hỏi đáp</a> ·
+  <a href="docs/ARCHITECTURE.md">Kiến trúc</a> ·
+  <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/dock.gif" width="800" alt="Dock trượt lên khi con trỏ chạm đáy màn hình và phóng to icon"><br>
+  <sub>Quay trên Windows 10 với giao diện cố định: kính trực tiếp tự ẩn khỏi mọi công cụ quay màn hình.</sub>
+</p>
+
+---
+
+**Vitrine là một lớp giao diện chạy song song với Windows chứ không thay thế nó.** Mỗi thành phần là một chương trình Rust nhỏ
+chạy native. Không chèn mã vào Explorer, không cần quyền quản trị, và khi thoát thì màn hình trở lại đúng như trước.
+
+> [!NOTE]
+> **Phiên bản đầu.** Mới phát triển và thử trên một máy: Windows 10 LTSC 2021 (build 19044), màn hình 1080p 60 Hz, tỉ lệ 100%.
+> Windows 11, tỉ lệ khác và nhiều màn hình chưa được thử. Chưa có bản cài sẵn.
+
+## Điểm nổi bật
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Nhanh ở chỗ bạn cảm nhận được
+Launchpad mở trong **~18 ms**, cửa sổ Tệp mới hiện sau **~32 ms**, tìm tên tệp trên **một triệu** mục trả lời trong **~5 ms**.
+Các thành phần khi rảnh dùng **0% CPU**. Mọi con số bên dưới đều do bộ đo có sẵn trong repo này tạo ra.
+
+</td>
+<td width="50%" valign="top">
+
+### Kính thật sự "sống"
+Làm mờ, khúc xạ, tán sắc và ánh sáng của chính những gì phía sau panel, theo tần số quét màn hình, chỉ tốn khoảng
+**0,17 ms GPU cho mỗi khung hình 1080p**. Khi chia sẻ màn hình, bật giao diện cố định bằng một công tắc.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Chạy cùng, không chiếm quyền
+Explorer và giao diện Windows vẫn chạy. Ẩn taskbar là tùy chọn, và một tiến trình canh gác trả taskbar về kể cả khi Dock bị
+crash hay bị tắt. **Ctrl+Alt+Shift+Backspace** đóng tất cả.
+
+</td>
+<td width="50%" valign="top">
+
+### Chỉ dùng API công khai
+Không chèn DLL, không sửa tệp hệ thống, không driver nhân, không hook không tài liệu. Điểm ảnh màn hình dùng cho kính chỉ nằm
+trong GPU và bộ nhớ tiến trình: không bao giờ ghi ra đĩa hay gửi đi đâu.
+
+</td>
+</tr>
+</table>
+
+## Tính năng
+
+| | Thành phần | Chức năng |
+|:--:|---|---|
+| 🧭 | **Dock** | Phóng to icon, chấm theo từng cửa sổ đang mở, xem trước cửa sổ có nút đóng, stack thư mục, kéo để ghim, thả tệp vào app, Thùng rác, tự ẩn thông minh, tùy chọn thay taskbar Windows |
+| 🔲 | **Thanh menu** | Control Center (mạng, micro, giữ màn hình sáng, chế độ tối, độ sáng màn hình, âm lượng từng app bằng con lăn, đang phát, chụp màn hình), lịch, thông số hệ thống, tùy chọn hiện icon khay |
+| 🔎 | **Tìm kiếm** | App, tệp, máy tính; chịu lỗi gõ sai, tiếng Việt không dấu, CJK; chỉ mục riêng song song với Windows Search |
+| 🗂️ | **Tệp** | Tab, hai khung, so sánh và đồng bộ thư mục, Quick Look, xem dạng cột, nhãn màu, đổi tên hàng loạt có hoàn tác, tổng quan ổ đĩa, cách sắp xếp riêng cho từng thư mục |
+| 🚀 | **Launchpad** | Icon đều nhau, kéo để tạo nhóm, app hay dùng lên đầu, gõ để lọc; phím Windows có thể mở nó thay cho Start |
+| 🪟 | **Tổng quan** | Mọi cửa sổ với hình thu nhỏ trực tiếp, các cửa sổ của app hiện tại, góc nóng |
+| 💎 | **Engine kính** | Làm mờ, khúc xạ, tán sắc, ánh sáng trực tiếp; dự phòng bằng hình nền hoặc màu đặc; tự thích ứng với Remote Desktop và pin |
+| ⚙️ | **Cài đặt** | Xem trước chất liệu trực tiếp; mọi thay đổi áp dụng ngay cho mọi thành phần; tiếng Anh và tiếng Việt |
+
+## Hiệu năng
+
+Trung vị đo trên một máy (Xeon E3-1240 v5, GTX 1080 Ti, 24 GiB, Windows 10 19044, 1080p 60 Hz), profile đầy đủ, mọi suite build
+từ cùng một commit. Số của Windows và của Vitrine chỉ được so khi cả hai đo trên cùng build và máy đang rảnh; không loại bỏ số
+ngoại lai, cái gì không đo được thì ghi N/A.
+
+<!-- BENCH-TABLE -->
+
+```mermaid
+xychart-beta
+    title "Tìm tên tệp, 10.000 tệp (ms, thấp hơn là tốt hơn)"
+    x-axis ["chính xác", "tiền tố", "chuỗi con", "tiếng Việt", "CJK"]
+    y-axis "ms" 0 --> 65
+    bar [10.1, 47.4, 60.0, 49.5, 46.2]
+    bar [1.3, 1.7, 1.3, 3.1, 1.6]
+```
+<sub>Cột thứ nhất: Windows Search. Cột thứ hai: Vitrine. Windows Search được đo qua tiến trình khác còn Vitrine đo trong chính tiến
+trình của nó, và hai bên không có cùng tính năng.</sub>
+
+<details>
+<summary><b>Phương pháp và lưu ý</b></summary>
+
+- Độ trễ ước lượng bằng phần mềm (từ tin nhắn hoặc lúc khởi động tiến trình đến khung hình đầu tiên được trình chiếu, lấy mẫu
+  khoảng 1 ms); không đo từ lúc bấm đến lúc ánh sáng hiện trên màn hình.
+- Cache hệ thống tệp đã ấm; mỗi lần chạy chỉ có một quan sát cho khởi động lạnh.
+- Một máy, một driver GPU. Trên driver này, tạo một thiết bị Direct3D 11 mất khoảng 200 ms, vì vậy các thành phần chạy
+  thường trú và dùng chung một thiết bị cho mỗi luồng.
+- Bộ đo nằm trong [`apps/benchmark`](apps/benchmark): `benchmark baseline`, các suite `custom-*` và `benchmark report` tái
+  tạo mọi con số trên máy của bạn.
+
+</details>
+
+## Bắt đầu nhanh
+
+Yêu cầu: Windows 10, [Rust](https://rustup.rs) (edition 2024), Visual Studio 2022 Build Tools kèm Windows SDK.
+
+```powershell
+git clone https://github.com/lekhai0123/vitrine-shell
+cd vitrine-shell
+cargo build --release --workspace
+.\target\release\vitrine.exe            # thanh menu, Dock, Tìm kiếm, Launchpad và Tệp
+.\target\release\vitrine.exe --quit     # dừng tất cả, trả lại màn hình như cũ
+.\target\release\vitrine.exe --safe     # không kính, không chụp nền
+```
+
+| Phím tắt | Tác dụng |
 |---|---|
-| Compatibility Inspector | Xong |
-| Benchmark Harness | Chạy được: `inspect`, `generate-dataset`, `baseline`, `explorer`, `search`, `dock`, `idle`, `glass`, `custom-search`, `custom-explorer`, `custom-dock`, `report`, `clean`. Chưa có: `stress`, `compare`, `all` |
-| Native baseline | Hợp lệ (2026-11-29, CPU nền 7–8%). Suite `glass` cũng đã đo lại |
-| Glass engine + demo | Chạy được với DDA, Wallpaper, Flat |
-| Search, Explorer, Dock, Menu Bar, Settings | Chạy được, xem giới hạn bên dưới |
-| Supervisor (`vitrine.exe`) | Khởi động, tự khởi động lại khi crash, safe mode, phím khẩn cấp |
-| Stress/soak test, đóng gói, regression tự động | Chưa làm |
+| <kbd>Alt</kbd> + <kbd>Space</kbd> | Tìm kiếm (đổi được) |
+| <kbd>Win</kbd> | Launchpad, khi bật *Cài đặt › Phím tắt › Phím Windows mở Launchpad* (<kbd>Ctrl</kbd> + <kbd>Esc</kbd> vẫn mở Start) |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> | Launchpad |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> | Mọi cửa sổ / cửa sổ của app hiện tại |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> | Hiện màn hình nền |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Backspace</kbd> | Thoát khẩn cấp |
 
-## Build
+Không có gì tự chạy cùng Windows trừ khi bật *Cài đặt › Chung › Chạy cùng Windows*. Cài đặt nằm ở `%LOCALAPPDATA%\Vitrine`.
 
-Toolchain nằm trong `.toolchain/` (không vào git): bản standalone Rust 1.100.1 MSVC. Cần MSVC Build Tools 2022 và Windows SDK.
+## Cách hoạt động
 
-```powershell
-. .\scripts\env.ps1
-cargo build --release
-cargo test --release --workspace
+```mermaid
+flowchart LR
+    S["vitrine.exe<br/>giám sát"] --> M["menu-bar.exe<br/>Control Center, icon khay"]
+    S --> D["dock.exe<br/>+ canh gác taskbar"]
+    S --> Q["search.exe<br/>chỉ mục + engine"]
+    S --> L["launchpad.exe<br/>thường trú"]
+    S --> F["vitrine-explorer.exe<br/>thường trú"]
+    M & D & Q & L & F --> G[["glass-engine<br/>D3D11 · DirectComposition"]]
+    G --> C["Desktop Duplication<br/>(nền trực tiếp)"]
+    G --> W["Hình nền / màu đặc<br/>(giao diện cố định)"]
 ```
 
-## Chạy
+- **Mỗi thành phần một tiến trình.** Lỗi ở đâu nằm yên ở đó; tiến trình giám sát khởi động lại thành phần bị lỗi, chuyển sang
+  chế độ an toàn nếu lỗi lặp lại, và tiến trình canh gác trả lại taskbar của Windows.
+- **Engine kính.** Panel tự loại mình khỏi các lần chụp màn hình, đọc phần màn hình phía sau qua Desktop Duplication, rồi làm mờ,
+  khúc xạ và ghép trên GPU. Khi cần xuất hiện trong ảnh chụp, nó chuyển sang giao diện cố định.
+- **Thường trú và sẵn sàng.** Launchpad và Tệp chờ sẵn ở trạng thái ẩn, nên mở chúng chỉ là hiện một cửa sổ đã vẽ xong.
 
-```powershell
-.\target\release\vitrine.exe            # menu bar + dock + search
-.\target\release\vitrine.exe --quit     # tắt tất cả, trả lại màn hình
-.\target\release\vitrine.exe --safe     # không kính, không capture
-```
+Chi tiết trong [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Ctrl+Alt+Shift+Backspace**: phím khẩn cấp, tắt toàn bộ Vitrine. Explorer gốc luôn còn nguyên; taskbar nếu đang bị ẩn sẽ hiện lại.
-Mọi thành phần ghi lỗi, panic và crash vào cùng nhật ký (không ghi tên file hay tiêu đề cửa sổ). Component crash 3 lần trong một phút thì chuyển sang safe mode, thêm 3 lần nữa thì dừng. Nhật ký: `%LOCALAPPDATA%\Vitrine\vitrine.log`.
-Không có gì tự chạy cùng Windows, trừ khi bật Settings > General > Start with Windows (một shortcut trong thư mục Startup).
+## Hỏi đáp
 
-### Tùy chỉnh giao diện
+<details>
+<summary><b>Nó có thay explorer.exe hay giao diện Windows không?</b></summary>
 
-`settings.exe` (hoặc menu ở góc trái Menu Bar, chuột phải trên Dock): độ trong, blur, khúc xạ, tán sắc, ánh sáng, độ dễ đọc,
-bo góc, chất lượng, sáng/tối, màu nhấn, kích thước/phóng to/vị trí/ẩn của Dock, Menu Bar. Áp dụng ngay cho mọi app đang chạy.
-"Reset to defaults" để về mặc định. File: `%LOCALAPPDATA%\Vitrine\appearance.json`.
+Không. Nó chạy song song và có thể đóng bất cứ lúc nào. Explorer không bao giờ bị sửa, bị chèn mã hay bị tắt.
+</details>
 
-### Dock
+<details>
+<summary><b>Có chạy trên Windows 11 không?</b></summary>
 
-Bấm để mở, chuyển hoặc thu nhỏ; bấm lại để xoay vòng cửa sổ; Shift+bấm hoặc chuột giữa mở cửa sổ mới; cuộn chuột trên icon để
-đi qua các cửa sổ; dừng chuột để xem trước; kéo để sắp xếp, kéo ra ngoài để bỏ ghim. Thư mục ghim mở dạng stack (16 mục mới nhất).
-Thả file lên app để mở bằng app đó, lên thư mục để chuyển vào (Ctrl: sao chép), lên Thùng rác để xóa; thả exe, lnk hoặc thư mục
-vào khoảng trống giữa các nhóm icon để ghim.
+Chưa thử. Rất mong nhận được phản hồi.
+</details>
 
-**Tự ẩn** (Settings > Dock > Auto-hide): *When covered* (mặc định) ẩn khi có cửa sổ che, *Always* luôn ẩn, *Never* không ẩn. Đưa chuột
-chạm mép màn hình để hiện lại. Dock nổi trên ứng dụng và không chiếm chỗ; muốn giữ chỗ thì bật *Reserve screen space* cùng *Never*.
+<details>
+<summary><b>Vì sao kính trực tiếp không hiện khi quay màn hình hay chia sẻ màn hình?</b></summary>
 
-**Ẩn taskbar Windows** (mặc định tắt): Settings > Dock > Hide Windows taskbar, hoặc chuột phải trên Dock. Cách làm: bật auto-hide
-chính thức rồi ẩn cửa sổ taskbar. Explorer không bị sửa, Start menu vẫn mở bằng phím Win. Khi taskbar ẩn, **khay hệ thống không
-truy cập được**; chọn Show Windows taskbar để lấy lại.
-Trạng thái cũ được ghi trước khi đổi; tiến trình canh trả taskbar về khi Dock thoát, crash hoặc bị kill. Nếu cả hai cùng bị kill:
-`dock.exe --restore-taskbar`, hoặc mở lại Dock khi đã tắt tùy chọn. Màn hình phụ giữ taskbar riêng.
+Để thấy phía sau, panel kính trực tiếp phải tự loại mình khỏi việc chụp, và Windows áp dụng điều đó cho mọi công cụ chụp như
+nhau. Win+Shift+S vẫn chụp được (kính giữ khung cuối cho ảnh chụp); khi stream, bật giao diện cố định trong Cài đặt.
+</details>
 
-### Menu Bar
+<details>
+<summary><b>Khay hệ thống ở đâu?</b></summary>
 
-Vùng trạng thái mở **Control Center**: mạng, Stay awake (màn hình và máy không tự ngủ), micro, sáng/tối, âm lượng chung và từng app, media đang phát, chụp màn hình,
-khóa máy. Đồng hồ mở **Today**: lịch, media, CPU/RAM/ổ đĩa, nút mở thông báo Windows. Ô hẹp ở cuối thanh hiện hoặc khôi phục desktop như Win+D. Menu góc trái có ngủ, đăng xuất, khởi động lại, tắt máy.
+Nút khay trên Dock hiện vùng thông báo của chính Windows. Một tùy chọn thử nghiệm còn đưa icon khay lên thanh menu, bằng các
+thông điệp có tài liệu mà chương trình gửi cho taskbar.
+</details>
 
-### Overview, Launchpad, góc nóng
+<details>
+<summary><b>Khác gì các giao diện dùng Electron, Tauri hay WebView?</b></summary>
 
-| Phím | Việc |
-|---|---|
-| Ctrl+Alt+Up / Down | Mọi cửa sổ / cửa sổ của app hiện tại |
-| Ctrl+Alt+A | Launchpad (gõ để lọc, chuột phải để ghim vào Dock) |
-| Ctrl+Alt+D | Hiện desktop |
+Mọi điểm ảnh được vẽ bằng Direct3D 11, Direct2D và DirectComposition. Không nạp engine trình duyệt nào, đó là lý do của các con
+số bộ nhớ và độ trễ ở trên.
+</details>
 
-**Launchpad**: kéo icon lên nhau để tạo nhóm, kéo để đổi chỗ (kéo sát mép để sang trang), bấm tên nhóm để đổi tên. Link web, trợ giúp, file cấu hình
-không hiện trên lưới nhưng gõ vẫn tìm ra. Chuột phải: quyền quản trị, vị trí tệp, ẩn, gỡ. Không có app khớp thì Enter chuyển sang Search. Lưu ở `launchpad.json`.
+<details>
+<summary><b>Có liên quan đến Apple hay Microsoft không?</b></summary>
 
-Control Center có nút **Hiện khi chia sẻ màn hình**; vào phiên Remote Desktop của Windows thì tự bật tạm (chưa thử phiên thật).
+Không. Không chứa mã, phông chữ, icon hay hình ảnh nào của Apple.
+</details>
 
-Góc nóng đặt trong Settings > Corners, mặc định tắt. Phím tắt và góc nóng chỉ hoạt động khi Dock đang chạy.
+## Giới hạn đã biết
 
-### Explorer: Overview và hai khung
+Chỉ màn hình chính. Ngủ và thức, khóa phiên, đổi màn hình và tỉ lệ 150% mới chỉ được mô phỏng; Remote Desktop và trình đọc màn
+hình thật chưa được thử (cây UI Automation, kể cả thanh trượt, đã được kiểm tra bằng script). Kính trực tiếp trên nội dung
+chuyển động tốn vài phần trăm một nhân; preset Performance và Dock đang ẩn gần như không tốn gì.
 
-Mở không kèm đường dẫn sẽ vào **Overview** (Alt+Home): dung lượng từng ổ (cam khi trên 85%, đỏ khi trên 95%), thư mục chính, mục gần đây.
+## Đóng góp
 
-**F3** chia đôi cửa sổ thành hai cây thư mục. F6 hoặc Tab đổi khung, F7 chép và F8 chuyển mục đang chọn sang khung kia, nút ⇄ đổi chỗ;
-kéo thả qua lại cũng được, Ctrl+Z hoàn tác. Chuột phải thư mục: *Open in other pane*. Kéo vạch giữa để đổi tỉ lệ. Dạng cột không dùng được khi chia đôi.
+Báo lỗi kèm phiên bản Windows, GPU, tỉ lệ màn hình và tần số quét là hữu ích nhất, đặc biệt từ Windows 11 và máy nhiều màn hình.
+Trước khi gửi pull request, chạy `cargo fmt`, `cargo clippy --workspace --all-targets` và `cargo test --workspace`.
 
-Ctrl+B ẩn/hiện sidebar; kéo mép để đổi độ rộng; bấm tiêu đề nhóm để gập. Chuột phải vào ổ đĩa hoặc mục sidebar mở menu Windows.
+## Giấy phép
 
-### Explorer: tính năng thêm
+Phát hành theo [Apache License 2.0](LICENSE-APACHE) hoặc [MIT](LICENSE-MIT), tùy bạn chọn. Trừ khi bạn nói khác, mọi đóng góp
+bạn chủ động gửi vào dự án đều được cấp phép kép như trên, không kèm điều khoản nào khác.
 
-Space: Quick Look. F2 khi chọn nhiều mục: đổi tên hàng loạt, xem trước ngay trong danh sách, Ctrl+Z hoàn tác. Ctrl+Alt+1..7: thẻ màu
-(0 để bỏ); lưu ở `tags.json`, không sửa file được gắn thẻ. **F9** khi chia đôi: so sánh hai thư mục, chọn chiều chép từng mục, chỉ chép chứ không xóa; file bị thay vào Thùng rác, Ctrl+Z hoàn tác tất cả.
-Kéo ở vùng trống hoặc cột ngoài tên: chọn bằng khung. Ctrl+Shift+T: mở lại tab.
-Ctrl+Shift+C: chép đường dẫn. F4: terminal. Bảng thông tin và Quick Look đếm dung lượng thư mục.
-
-
-```powershell
-.\target\release\inspector.exe --out reports
-.\target\release\glass-demo.exe --preset ultra --dark --seconds 20
-```
-
-### Search
-
-`search.exe` chạy ẩn, mở bằng Alt+Space (hoặc Ctrl+Space, Ctrl+Alt+Space nếu phím đã bị chiếm).
-Enter mở, Ctrl+Enter hiện trong thư mục, Alt+Enter thuộc tính, Ctrl+C chép đường dẫn, Esc xóa rồi ẩn, Ctrl+Q thoát.
-Cấu hình và index: `%LOCALAPPDATA%\Vitrine` (`search.json`: hotkey, phạm vi, lịch sử). `search.exe --quit` để thoát, `--safe` để chạy tối giản.
-
-Windows Search lo `C:\Users` và Start Menu; index riêng lo các ổ và thư mục còn lại.
-
-### Explorer
-
-`vitrine-explorer.exe [đường dẫn]`. Ctrl+1/2/3 đổi kiểu xem, Ctrl+T/W tab, Ctrl+F lọc, Ctrl+L địa chỉ, Ctrl+H file ẩn,
-F2, Del, Ctrl+Z hoàn tác, Ctrl+Shift+N thư mục mới, Alt+P xem trước, Ctrl+E mở bằng Explorer gốc.
-
-Kéo thanh trên cùng để di chuyển cửa sổ.
-
-Giới hạn: Recycle Bin, Network và thư mục ảo khác phải mở bằng Explorer gốc; screen reader chưa đọc được từng mục;
-thuộc tính dùng hộp thoại của Windows; chọn bằng cách quét chuột (rubber band) chưa có; kéo thả và menu chuột phải
-đã viết nhưng chưa có kiểm thử tự động; sao chép đè (Replace) không hoàn tác được bản cũ.
-
-### Giới hạn của Dock và Menu Bar
-
-- Chỉ màn hình chính. System tray và thông báo vẫn ở taskbar gốc; Dock chỉ báo cửa sổ nhấp nháy.
-- UI Automation: Dock, Explorer, Search, Settings, Control Center, Today, Launchpad, Overview (đã kiểm bằng script; chưa thử với Narrator/NVDA).
-- Đã giả lập bằng thông điệp: ngủ/thức, khóa máy, đổi màn hình, đổi nguồn điện, taskbar tạo lại. 150% DPI kiểm bằng `VITRINE_DPI=144`, chưa thử màn hình thật.
-- Menu Bar giữ chỗ ở đỉnh màn hình bằng AppBar (tắt được). Không tái tạo menu của từng ứng dụng.
-- Nhịp khung khi rê chuột: P50 16,6, P99 18–20 ms (n ≈ 645). Khi vừa rê vừa đổi cửa sổ: P99 42 ms (n = 96).
-- Chưa thử: đa màn hình, sleep/resume, RDP, DPI khác 100%, explorer.exe khởi động lại khi taskbar đang ẩn, tắt/khởi động lại máy từ menu, media đang phát, mixer (máy không có thiết bị ra âm thanh), pin laptop.
-
-## Baseline gốc
-
-Chạy khi máy rảnh. Harness từ chối chạy nếu CPU nền > 25% hoặc GPU > 15%. Khoảng 25 phút; cửa sổ Explorer sẽ tự mở và đóng.
-
-```powershell
-.\target\release\benchmark.exe baseline --profile full --index-wait 300 --wait-idle 3600
-start benchmark-results\report.html
-.\target\release\benchmark.exe clean     # xóa bench-data và %USERPROFILE%\VitrineBench
-```
-
-## Gỡ bỏ
-
-Nếu đã bật Chạy cùng Windows, tắt nó trong Settings > Chung trước (xóa tác vụ đăng nhập "Vitrine (tên người dùng)" trong Task Scheduler, hoặc lối tắt `Vitrine.lnk` trong thư mục Startup).
-Chạy `vitrine.exe --quit`, đóng Explorer và Settings, rồi xóa thư mục project và `%LOCALAPPDATA%\Vitrine`.
-Nếu đã chạy benchmark search, chạy `benchmark clean` trước. Không có thay đổi Registry nào cần hoàn tác.
+<sub>macOS, Finder, Spotlight, Launchpad và Mission Control là thương hiệu của Apple Inc. Windows là thương hiệu của Microsoft.
+Chúng chỉ được nhắc đến để so sánh.</sub>
