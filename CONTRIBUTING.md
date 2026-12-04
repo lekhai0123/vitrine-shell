@@ -41,6 +41,10 @@ how long each start-up step takes.
 
 ## Before a pull request
 
+For a new feature or a large change, open an issue first and describe what you want to do, so that the work is not
+wasted on something that does not fit; small fixes and translations can go straight to a pull request. Security
+problems go through [SECURITY.md](SECURITY.md), not a public issue.
+
 ```powershell
 cargo fmt
 cargo clippy --workspace --all-targets -- -D warnings
