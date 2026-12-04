@@ -6,6 +6,7 @@ pub mod clip;
 pub mod edit;
 pub mod ime;
 pub mod lang;
+pub mod locale;
 pub mod menu;
 pub mod shell;
 pub mod snip;
