@@ -301,10 +301,13 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     b.get(at..at + 4).map_or(0, |v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
 }
 
-/// Applies one notification-icon message (NOTIFYICONDATA in its 32-bit layout, as shell32 sends it).
-fn apply(c: &mut Ctx, b: &[u8]) {
+/// Applies one notification-icon message (NOTIFYICONDATA in its 32-bit layout, as shell32 sends it). Returns what
+/// the program is told, as Explorer would tell it: changing or deleting an icon it never added fails. The icon is
+/// still kept from such a change (it was added to Explorer before we started), and programs such as Tailscale
+/// answer the failure by adding it again in full, with the message their clicks need.
+fn apply(c: &mut Ctx, b: &[u8]) -> bool {
     if u32_at(b, 0) != SIGNATURE || b.len() < 288 {
-        return;
+        return true;
     }
     let message = u32_at(b, 4);
     let n = 8;
@@ -318,15 +321,14 @@ fn apply(c: &mut Ctx, b: &[u8]) {
     match message {
         // NIM_DELETE
         2 => {
-            if let Some(i) = at {
-                destroy(icons.remove(i).icon);
-            }
+            let Some(i) = at else { return false };
+            destroy(icons.remove(i).icon);
         }
         // NIM_ADD, NIM_MODIFY
         0 | 1 => {
             let i = match at {
                 Some(i) => i,
-                None if message == 0 || at.is_none() => {
+                None => {
                     icons.push(Icon {
                         hwnd,
                         id,
@@ -340,7 +342,6 @@ fn apply(c: &mut Ctx, b: &[u8]) {
                     });
                     icons.len() - 1
                 }
-                None => return,
             };
             let e = &mut icons[i];
             if flags & NIF_MESSAGE != 0 {
@@ -365,17 +366,18 @@ fn apply(c: &mut Ctx, b: &[u8]) {
         }
         // NIM_SETVERSION
         4 => {
-            if let Some(i) = at {
-                icons[i].version = u32_at(b, n + 800);
-            }
+            let Some(i) = at else { return false };
+            icons[i].version = u32_at(b, n + 800);
         }
-        _ => return,
+        _ => return true,
     }
     drop(icons);
     // SAFETY: posting to our menu bar.
     unsafe {
         let _ = PostMessageW(Some(HWND(c.bar as _)), c.msg, WPARAM(0), LPARAM(0));
     }
+    // A change of an icon we did not know.
+    !(message == 1 && at.is_none())
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -431,11 +433,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(r);
                 }
             }
+            let mut ok = true;
             if c.dwData == NOTIFY && !c.lpData.is_null() && c.cbData < 65_536 {
                 let b = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).to_vec();
                 CTX.with_borrow_mut(|x| {
                     if let Some(x) = x {
-                        apply(x, &b);
+                        ok = apply(x, &b);
                     }
                 });
             }
@@ -445,7 +448,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = SendMessageTimeoutW(t, m, w, l, SMTO_ABORTIFHUNG, 3000, Some(&mut r));
             }
             // An icon added again after our broadcast already exists there; for the program it worked.
-            return LRESULT(if c.dwData == NOTIFY { 1 } else { r as isize });
+            return LRESULT(if c.dwData == NOTIFY { ok as isize } else { r as isize });
         }
         // What programs send to the taskbar: commands and private messages. The window's own life
         // (creation, sizing, painting) stays ours.
@@ -593,7 +596,9 @@ mod tests {
             assert_eq!(i.len(), 2);
             assert_eq!((i[0].tip.as_str(), i[0].callback), ("Đồng bộ", WM_APP + 7));
         }
-        apply(&mut c, &message(1, 0x1234, 7, NIF_TIP, "Đang tải"));
+        // Changing an icon we know works; deleting or versioning one we do not fails, as in Explorer.
+        assert!(apply(&mut c, &message(1, 0x1234, 7, NIF_TIP, "Đang tải")));
+        assert!(!apply(&mut c, &message(2, 0x4321, 1, 0, "")));
         let mut hide = message(1, 0x1234, 7, NIF_STATE, "");
         hide[8 + 280..8 + 284].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
         hide[8 + 284..8 + 288].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
@@ -612,6 +617,13 @@ mod tests {
         bad[0] = 0;
         apply(&mut c, &bad);
         assert_eq!(lock(&c.icons).len(), 1);
+        // A change of an icon added to Explorer before us: kept, but the program is told it failed, so that it adds
+        // the icon again in full; then it works.
+        assert!(!apply(&mut c, &message(1, 0x5555, 3, NIF_TIP, "Tailscale")));
+        assert_eq!(lock(&c.icons).len(), 2);
+        assert!(apply(&mut c, &message(0, 0x5555, 3, NIF_MESSAGE, "")));
+        assert!(apply(&mut c, &message(1, 0x5555, 3, NIF_TIP, "Tailscale")));
+        assert_eq!(lock(&c.icons).len(), 2);
     }
 
     /// White icons are inked on a light bar; coloured ones, and coloured parts, are left alone.

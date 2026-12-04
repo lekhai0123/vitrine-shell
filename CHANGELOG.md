@@ -14,6 +14,9 @@ follow [Semantic Versioning](https://semver.org/).
 - Menu bar: a program started from Start or Task Manager (Tailscale, for one) could register its icon with Explorer's
   hidden taskbar, which had come ahead of the menu bar for up to three seconds; the bar then got only later updates,
   without the message for clicks. It now gets ahead again as soon as another window comes to the front.
+- Menu bar: changing or deleting an icon the bar never saw added now fails, as it does with Explorer. Programs such as
+  Tailscale answer that failure by adding their icon again in full; before, the bar said yes and the icon showed up
+  late or not at all, without the message for clicks.
 - Menu bar: white notification icons made for the dark taskbar (speaker, network, Meet Now, many apps' own) are drawn
   in the text colour on a light bar instead of vanishing; coloured icons and coloured parts stay as they are.
 
