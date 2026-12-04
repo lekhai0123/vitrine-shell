@@ -20,25 +20,47 @@ pub enum Plan {
     Into(PathBuf),
     Recycle,
     Pin,
+    /// A packaged app, by its app ID: files go through its own activation.
+    Activate(String),
 }
 
-/// Pure decision: `target` is the item under the pointer, if any.
-pub fn plan(files: &[PathBuf], target: Option<(&str, bool)>) -> Plan {
-    let Some((t, trash)) = target else {
+/// The item under a dragged file.
+#[derive(Clone, Copy)]
+pub struct Over<'a> {
+    pub target: &'a str,
+    pub trash: bool,
+    /// The program behind an applications-folder entry, if it is a desktop program.
+    pub exe: &'a str,
+    pub aumid: &'a str,
+}
+
+/// Pure decision: `over` is the item under the pointer, if any.
+pub fn plan(files: &[PathBuf], over: Option<Over>) -> Plan {
+    let Some(o) = over else {
         return if files.len() == 1 && pinnable(&files[0]) { Plan::Pin } else { Plan::None };
     };
     if files.is_empty() {
         return Plan::None;
     }
-    if trash {
+    if o.trash {
         return Plan::Recycle;
     }
-    let p = Path::new(t);
+    let p = Path::new(o.target);
     if p.is_dir() {
         return if transfer::into_itself(files, p) { Plan::None } else { Plan::Into(p.into()) };
     }
-    // Packaged apps take files only through their own activation contract.
-    if t.starts_with("shell:") { Plan::None } else { Plan::Open(t.into()) }
+    if !o.target.starts_with("shell:") {
+        return Plan::Open(o.target.into());
+    }
+    // An applications-folder entry: a desktop program behind it opens the files itself (VS Code, for one); a
+    // packaged app takes them through its activation contract.
+    if !o.exe.is_empty() && o.exe.ends_with(".exe") {
+        Plan::Open(o.exe.into())
+    } else if !o.aumid.is_empty() {
+        Plan::Activate(o.aumid.into())
+    } else {
+        Plan::None
+    }
 }
 
 fn pinnable(p: &Path) -> bool {
@@ -61,7 +83,7 @@ impl Target {
         let copy = keys.0 & MK_CONTROL.0 != 0;
         let want = match &p {
             Plan::None => DROPEFFECT_NONE,
-            Plan::Open(_) => DROPEFFECT_COPY,
+            Plan::Open(_) | Plan::Activate(_) => DROPEFFECT_COPY,
             Plan::Pin => DROPEFFECT_LINK,
             Plan::Recycle => DROPEFFECT_MOVE,
             Plan::Into(dir) if copy || !transfer::same_volume(&files[0], dir) => DROPEFFECT_COPY,
@@ -102,6 +124,7 @@ impl IDropTarget_Impl for Target_Impl {
                 crate::with(|d| d.pin_path(&files[0]));
             }
             Plan::Open(t) => open_with(t, files),
+            Plan::Activate(id) => activate_with(id, files),
             Plan::Into(to) if eff == DROPEFFECT_MOVE => run(Op::Move { items: files, to }),
             Plan::Into(to) => run(Op::Copy { items: files, to }),
             Plan::Recycle => run(Op::Delete { items: files, recycle: true }),
@@ -141,6 +164,40 @@ fn open_with(app: String, files: Vec<PathBuf>) {
     });
 }
 
+/// Hands files to a packaged app the documented way (IApplicationActivationManager::ActivateForFile).
+fn activate_with(aumid: String, files: Vec<PathBuf>) {
+    let _ = std::thread::Builder::new().name("dock-activate".into()).spawn(move || {
+        use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, CoTaskMemFree};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::*;
+        let Ok(_com) = ComApartment::new(COINIT_APARTMENTTHREADED) else { return };
+        // SAFETY: every ID list is freed after the array that copies them was made; strings outlive the calls.
+        unsafe {
+            let mut lists: Vec<*mut ITEMIDLIST> = Vec::new();
+            for f in &files {
+                let mut l = std::ptr::null_mut();
+                if SHParseDisplayName(&HSTRING::from(f.as_os_str()), None, &mut l, 0, None).is_ok() {
+                    lists.push(l);
+                }
+            }
+            let consts: Vec<*const ITEMIDLIST> = lists.iter().map(|l| *l as *const _).collect();
+            let r = (|| -> windows::core::Result<()> {
+                let items = SHCreateShellItemArrayFromIDLists(&consts)?;
+                let m: IApplicationActivationManager =
+                    CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+                m.ActivateForFile(&HSTRING::from(aumid.as_str()), &items, windows::core::w!("open"))?;
+                Ok(())
+            })();
+            for l in lists {
+                CoTaskMemFree(Some(l as _));
+            }
+            if let Err(e) = r {
+                platform_windows::log::write(&format!("dock: a packaged app did not take the dropped files ({e})"));
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,13 +206,26 @@ mod tests {
         let dir = std::env::temp_dir();
         let f = [dir.join("a.txt")];
         let t = dir.to_string_lossy().into_owned();
-        assert_eq!(plan(&f, Some(("x.exe", false))), Plan::Open("x.exe".into()));
-        assert_eq!(plan(&f, Some(("shell:RecycleBinFolder", true))), Plan::Recycle);
-        assert_eq!(plan(&f, Some(("shell:AppsFolder\\x", false))), Plan::None);
+        let o = |target: &'static str, trash: bool, exe: &'static str, aumid: &'static str| {
+            Some(Over { target, trash, exe, aumid })
+        };
+        assert_eq!(plan(&f, o("x.exe", false, "", "")), Plan::Open("x.exe".into()));
+        assert_eq!(plan(&f, o("shell:RecycleBinFolder", true, "", "")), Plan::Recycle);
+        // Applications-folder entries: the desktop program behind it, or the packaged app's activation.
+        let code = r"c:\apps\code\code.exe";
+        assert_eq!(
+            plan(&f, o(r"shell:AppsFolder\Microsoft.VisualStudioCode", false, code, "")),
+            Plan::Open(code.into())
+        );
+        assert_eq!(plan(&f, o(r"shell:AppsFolder\x!App", false, "", "x!App")), Plan::Activate("x!App".into()));
+        assert_eq!(plan(&f, o(r"shell:AppsFolder\x", false, "", "")), Plan::None);
         assert_eq!(plan(&f, None), Plan::None);
         assert_eq!(plan(&["C:\\x\\a.exe".into()], None), Plan::Pin);
-        assert_eq!(plan(&[], Some((&t, false))), Plan::None);
+        fn folder(p: &str) -> Option<Over<'_>> {
+            Some(Over { target: p, trash: false, exe: "", aumid: "" })
+        }
+        assert_eq!(plan(&[], folder(&t)), Plan::None);
         // A folder cannot be dropped into itself.
-        assert_eq!(plan(std::slice::from_ref(&dir), Some((&t, false))), Plan::None);
+        assert_eq!(plan(std::slice::from_ref(&dir), folder(&t)), Plan::None);
     }
 }

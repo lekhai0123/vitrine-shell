@@ -1136,8 +1136,13 @@ impl Dock {
             let _ = ScreenToClient(self.hwnd, &mut p);
         }
         self.mouse(p.x, p.y);
-        let t = self.hover.and_then(|i| self.items.get(i)).map(|i| (i.target.as_str(), i.target == track::TRASH));
-        drop::plan(files, t)
+        let over = self.hover.and_then(|i| self.items.get(i)).map(|i| drop::Over {
+            target: &i.target,
+            trash: i.target == track::TRASH,
+            exe: &i.id.exe,
+            aumid: &i.id.aumid,
+        });
+        drop::plan(files, over)
     }
 
     /// Looks at the Recycle Bin off the UI thread; the answer arrives as WM_TRASH.
