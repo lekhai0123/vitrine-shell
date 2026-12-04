@@ -25,6 +25,8 @@ const M: f32 = 14.0;
 const MAX: usize = 5;
 /// Watches windows that were asked to close.
 const T_CLOSING: usize = 1;
+/// A dragged file rests on a thumbnail: that window comes forward.
+const T_SPRING: usize = 2;
 
 /// What the pointer is on: a window, and whether it is its close button.
 type Hot = Option<(usize, bool)>;
@@ -46,6 +48,8 @@ struct State {
     inside: bool,
     hot: Hot,
     down: Hot,
+    /// The window a dragged file rests on, waiting for T_SPRING.
+    spring: Option<isize>,
     /// Ticks left to wait for closing windows; a "save changes?" question may keep one alive.
     waiting: u32,
 }
@@ -84,6 +88,8 @@ impl Preview {
             };
             let card = make(CLASS, ex | WS_EX_LAYERED, owner)?;
             let stage = make(STAGE, ex | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT, card)?;
+            // Files dragged onto a thumbnail bring that window forward, as on the taskbar.
+            let _ = windows::Win32::System::Ole::RegisterDragDrop(card, &spring_target(card));
             Ok(Self { card, stage })
         }
     }
@@ -129,6 +135,7 @@ impl Preview {
             inside: false,
             hot: None,
             down: None,
+            spring: None,
             waiting: 0,
         }));
         arrange(self.card);
@@ -415,6 +422,103 @@ fn content(s: &State, c: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+#[windows::core::implement(windows::Win32::System::Ole::IDropTarget)]
+struct Spring {
+    card: isize,
+}
+
+fn spring_target(card: HWND) -> windows::Win32::System::Ole::IDropTarget {
+    Spring { card: card.0 as isize }.into()
+}
+
+impl Spring {
+    /// The thumbnail under the dragged file: highlighted, and the wait starts again when it changes.
+    fn over(&self, pt: &POINTL) {
+        let card = HWND(self.card as _);
+        let mut p = POINT { x: pt.x, y: pt.y };
+        // SAFETY: own window.
+        unsafe {
+            let _ = ScreenToClient(card, &mut p);
+        }
+        let l = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
+        let (changed, restart) = STATE.with_borrow_mut(|s| {
+            let Some(s) = s.as_mut() else { return (false, false) };
+            let hot = at(s, l).map(|(i, _)| (i, false));
+            let win = hot.and_then(|(i, _)| s.wins.get(i).copied());
+            let changed = std::mem::replace(&mut s.hot, hot) != hot;
+            let restart = s.spring != win;
+            s.spring = win;
+            s.inside = true;
+            (changed, restart)
+        });
+        // SAFETY: own window and timer.
+        unsafe {
+            if changed {
+                let _ = paint(card);
+            }
+            if restart {
+                let _ = SetTimer(Some(card), T_SPRING, crate::SPRING_MS, None);
+            }
+        }
+    }
+    fn none(e: *mut windows::Win32::System::Ole::DROPEFFECT) {
+        // SAFETY: OLE passes a valid in/out pointer. A thumbnail is not a place to drop on.
+        unsafe { *e = windows::Win32::System::Ole::DROPEFFECT_NONE };
+    }
+}
+
+impl windows::Win32::System::Ole::IDropTarget_Impl for Spring_Impl {
+    fn DragEnter(
+        &self,
+        _: windows::core::Ref<windows::Win32::System::Com::IDataObject>,
+        _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        e: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> Result<()> {
+        self.over(pt);
+        Spring::none(e);
+        Ok(())
+    }
+    fn DragOver(
+        &self,
+        _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        e: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> Result<()> {
+        self.over(pt);
+        Spring::none(e);
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        let card = HWND(self.card as _);
+        STATE.with_borrow_mut(|s| {
+            if let Some(s) = s.as_mut() {
+                (s.hot, s.inside, s.spring) = (None, false, None);
+            }
+        });
+        // SAFETY: own window and timer; the dock decides whether the preview goes.
+        unsafe {
+            let _ = KillTimer(Some(card), T_SPRING);
+            let _ = paint(card);
+            if let Some(o) = STATE.with_borrow(|s| s.as_ref().map(|s| HWND(s.owner as _))) {
+                let _ = PostMessageW(Some(o), WM_PREVIEW_LEFT, WPARAM(0), LPARAM(0));
+            }
+        }
+        Ok(())
+    }
+    fn Drop(
+        &self,
+        _: windows::core::Ref<windows::Win32::System::Com::IDataObject>,
+        _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        _: &POINTL,
+        e: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> Result<()> {
+        self.DragLeave()?;
+        Spring::none(e);
+        Ok(())
+    }
+}
+
 fn at(s: &State, l: LPARAM) -> Hot {
     let x = (l.0 & 0xFFFF) as i16 as f32 / s.scale - M;
     let y = (l.0 >> 16 & 0xFFFF) as i16 as f32 / s.scale - M;
@@ -564,6 +668,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     None => {}
                 }
+            }
+            WM_TIMER if w.0 == T_SPRING => {
+                let _ = KillTimer(Some(h), T_SPRING);
+                let win = STATE.with_borrow_mut(|s| s.as_mut().and_then(|s| s.spring.take()));
+                if let (Some(win), Some(o)) = (win, owner()) {
+                    let _ = PostMessageW(Some(o), WM_PREVIEW_CLICK, WPARAM(win as usize), LPARAM(0));
+                }
+                return LRESULT(0);
             }
             WM_TIMER if w.0 == T_CLOSING => {
                 if !prune(h) {

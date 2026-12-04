@@ -121,6 +121,10 @@ const T_VISIBLE: usize = 4;
 const T_SNIP: usize = 5;
 /// Watches the taskbar shown for its notification area.
 const T_TRAY: usize = 9;
+/// A file held over a running app's icon: its window comes to the front (or its preview stays open).
+const T_SPRING: usize = 10;
+/// How long a dragged file rests on an icon or a preview before the window comes forward, ms.
+pub const SPRING_MS: u32 = 800;
 /// From the menu bar: show the taskbar for its notification area.
 pub const WM_TRAY: u32 = WM_APP + 25;
 /// From the stack, once it closed.
@@ -147,6 +151,8 @@ struct Dock {
     tray_seen: std::time::Instant,
     /// When a preview last opened: the next one follows without the full wait.
     previewed: Option<f64>,
+    /// A file is being dragged over the dock (or its preview) right now.
+    file_drag: bool,
     /// Draws everything and lets input through.
     hwnd: HWND,
     /// Receives the input: invisible, only as large as the dock currently is. A window region on the
@@ -934,6 +940,7 @@ impl Dock {
         self.inside = false;
         self.hover = None;
         self.press = None;
+        self.file_drag = false;
         if self.dragging.take().is_some() {
             self.save_pins();
         }
@@ -1001,6 +1008,12 @@ impl Dock {
             unsafe {
                 let quick = self.previewed.is_some_and(|t| qpc() - t < 1.5);
                 let _ = SetTimer(Some(self.hwnd), T_HOVER, if quick { 60 } else { 280 }, None);
+                // A dragged file resting here springs the app open, as on the taskbar.
+                if self.file_drag && hit.is_some() {
+                    let _ = SetTimer(Some(self.hwnd), T_SPRING, SPRING_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), T_SPRING);
+                }
             }
         }
         self.dirty();
@@ -1128,8 +1141,23 @@ impl Dock {
         self.refresh();
     }
 
+    /// A dragged file left the dock: towards its preview, the dock stays a moment; anywhere else, it rests.
+    fn drag_left(&mut self) {
+        if self.preview.as_ref().is_some_and(Preview::visible) {
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), T_LEAVE, 250, None);
+            }
+        } else {
+            self.leave();
+        }
+    }
+
     /// Shows the item under a dragged file as the target and says what a drop would do.
     fn drag_over(&mut self, x: i32, y: i32, files: &[std::path::PathBuf]) -> drop::Plan {
+        if !self.file_drag {
+            self.file_drag = true;
+        }
         let mut p = POINT { x, y };
         // SAFETY: own window.
         unsafe {
@@ -1477,6 +1505,20 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 T_VISIBLE => {
                     d.checking = false;
                     d.update_visibility();
+                }
+                T_SPRING => {
+                    if d.file_drag
+                        && let Some(it) = d.hover.and_then(|i| d.items.get(i))
+                        && it.windows.len() == 1
+                    {
+                        // One window: it comes forward, and the file can be dropped exactly where it belongs in it.
+                        // Several: the preview is open, and resting on one of them brings that one.
+                        // SAFETY: see activate.
+                        unsafe { activate(HWND(it.windows[0] as _)) };
+                        if let Some(p) = &d.preview {
+                            p.hide();
+                        }
+                    }
                 }
                 T_HOVER => {
                     if let (Some(i), true, None, None) = (d.hover, d.inside, d.dragging, d.press)
@@ -1944,6 +1986,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             bitmaps: HashMap::new(),
             preview: None,
             previewed: None,
+            file_drag: false,
             menu_open: false,
             peeking: None,
             tray_seen: std::time::Instant::now(),

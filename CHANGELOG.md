@@ -13,6 +13,9 @@ follow [Semantic Versioning](https://semver.org/).
 - Dock: repeated clicks on an icon alternate reliably between bringing the window in front and minimising it; what is in
   front is read at the moment of the click, and a dialog of the app counts as the app.
 - Dock: a window that does not close from the preview within three seconds comes to the front, to show its question.
+- Dock: a file dragged over a running app's icon and held there brings its window to the front, so it can be dropped
+  exactly where it belongs in the app; with several windows the preview opens, and holding the file on one of them
+  brings that one, as on the Windows taskbar.
 - Dock: files dropped on an app pinned from the applications folder (VS Code, for one) open in it instead of being
   refused; packaged (Store) apps receive them through their documented file activation.
 - Dock: pins of Vitrine's own programs (Files, Search, Launchpad, Settings) follow the copy that is running, so after

@@ -111,7 +111,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn DragLeave(&self) -> Result<()> {
         self.files.borrow_mut().clear();
-        crate::with(|d| d.leave());
+        crate::with(|d| d.drag_left());
         Ok(())
     }
     fn Drop(&self, _: Ref<IDataObject>, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
