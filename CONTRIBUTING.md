@@ -15,7 +15,7 @@ Reports from other machines (Windows 11, other scaling, several monitors) are co
 code. Post them as a **comment on the issue**, with:
 
 - at least one screenshot of Vitrine running on that machine (crop or blur anything private);
-- the last lines of `%LOCALAPPDATA%\Vitrineitrine.log`;
+- the last lines of `%LOCALAPPDATA%\Vitrine\vitrine.log`;
 - the real `winver` text, GPU and display setup.
 
 Reports without these cannot be counted, and pull requests that add test results to files in the repository are closed:
