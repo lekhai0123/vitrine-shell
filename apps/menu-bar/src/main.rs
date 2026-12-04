@@ -86,7 +86,8 @@ pub struct Bar {
     /// Notification icons of other programs, when that option is on.
     tray: Option<tray::Host>,
     /// Bitmaps of those icons, with the picture serial they were made from.
-    tray_bitmaps: std::collections::HashMap<(isize, u32), (u64, Option<ID2D1Bitmap1>)>,
+    /// Per icon: (picture serial, inked for a light bar, bitmap).
+    tray_bitmaps: std::collections::HashMap<(isize, u32), (u64, bool, Option<ID2D1Bitmap1>)>,
     /// Visible icons as last drawn, and those that did not fit.
     shown: Vec<tray::Icon>,
     spare: Vec<tray::Icon>,
@@ -274,12 +275,18 @@ impl Bar {
             })
             .unwrap_or_default();
         let n = (16.0 * s).round() as i32;
+        // A light bar: white icons made for the dark taskbar get the text colour.
+        let light = fg.iter().sum::<f32>() < 1.5;
         for i in &icons {
             let key = (i.hwnd, i.id);
-            if self.tray_bitmaps.get(&key).is_none_or(|b| b.0 != i.serial) {
-                let b =
-                    tray::pixels(i.icon, n).and_then(|px| ui::bitmap(self.panel.d2d(), &px, n as u32, n as u32).ok());
-                self.tray_bitmaps.insert(key, (i.serial, b));
+            if self.tray_bitmaps.get(&key).is_none_or(|b| (b.0, b.1) != (i.serial, light)) {
+                let b = tray::pixels(i.icon, n).and_then(|mut px| {
+                    if light {
+                        tray::ink_light(&mut px, fg);
+                    }
+                    ui::bitmap(self.panel.d2d(), &px, n as u32, n as u32).ok()
+                });
+                self.tray_bitmaps.insert(key, (i.serial, light, b));
             }
         }
         self.tray_bitmaps.retain(|k, _| icons.iter().any(|i| (i.hwnd, i.id) == *k));
@@ -368,7 +375,7 @@ impl Bar {
                 for (k, i) in icons[icons.len() - fit..].iter().rev().enumerate() {
                     ix -= SLOT;
                     mark(&c, ix, ix + SLOT - 2.0, Hot::Icon(fit - 1 - k))?;
-                    if let Some((_, Some(b))) = bitmaps.get(&(i.hwnd, i.id)) {
+                    if let Some((_, _, Some(b))) = bitmaps.get(&(i.hwnd, i.id)) {
                         let r = rect(ix + 5.0, (HEIGHT - 16.0) / 2.0, 16.0, 16.0);
                         // SAFETY: inside BeginDraw/EndDraw.
                         unsafe {
@@ -393,7 +400,35 @@ impl Bar {
         self.hits = hits;
         self.shown = shown;
         self.spare = spare;
+        self.publish_places();
         Ok(())
+    }
+
+    /// Tells the tray where each icon is, for programs that ask (`Shell_NotifyIconGetRect`).
+    fn publish_places(&self) {
+        let mut wr = RECT::default();
+        // SAFETY: own window.
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let place = |what: Hot| {
+            self.hits.iter().find(|h| h.2 == what).map(|&(l, r, _)| RECT {
+                left: wr.left + (l * self.scale) as i32,
+                top: wr.top,
+                right: wr.left + (r * self.scale) as i32,
+                bottom: wr.bottom,
+            })
+        };
+        let mut v = vec![];
+        for (k, i) in self.shown.iter().enumerate() {
+            if let Some(r) = place(Hot::Icon(k)) {
+                v.push((i.hwnd, i.id, i.guid, r));
+            }
+        }
+        if let Some(r) = place(Hot::More) {
+            v.extend(self.spare.iter().map(|i| (i.hwnd, i.id, i.guid, r)));
+        }
+        tray::set_places(v);
     }
 
     /// The name of the notification icon under the pointer, below it.
@@ -550,7 +585,8 @@ pub fn process_name(pid: u32) -> String {
 
 /// The icons that did not fit, as a menu; choosing one clicks it, a submenu offers the right click.
 fn more_icons(h: HWND) {
-    let Some(spare) = with(|b| b.spare.clone()) else { return };
+    let Some((spare, fg)) = with(|b| (b.spare.clone(), milky(b.look.palette).text)) else { return };
+    let light = fg.iter().sum::<f32>() < 1.5;
     let entries: Vec<ui::menu::Entry> = spare
         .iter()
         .enumerate()
@@ -560,7 +596,12 @@ fn more_icons(h: HWND) {
             } else {
                 i.tip.lines().next().unwrap_or("").to_string()
             };
-            let icon = tray::pixels(i.icon, 16).map(|px| (px, 16));
+            let icon = tray::pixels(i.icon, 16).map(|mut px| {
+                if light {
+                    tray::ink_light(&mut px, fg);
+                }
+                (px, 16)
+            });
             ui::menu::Entry::Sub {
                 label: name,
                 entries: vec![

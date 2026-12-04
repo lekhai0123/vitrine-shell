@@ -5,6 +5,13 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Menu bar: right-clicking some notification icons showed no menu. Programs that ask where their icon is
+  (`Shell_NotifyIconGetRect`) to place a menu got an error while the Windows taskbar was hidden; the menu bar now
+  answers with the icon's place in the bar.
+- Menu bar: white notification icons made for the dark taskbar (speaker, network, Meet Now, many apps' own) are drawn
+  in the text colour on a light bar instead of vanishing; coloured icons and coloured parts stay as they are.
+
 ## [0.1.2] - 2026-12-04
 
 ### Fixed

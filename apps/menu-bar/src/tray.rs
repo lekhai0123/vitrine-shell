@@ -26,6 +26,8 @@ const NIF_STATE: u32 = 8;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 1;
 const NIN_SELECT: u32 = WM_USER;
+/// WM_COPYDATA kind of `Shell_NotifyIconGetRect`: where is this icon?
+const ICON_RECT: usize = 3;
 /// Keeps the window first among windows of its class.
 const T_RAISE: usize = 1;
 
@@ -54,6 +56,40 @@ impl Icon {
 }
 
 pub type Icons = Arc<Mutex<Vec<Icon>>>;
+
+/// Where each icon is on screen (physical pixels): (window, id, guid, rect). Icons in the overflow menu are given
+/// the place of its button. Set by the menu bar whenever it draws.
+static PLACES: Mutex<Vec<Place>> = Mutex::new(vec![]);
+
+/// An icon's window, id and guid, and where it is.
+pub type Place = (isize, u32, Option<GUID>, RECT);
+
+pub fn set_places(p: Vec<Place>) {
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+/// The answer to `Shell_NotifyIconGetRect`, which many programs use to place their menu or window by their icon.
+/// The request (WINNOTIFYICONIDENTIFIER): magic, what (1: top left corner, 2: width and height), size, padding,
+/// window as 32 bits, id, guid. The answer is the pair as MAKELPARAM.
+fn icon_rect(b: &[u8]) -> Option<isize> {
+    if b.len() < 40 || u32_at(b, 0) != SIGNATURE {
+        return None;
+    }
+    let (corner, hwnd, id) = (u32_at(b, 4), u32_at(b, 16), u32_at(b, 20));
+    // Read as `apply` reads it, so the two compare equal.
+    let g: [u8; 16] = b[24..40].try_into().ok()?;
+    let guid = (g.iter().any(|x| *x != 0)).then(|| GUID::from_u128(u128::from_le_bytes(g)));
+    let places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+    let r = places
+        .iter()
+        .find(|(w, i, gd, _)| match (guid, *gd) {
+            (Some(a), Some(b)) => a == b,
+            _ => *w as u32 == hwnd && *i == id,
+        })
+        .map(|p| p.3)?;
+    let (x, y) = if corner == 2 { (r.right - r.left, r.bottom - r.top) } else { (r.left, r.top) };
+    Some(((y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF)) as i32 as isize)
+}
 
 /// The tray window, on its own thread: programs send to it with SendMessage and wait, and our forwarding to
 /// Explorer must never stall the menu bar.
@@ -342,6 +378,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         let real = explorer_tray(h);
         if m == WM_COPYDATA && l.0 != 0 {
             let c = &*(l.0 as *const COPYDATASTRUCT);
+            // Explorer's taskbar may be hidden and cannot know where we show the icon: we answer.
+            if c.dwData == ICON_RECT && !c.lpData.is_null() && c.cbData < 4096 {
+                let b = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
+                if let Some(r) = icon_rect(b) {
+                    return LRESULT(r);
+                }
+            }
             if c.dwData == NOTIFY && !c.lpData.is_null() && c.cbData < 65_536 {
                 let b = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).to_vec();
                 CTX.with_borrow_mut(|x| {
@@ -403,6 +446,37 @@ pub fn click(i: &Icon, right: bool, double: bool, at: POINT) {
         platform_windows::log::write("tray: a program did not take the click (running as administrator?)");
     }
     let _ = wide;
+}
+
+/// Icons drawn white for the dark Windows taskbar (speaker, network, Meet Now, many apps' own) vanish on a light
+/// bar: when nearly all of an icon is white or light grey, those pixels take `ink` (the bar's text colour), keeping
+/// their transparency; coloured parts (a red cross, a badge) stay as they are. `px` is premultiplied BGRA.
+pub fn ink_light(px: &mut [u8], ink: [f32; 3]) {
+    let (v, _) = px.as_chunks_mut::<4>();
+    // Unpremultiplied colour of a pixel, if it can be seen.
+    let colour = |p: &[u8; 4]| {
+        (p[3] > 40).then(|| {
+            let a = p[3] as f32 / 255.0;
+            [p[2] as f32 / a, p[1] as f32 / a, p[0] as f32 / a]
+        })
+    };
+    let pale = |c: [f32; 3]| {
+        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        hi - lo < 40.0 && lo > 170.0
+    };
+    let seen: Vec<[f32; 3]> = v.iter().filter_map(colour).collect();
+    if seen.is_empty() || seen.iter().filter(|c| pale(**c)).count() * 100 < seen.len() * 80 {
+        return;
+    }
+    for p in v.iter_mut() {
+        // Faint edge pixels count as pale too, so the outline is inked with the rest.
+        let a = p[3] as f32 / 255.0;
+        if a == 0.0 || colour(p).is_some_and(|c| !pale(c)) {
+            continue;
+        }
+        let [r, g, b] = ink.map(|x| (x * 255.0 * a).round() as u8);
+        (p[0], p[1], p[2]) = (b, g, r);
+    }
 }
 
 /// Pixels of an icon at `n` pixels, premultiplied.
@@ -490,5 +564,62 @@ mod tests {
         bad[0] = 0;
         apply(&mut c, &bad);
         assert_eq!(lock(&c.icons).len(), 1);
+    }
+
+    /// White icons are inked on a light bar; coloured ones, and coloured parts, are left alone.
+    #[test]
+    fn inks_white_icons_only() {
+        let ink = [0.1, 0.1, 0.1];
+        // A white glyph with a red dot, and transparent background.
+        let mut px = [
+            [255u8, 255, 255, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [255, 255, 255, 255],
+            [0, 0, 255, 255],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]
+        .concat();
+        ink_light(&mut px, ink);
+        assert_eq!(&px[0..4], &[26, 26, 26, 255]);
+        assert_eq!(&px[20..24], &[0, 0, 255, 255], "the red dot stays");
+        assert_eq!(&px[24..32], &[0; 8]);
+        // A coloured icon is not touched.
+        let mut c = [[200u8, 120, 30, 255], [255, 255, 255, 255]].concat();
+        let before = c.clone();
+        ink_light(&mut c, ink);
+        assert_eq!(c, before);
+    }
+
+    /// `Shell_NotifyIconGetRect` asks twice, for the top left corner and for the size; icons are found by window and id, or by guid.
+    #[test]
+    fn answers_where_an_icon_is() {
+        let ask = |corner: u32, hwnd: u32, id: u32, guid: [u8; 16]| {
+            let mut b = vec![];
+            for v in [SIGNATURE, corner, 40, 0, hwnd, id] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&guid);
+            icon_rect(&b)
+        };
+        let g = [7u8; 16];
+        set_places(vec![
+            (0x1234, 5, None, RECT { left: 100, top: 0, right: 130, bottom: 30 }),
+            (
+                0x9999,
+                1,
+                Some(GUID::from_u128(u128::from_le_bytes(g))),
+                RECT { left: 200, top: 0, right: 230, bottom: 30 },
+            ),
+        ]);
+        let xy = |r: Option<isize>| r.map(|v| (v & 0xFFFF, (v >> 16) & 0xFFFF));
+        assert_eq!(xy(ask(1, 0x1234, 5, [0; 16])), Some((100, 0)));
+        assert_eq!(xy(ask(2, 0x1234, 5, [0; 16])), Some((30, 30)));
+        assert_eq!(xy(ask(1, 0, 0, g)), Some((200, 0)));
+        assert_eq!(ask(1, 0x1234, 6, [0; 16]), None);
+        assert_eq!(icon_rect(&[0u8; 40]), None);
+        set_places(vec![]);
     }
 }
