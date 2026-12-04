@@ -436,11 +436,13 @@ pub fn click(i: &Icon, right: bool, double: bool, at: POINT) {
         let _ = AllowSetForegroundWindow(pid);
     }
     let ok = if right {
-        send(WM_RBUTTONDOWN) && send(WM_RBUTTONUP) && (i.version < 4 || send(WM_CONTEXTMENU))
+        // From NOTIFYICON_VERSION (3) on, the menu is asked for with WM_CONTEXTMENU; some programs (Qt ones, such as
+        // Garena) wait for nothing else.
+        send(WM_RBUTTONDOWN) && send(WM_RBUTTONUP) && (i.version < 3 || send(WM_CONTEXTMENU))
     } else if double {
         send(WM_LBUTTONDBLCLK) && send(WM_LBUTTONUP)
     } else {
-        send(WM_LBUTTONDOWN) && send(WM_LBUTTONUP) && (i.version < 4 || send(NIN_SELECT))
+        send(WM_LBUTTONDOWN) && send(WM_LBUTTONUP) && (i.version < 3 || send(NIN_SELECT))
     };
     if !ok {
         platform_windows::log::write("tray: a program did not take the click (running as administrator?)");

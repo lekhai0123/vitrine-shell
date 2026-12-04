@@ -9,6 +9,8 @@ follow [Semantic Versioning](https://semver.org/).
 - Menu bar: right-clicking some notification icons showed no menu. Programs that ask where their icon is
   (`Shell_NotifyIconGetRect`) to place a menu got an error while the Windows taskbar was hidden; the menu bar now
   answers with the icon's place in the bar.
+- Menu bar: programs using NOTIFYICON_VERSION 3 (Qt programs such as Garena) now get the `WM_CONTEXTMENU` and
+  `NIN_SELECT` that Explorer sends them; right-clicking their icon opened nothing.
 - Menu bar: white notification icons made for the dark taskbar (speaker, network, Meet Now, many apps' own) are drawn
   in the text colour on a light bar instead of vanishing; coloured icons and coloured parts stay as they are.
 
