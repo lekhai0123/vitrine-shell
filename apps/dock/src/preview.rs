@@ -27,6 +27,132 @@ const MAX: usize = 5;
 const T_CLOSING: usize = 1;
 /// A dragged file rests on a thumbnail: that window comes forward.
 const T_SPRING: usize = 2;
+/// The pointer rests on a thumbnail: that window is shown in place (peek).
+const T_PEEK: usize = 3;
+const PEEK_MS: u32 = 400;
+/// While peeking: the pointer leaving the preview is not always reported (the peek covers the screen), so it is checked.
+const T_PEEK_WATCH: usize = 4;
+const DIM: PCWSTR = w!("VitrineDockPeekDim");
+const HOST: PCWSTR = w!("VitrineDockPeek");
+
+/// Peek, as on the taskbar: the window under the pointer shown at its real place and size over a dimmed screen,
+/// with the documented DWM thumbnail API. Neither window takes the pointer.
+struct Peek {
+    dim: HWND,
+    host: HWND,
+    shown: Option<(isize, isize)>,
+}
+
+thread_local!(static PEEK: RefCell<Option<Peek>> = const { RefCell::new(None) });
+
+fn peek_windows() -> Option<(HWND, HWND)> {
+    // SAFETY: windows owned by this thread; classes registered once.
+    unsafe {
+        let inst: HINSTANCE = GetModuleHandleW(None).ok()?.into();
+        let dim = WNDCLASSW {
+            lpfnWndProc: Some(stageproc),
+            hInstance: inst,
+            lpszClassName: DIM,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            ..Default::default()
+        };
+        RegisterClassW(&dim);
+        let host =
+            WNDCLASSW { lpfnWndProc: Some(stageproc), hInstance: inst, lpszClassName: HOST, ..Default::default() };
+        RegisterClassW(&host);
+        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        let d = CreateWindowExW(ex | WS_EX_LAYERED, DIM, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
+            .ok()?;
+        let _ = SetLayeredWindowAttributes(d, COLORREF(0), 96, LWA_ALPHA);
+        let h = CreateWindowExW(
+            ex | WS_EX_NOREDIRECTIONBITMAP,
+            HOST,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(inst),
+            None,
+        )
+        .ok()?;
+        Some((d, h))
+    }
+}
+
+/// Where a window is on screen; a minimised one by where it returns to.
+fn place_of(w: HWND) -> RECT {
+    let mut r = RECT::default();
+    // SAFETY: plain queries of a foreign window.
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(w, &mut p).is_ok() {
+                // Workspace coordinates: relative to the work area of its monitor.
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(MonitorFromRect(&p.rcNormalPosition, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+                let (dx, dy) = (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+                r = p.rcNormalPosition;
+                (r.left, r.right, r.top, r.bottom) = (r.left + dx, r.right + dx, r.top + dy, r.bottom + dy);
+            }
+        } else {
+            let _ = GetWindowRect(w, &mut r);
+        }
+    }
+    r
+}
+
+/// Shows `win` in place, or nothing. `above`: the windows that stay on top of the peek (dock, preview).
+fn peek(win: Option<isize>, above: &[HWND]) {
+    PEEK.with_borrow_mut(|p| {
+        if p.is_none() {
+            *p = peek_windows().map(|(dim, host)| Peek { dim, host, shown: None });
+        }
+        let Some(p) = p else { return };
+        if p.shown.map(|s| s.0) == win {
+            return;
+        }
+        // SAFETY: own windows and thumbnail; the source window may be gone, which only fails.
+        unsafe {
+            if let Some((_, t)) = p.shown.take() {
+                let _ = DwmUnregisterThumbnail(t);
+            }
+            let Some(w) = win else {
+                let _ = ShowWindow(p.host, SW_HIDE);
+                let _ = ShowWindow(p.dim, SW_HIDE);
+                return;
+            };
+            let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+            let (cx, cy) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            let f = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(p.dim, Some(HWND_TOPMOST), x, y, cx, cy, f);
+            let _ = SetWindowPos(p.host, Some(HWND_TOPMOST), x, y, cx, cy, f);
+            let Ok(t) = DwmRegisterThumbnail(p.host, HWND(w as _)) else { return };
+            let r = place_of(HWND(w as _));
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT { left: r.left - x, top: r.top - y, right: r.right - x, bottom: r.bottom - y },
+                opacity: 255,
+                fVisible: true.into(),
+                fSourceClientAreaOnly: false.into(),
+                ..Default::default()
+            };
+            let _ = DwmUpdateThumbnailProperties(t, &props);
+            p.shown = Some((w, t));
+            // The dock and the preview stay on top of the peek.
+            for a in above {
+                let _ = SetWindowPos(*a, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    });
+}
+
+fn peek_off() {
+    peek(None, &[]);
+}
 
 /// What the pointer is on: a window, and whether it is its close button.
 type Hot = Option<(usize, bool)>;
@@ -148,6 +274,7 @@ impl Preview {
 }
 
 fn hide(card: HWND) {
+    peek_off();
     // Taken out first: hiding re-enters this module.
     let s = STATE.take();
     // SAFETY: own windows and thumbnails.
@@ -519,6 +646,11 @@ impl windows::Win32::System::Ole::IDropTarget_Impl for Spring_Impl {
     }
 }
 
+/// What stays above a peek: the dock and this preview.
+fn above(card: HWND) -> Vec<HWND> {
+    STATE.with_borrow(|s| s.as_ref().map_or(vec![card], |s| vec![HWND(s.owner as _), card, HWND(s.stage as _)]))
+}
+
 fn at(s: &State, l: LPARAM) -> Hot {
     let x = (l.0 & 0xFFFF) as i16 as f32 / s.scale - M;
     let y = (l.0 >> 16 & 0xFFFF) as i16 as f32 / s.scale - M;
@@ -613,14 +745,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         let owner = || STATE.with_borrow(|s| s.as_ref().map(|s| HWND(s.owner as _)));
         match m {
             WM_MOUSEMOVE => {
-                let (first, changed) = STATE.with_borrow_mut(|s| {
-                    let Some(s) = s else { return (false, false) };
+                let (first, changed, on) = STATE.with_borrow_mut(|s| {
+                    let Some(s) = s else { return (false, false, None) };
                     let hot = at(s, l);
                     let changed = std::mem::replace(&mut s.hot, hot) != hot;
-                    (!std::mem::replace(&mut s.inside, true), changed)
+                    (!std::mem::replace(&mut s.inside, true), changed, hot.map(|(i, _)| s.wins[i]))
                 });
                 if changed {
                     let _ = paint(h);
+                    // Resting on a thumbnail shows its window in place; once shown, moving on switches at once.
+                    let peeking = PEEK.with_borrow(|p| p.as_ref().is_some_and(|p| p.shown.is_some()));
+                    match on {
+                        Some(win) if peeking => peek(Some(win), &above(h)),
+                        Some(_) => {
+                            let _ = SetTimer(Some(h), T_PEEK, PEEK_MS, None);
+                        }
+                        None => {}
+                    }
                 }
                 if first {
                     let mut t = TRACKMOUSEEVENT {
@@ -634,6 +775,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
             // WM_MOUSELEAVE
             0x02A3 => {
+                let _ = KillTimer(Some(h), T_PEEK);
+                peek_off();
                 STATE.with_borrow_mut(|s| {
                     if let Some(s) = s {
                         (s.hot, s.inside) = (None, false);
@@ -652,6 +795,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 });
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
+                let _ = KillTimer(Some(h), T_PEEK);
+                peek_off();
                 let hit = STATE.with_borrow_mut(|s| {
                     let s = s.as_mut()?;
                     let down = s.down.take();
@@ -668,6 +813,29 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     None => {}
                 }
+            }
+            WM_TIMER if w.0 == T_PEEK => {
+                let _ = KillTimer(Some(h), T_PEEK);
+                let win = STATE.with_borrow(|s| s.as_ref().and_then(|s| s.hot.map(|(i, _)| s.wins[i])));
+                if win.is_some() {
+                    peek(win, &above(h));
+                    let _ = SetTimer(Some(h), T_PEEK_WATCH, 100, None);
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER if w.0 == T_PEEK_WATCH => {
+                let mut p = POINT::default();
+                let mut r = RECT::default();
+                let _ = GetCursorPos(&mut p);
+                let _ = GetWindowRect(h, &mut r);
+                let peeking = PEEK.with_borrow(|k| k.as_ref().is_some_and(|k| k.shown.is_some()));
+                if !peeking {
+                    let _ = KillTimer(Some(h), T_PEEK_WATCH);
+                } else if !PtInRect(&r, p).as_bool() {
+                    let _ = KillTimer(Some(h), T_PEEK_WATCH);
+                    SendMessageW(h, 0x02A3, None, None);
+                }
+                return LRESULT(0);
             }
             WM_TIMER if w.0 == T_SPRING => {
                 let _ = KillTimer(Some(h), T_SPRING);

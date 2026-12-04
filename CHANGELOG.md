@@ -28,6 +28,9 @@ follow [Semantic Versioning](https://semver.org/).
 - Launchpad: one Esc closes it while searching (it cleared the search first).
 
 ### Added
+- Dock: resting the pointer on a window in the preview shows that window at its place and size over a dimmed screen,
+  as on the Windows taskbar; moving to another thumbnail switches at once, leaving the preview ends it. Drawn with the
+  documented DWM thumbnail API; nothing is captured or stored.
 - Updates: after asking once, Vitrine checks GitHub daily for a new release; it asks before installing, verifies the
   installer against the SHA-256 GitHub publishes, installs quietly and restarts. *Settings › General › Updates* has the
   switch and *Check now*. Copies not made by the installer open the release page instead.
