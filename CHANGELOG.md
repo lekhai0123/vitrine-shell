@@ -11,6 +11,9 @@ follow [Semantic Versioning](https://semver.org/).
   answers with the icon's place in the bar.
 - Menu bar: programs using NOTIFYICON_VERSION 3 (Qt programs such as Garena) now get the `WM_CONTEXTMENU` and
   `NIN_SELECT` that Explorer sends them; right-clicking their icon opened nothing.
+- Menu bar: a program started from Start or Task Manager (Tailscale, for one) could register its icon with Explorer's
+  hidden taskbar, which had come ahead of the menu bar for up to three seconds; the bar then got only later updates,
+  without the message for clicks. It now gets ahead again as soon as another window comes to the front.
 - Menu bar: white notification icons made for the dark taskbar (speaker, network, Meet Now, many apps' own) are drawn
   in the text colour on a light bar instead of vanishing; coloured icons and coloured parts stay as they are.
 

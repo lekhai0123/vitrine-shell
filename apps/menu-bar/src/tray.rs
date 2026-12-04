@@ -30,6 +30,32 @@ const NIN_SELECT: u32 = WM_USER;
 const ICON_RECT: usize = 3;
 /// Keeps the window first among windows of its class.
 const T_RAISE: usize = 1;
+/// Once more, a moment after another window came to the front.
+const T_RAISE_AGAIN: usize = 2;
+
+thread_local!(static TRAY: std::cell::Cell<isize> = const { std::cell::Cell::new(0) });
+
+/// Another window came to the front. Opening Start or Task Manager brings Explorer's taskbar ahead of ours, and a
+/// program started from there registers its icon with whichever window FindWindow finds first: we get ahead again
+/// at once, and once more a moment later, instead of within the next three seconds.
+unsafe extern "system" fn front_changed(
+    _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let h = HWND(TRAY.get() as _);
+    if !h.is_invalid() {
+        raise(h);
+        // SAFETY: own window.
+        unsafe {
+            let _ = SetTimer(Some(h), T_RAISE_AGAIN, 300, None);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Icon {
@@ -225,12 +251,27 @@ fn run(icons: Icons, bar: isize, msg: u32) {
         CTX.set(Some(Ctx { icons, bar, msg, echo: true, serial: 0 }));
         raise(h);
         let _ = SetTimer(Some(h), T_RAISE, 3000, None);
+        TRAY.set(h.0 as isize);
+        use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(front_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         // Programs that were running already add their icons again on this documented broadcast.
         let _ = PostMessageW(Some(HWND_BROADCAST), taskbar_created(), WPARAM(0), LPARAM(0));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
+        if !hook.is_invalid() {
+            let _ = UnhookWinEvent(hook);
+        }
+        TRAY.set(0);
         let _ = DestroyWindow(h);
         CTX.take();
     }
@@ -340,6 +381,11 @@ fn apply(c: &mut Ctx, b: &[u8]) {
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: forwarding and plain queries; the COPYDATASTRUCT is valid while we handle the message.
     unsafe {
+        if m == WM_TIMER && w.0 == T_RAISE_AGAIN {
+            let _ = KillTimer(Some(h), T_RAISE_AGAIN);
+            raise(h);
+            return LRESULT(0);
+        }
         if m == WM_TIMER && w.0 == T_RAISE {
             raise(h);
             // Icons of programs that ended without saying so.
