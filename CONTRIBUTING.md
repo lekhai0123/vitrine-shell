@@ -47,6 +47,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+If the change shows on screen (layout, text, icons, animation), please attach screenshots to the pull request: before and
+after, or a short GIF for motion. When text changes, add one in a language with longer words than English, and say your
+display scaling, so that clipped or crowded text shows up in review. Crop or blur anything private. Reviewers cannot run
+every Windows version, monitor and language, so the pictures are often the only way to see what you saw.
+
 ## Ground rules
 
 These are what makes Vitrine safe to run next to Windows; changes that break them cannot be merged.
