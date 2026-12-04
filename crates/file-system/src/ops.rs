@@ -138,6 +138,21 @@ fn path_of(i: Ref<IShellItem>) -> Option<PathBuf> {
     }
 }
 
+/// `p` with long names instead of 8.3 short ones ("C:\\Users\\RUNNER~1" is "C:\\Users\\runneradmin"), as the shell reports
+/// paths; unchanged if it does not exist.
+pub(crate) fn long_path(p: &Path) -> PathBuf {
+    let h = HSTRING::from(p.as_os_str());
+    let mut buf = vec![0u16; 2048];
+    // SAFETY: NUL-terminated input, output buffer of the given length.
+    let n = unsafe { windows::Win32::Storage::FileSystem::GetLongPathNameW(&h, Some(&mut buf)) } as usize;
+    if n > 0 && n < buf.len() { PathBuf::from(String::from_utf16_lossy(&buf[..n])) } else { p.to_path_buf() }
+}
+
+/// The same file however its path is written: long names, case ignored.
+fn same_file(p: &Path) -> PathBuf {
+    PathBuf::from(long_path(p).to_string_lossy().to_lowercase())
+}
+
 fn join(dir: Ref<IShellItem>, name: &PCWSTR) -> Option<PathBuf> {
     // SAFETY: shell-provided NUL-terminated name.
     let n = if name.is_null() { String::new() } else { unsafe { name.to_string().ok()? } };
@@ -151,7 +166,7 @@ impl Sink_Impl {
     /// A successful copy or move onto a path that was taken before the operation replaced a file.
     fn replaced_if(&self, hr: HRESULT, p: Option<&PathBuf>) {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if hr.is_ok() && p.is_some_and(|p| g.taken.contains(p)) {
+        if hr.is_ok() && p.is_some_and(|p| g.taken.contains(&same_file(p))) {
             g.replaced += 1;
         }
     }
@@ -288,6 +303,7 @@ pub fn perform(ops: &[Op], owner: Option<HWND>, quiet: bool) -> Result<Outcome> 
                     .filter(|p| p.parent() != Some(to.as_path()))
                     .filter_map(|p| Some(to.join(p.file_name()?)))
                     .filter(|t| t.exists() && !cleared.contains(t))
+                    .map(|t| same_file(&t))
                     .collect(),
                 _ => vec![],
             })
@@ -389,7 +405,7 @@ mod tests {
     struct Dir(PathBuf);
     impl Dir {
         fn new(tag: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("vitrine-ops-{tag}-{}", std::process::id()));
+            let d = long_path(&std::env::temp_dir()).join(format!("vitrine-ops-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             for s in ["a", "b"] {
                 std::fs::create_dir_all(d.join(s)).unwrap();

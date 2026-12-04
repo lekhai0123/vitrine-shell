@@ -267,7 +267,8 @@ mod tests {
     #[test]
     fn clipboard_data_object_round_trip() {
         unsafe { OleInitialize(None).unwrap() };
-        let d = std::env::temp_dir().join(format!("vitrine-do-{}", std::process::id()));
+        // Long names: the shell gives them back so even when TEMP is written with 8.3 names.
+        let d = crate::ops::long_path(&std::env::temp_dir()).join(format!("vitrine-do-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let items = ["tệp 1.txt", "二.txt"].map(|n| d.join(n)).to_vec();
         for i in &items {
