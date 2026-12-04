@@ -470,9 +470,21 @@ fn prune(card: HWND) -> bool {
             }
         }
         if s.waiting == 0 {
-            // SAFETY: own timer.
+            // SAFETY: own timer; posting to our own dock.
             unsafe {
                 let _ = KillTimer(Some(card), T_CLOSING);
+                // Still there after three seconds: it is most likely asking something ("Save changes?"), which is
+                // only seen when the window comes to the front.
+                for (w, _) in s.closing.drain(..) {
+                    if IsWindowVisible(HWND(w as _)).as_bool() {
+                        let _ = PostMessageW(
+                            Some(HWND(s.owner as _)),
+                            crate::WM_PREVIEW_CLICK,
+                            WPARAM(w as usize),
+                            LPARAM(0),
+                        );
+                    }
+                }
             }
         }
         (s.wins.len() != n, s.wins.len())

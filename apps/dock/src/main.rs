@@ -1067,17 +1067,25 @@ impl Dock {
             self.dirty();
             return;
         }
+        // What is in front right now, not what the last event said: events arrive late, and a dialog of the
+        // app counts as the app.
+        // SAFETY: plain queries.
+        let front = unsafe { root(GetForegroundWindow()) }.0 as isize;
         // SAFETY: foreign windows, documented calls.
         unsafe {
-            if it.windows.contains(&self.foreground) {
+            let next = if it.windows.contains(&front) {
                 if it.windows.len() == 1 {
-                    let _ = ShowWindowAsync(HWND(self.foreground as _), SW_MINIMIZE);
+                    // A second click puts it away, the next one brings it back.
+                    let _ = ShowWindowAsync(HWND(front as _), SW_MINIMIZE);
                     return;
                 }
                 // Cycle: the least recently used window of the group comes next.
-                activate(HWND(it.windows[it.windows.len() - 1] as _));
+                it.windows[it.windows.len() - 1]
             } else {
-                activate(HWND(it.windows[0] as _));
+                it.windows[0]
+            };
+            if activate(HWND(next as _)) {
+                self.foreground = next;
             }
         }
     }
@@ -1184,14 +1192,38 @@ fn settled(s: &Spring) -> bool {
     (s.x - s.target).abs() < 0.002 && s.v.abs() < 0.02
 }
 
-/// Brings a window of another process to the front.
-unsafe fn activate(h: HWND) {
-    // SAFETY: foreign window; async calls cannot hang on a frozen target.
+/// The top-level window a dialog or popup belongs to.
+fn root(h: HWND) -> HWND {
+    // SAFETY: plain query; a null or dead window gives null.
+    unsafe { GetAncestor(h, GA_ROOTOWNER) }
+}
+
+/// Brings a window of another process to the front; returns whether it got there.
+///
+/// The focus comes first and the restore second: a minimised window that restores itself while it is not in front
+/// comes back behind the others. When Windows refuses the focus, the switch Alt+Tab makes takes over.
+pub(crate) unsafe fn activate(h: HWND) -> bool {
+    // SAFETY: foreign window; the only synchronous call has a short timeout and gives up on a hung program.
     unsafe {
+        let popup = GetLastActivePopup(h);
+        let target = if IsWindowVisible(popup).as_bool() { popup } else { h };
+        let _ = SetForegroundWindow(target);
         if IsIconic(h).as_bool() {
-            let _ = ShowWindowAsync(h, SW_RESTORE);
+            let mut r = 0usize;
+            let restore = WPARAM(SC_RESTORE as usize);
+            let _ = SendMessageTimeoutW(h, WM_SYSCOMMAND, restore, LPARAM(0), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
         }
-        let _ = SetForegroundWindow(GetLastActivePopup(h));
+        if root(GetForegroundWindow()) != root(target) {
+            SwitchToThisWindow(target, true);
+        }
+        let ok = root(GetForegroundWindow()) == root(target);
+        if !ok {
+            platform_windows::log::write("dock: Windows did not let a window come to the front");
+        }
+        ok
     }
 }
 
