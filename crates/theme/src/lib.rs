@@ -226,6 +226,8 @@ pub struct Appearance {
     pub wheel_step: f32,
     /// The Windows key on its own opens Launchpad instead of Start.
     pub win_launchpad: bool,
+    /// Daily check for a new release; None until the user was asked.
+    pub update_check: Option<bool>,
 }
 
 impl Default for Appearance {
@@ -264,6 +266,7 @@ impl Default for Appearance {
             today_system: true,
             wheel_step: 0.04,
             win_launchpad: false,
+            update_check: None,
         }
     }
 }

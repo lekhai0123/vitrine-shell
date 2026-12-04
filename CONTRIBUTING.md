@@ -56,8 +56,9 @@ These are what makes Vitrine safe to run next to Windows; changes that break the
 - **Coexistence.** Explorer keeps running; anything that hides or changes part of Windows must be optional, off by default
   where it matters, and undone when Vitrine stops or crashes.
 - **No administrator rights**, and nothing that changes the system for other users.
-- **Privacy.** Screen pixels used for the glass stay in GPU and process memory. Nothing is sent over the network, and logs
-  never contain what the user does.
+- **Privacy.** Screen pixels used for the glass stay in GPU and process memory, and logs never contain what the user
+  does. The only network use is the update check the user agreed to: one request to GitHub for the latest release, and
+  the installer download when they choose to update. Nothing about the user or the machine is sent.
 - **Measured, not claimed.** Performance claims come from `apps/benchmark`, on the same build for both sides; what cannot
   be measured is reported as N/A. Never paste numbers you did not measure.
 - **Tests never press global keys.** Drive windows with messages (`PostMessage`, UI Automation) so a test cannot type into

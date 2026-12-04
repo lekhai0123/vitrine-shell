@@ -322,6 +322,7 @@ name = "vitrine"
 version = "0.1.2"
 dependencies = [
  "platform-windows",
+ "serde_json",
  "ui",
  "windows",
 ]

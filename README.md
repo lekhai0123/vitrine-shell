@@ -246,6 +246,15 @@ memory and latency numbers above come from.
 </details>
 
 <details>
+<summary><b>Does Vitrine use the network?</b></summary>
+
+Only for updates, and only if you agree when it first asks (*Settings › General › Updates* changes it). Once a day it
+asks GitHub for the latest release; nothing about you or your computer is sent. When there is a new version, it asks
+before installing, downloads the installer from the release, checks it against the SHA-256 GitHub publishes, installs
+it quietly and starts again.
+</details>
+
+<details>
 <summary><b>Is it affiliated with Apple or Microsoft?</b></summary>
 
 No. It contains no Apple code, fonts, icons or artwork.

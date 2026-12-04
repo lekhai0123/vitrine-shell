@@ -17,6 +17,9 @@ follow [Semantic Versioning](https://semver.org/).
   installing or moving Vitrine a pin lights up for its windows instead of a second icon appearing beside it.
 
 ### Added
+- Updates: after asking once, Vitrine checks GitHub daily for a new release; it asks before installing, verifies the
+  installer against the SHA-256 GitHub publishes, installs quietly and restarts. *Settings › General › Updates* has the
+  switch and *Check now*. Copies not made by the installer open the release page instead.
 - Icons for every program: Vitrine, Files, Launchpad, Search, Settings, Overview and the installer, in Start, the
   taskbar, Alt+Tab and Explorer. `scripts/icons.py` draws them; the build embeds them without a resource compiler.
 

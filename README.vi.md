@@ -244,6 +244,14 @@ số bộ nhớ và độ trễ ở trên.
 </details>
 
 <details>
+<summary><b>Vitrine có dùng mạng không?</b></summary>
+
+Chỉ để cập nhật, và chỉ khi bạn đồng ý lúc nó hỏi lần đầu (đổi trong *Cài đặt › Chung › Cập nhật*). Mỗi ngày một lần nó hỏi
+GitHub bản phát hành mới nhất; không gửi gì về bạn hay máy của bạn. Khi có bản mới, nó hỏi trước khi cài, tải bộ cài từ trang
+phát hành, đối chiếu với mã SHA-256 GitHub công bố, cài im lặng rồi tự khởi động lại.
+</details>
+
+<details>
 <summary><b>Có liên quan đến Apple hay Microsoft không?</b></summary>
 
 Không. Không chứa mã, phông chữ, icon hay hình ảnh nào của Apple.

@@ -627,6 +627,21 @@ pub fn pages() -> Vec<Page> {
                     ],
                 ),
                 group(
+                    "Updates",
+                    vec![
+                        row(
+                            "Check for updates daily",
+                            "Asks GitHub for the newest version; nothing about you is sent",
+                            Kind::Toggle,
+                            |a| (a.update_check == Some(true)) as u8 as f32,
+                            |a, v| a.update_check = Some(v > 0.5),
+                        ),
+                        act("Check now", "", "Check", |_, _| {
+                            ui::appearance::launch("vitrine.exe", &["--check-update"])
+                        }),
+                    ],
+                ),
+                group(
                     "Launchpad",
                     vec![row(
                         "Frequently used apps",

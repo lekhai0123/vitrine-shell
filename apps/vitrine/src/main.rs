@@ -3,6 +3,7 @@
 //! emergency hotkey. Stopping it stops the dock, whose
 //! guard returns the native taskbar if it was hidden.
 //! vitrine [--safe] [--quit] [--no-dock] [--no-menu-bar] [--no-search]
+mod update;
 mod winkey;
 
 use platform_windows::Handle;
@@ -47,6 +48,9 @@ impl Policy {
         Verdict::RestartSafe
     }
 }
+
+/// Set when the supervisor ends; background duties stop on it.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct Part {
     exe: &'static str,
@@ -101,6 +105,11 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let has = |k: &str| args.iter().any(|a| a == k);
     // SAFETY: handles live for the process; wait array rebuilt each iteration from live children.
     unsafe {
+        // Settings › Check now: its own short-lived process, beside a running Vitrine.
+        if has("--check-update") {
+            update::check_now();
+            return Ok(());
+        }
         let quit = Handle(CreateEventW(None, true, false, w!("Local\\VitrineQuit"))?);
         if has("--quit") {
             SetEvent(quit.0)?;
@@ -134,6 +143,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             p.start(safe);
         }
         winkey::start();
+        if !safe {
+            update::background(|| STOPPING.load(std::sync::atomic::Ordering::Relaxed));
+        }
         // Emergency exit, independent of every component's message loop.
         let keys = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
         let hotkey = RegisterHotKey(None, 1, keys, VK_BACK.0 as u32).is_ok();
@@ -184,6 +196,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
         }
         winkey::stop();
+        STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
         stop_all(&mut parts);
         // In case the menu bar held the notification icons: programs give them to Explorer again.
         let _ = PostMessageW(Some(HWND_BROADCAST), RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));

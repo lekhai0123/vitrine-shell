@@ -3,7 +3,7 @@
 //!
 //! vitrine-setup                     install into %LOCALAPPDATA%\Programs\Vitrine
 //! vitrine-setup --uninstall         remove it (what *Settings › Apps* runs)
-//! options: --quiet (no questions)  --dir PATH (another folder)  --no-register (no shortcut, no Apps entry; tests)
+//! options: --quiet (no questions)  --start (start Vitrine after a quiet install)  --dir PATH (another folder)  --no-register (no shortcut, no Apps entry; tests)
 //!
 //! Installing writes the programs, a Start menu shortcut and an entry under
 //! HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vitrine. Removing takes all of that away, and the
@@ -50,6 +50,8 @@ fn files(b: &[u8]) -> Option<Vec<(String, &[u8])>> {
 
 struct Opts {
     quiet: bool,
+    /// After a quiet install, start Vitrine (an update made from Vitrine itself).
+    start: bool,
     register: bool,
     dir: PathBuf,
 }
@@ -218,6 +220,9 @@ fn install(o: &Opts) -> Result<(), String> {
     let job = move |report: &dyn Fn(f32, &str)| put(&dir, register, &list, report);
     if o.quiet {
         job(&|_, _| {})?;
+        if o.start {
+            let _ = Command::new(o.dir.join("vitrine.exe")).spawn();
+        }
         return Ok(());
     }
     wizard::progress("Installing Vitrine", job)?;
@@ -331,7 +336,7 @@ fn take_away(
     me: &Path,
     report: &dyn Fn(f32, &str),
 ) -> Result<(), String> {
-    let o = Opts { quiet: true, register: register_it, dir: dir.to_path_buf() };
+    let o = Opts { quiet: true, start: false, register: register_it, dir: dir.to_path_buf() };
     // Every program of the bundle, plus the uninstaller; nothing else in the folder is touched.
     let mut names: Vec<String> = files(PAYLOAD).unwrap_or_default().into_iter().map(|(n, _)| n).collect();
     names.push(SELF_NAME.into());
@@ -387,7 +392,7 @@ fn main() {
         args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1)).map(PathBuf::from).unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs\\Vitrine")
         });
-    let o = Opts { quiet: has("--quiet"), register: !has("--no-register"), dir };
+    let o = Opts { quiet: has("--quiet"), start: has("--start"), register: !has("--no-register"), dir };
     // SAFETY: process-wide setting, first thing; sharp text at any display scaling.
     unsafe {
         use windows::Win32::UI::HiDpi::*;
