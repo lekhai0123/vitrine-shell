@@ -1147,6 +1147,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hInstance: inst,
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // The program's own icon (resource 1, see build.rs) in the title bar, taskbar and Alt+Tab.
+            hIcon: LoadIconW(Some(inst), PCWSTR(1 as _)).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);

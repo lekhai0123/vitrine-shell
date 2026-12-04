@@ -2245,7 +2245,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             hInstance: GetModuleHandleW(None)?.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            // The program's own icon (resource 1, see build.rs) in the title bar, taskbar and Alt+Tab.
+            hIcon: LoadIconW(GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)), PCWSTR(1 as _))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))?,
             ..Default::default()
         };
         RegisterClassW(&wc);

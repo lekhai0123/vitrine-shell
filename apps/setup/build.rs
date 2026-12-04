@@ -2,7 +2,10 @@
 //! bundle in VITRINE_PAYLOAD; an ordinary workspace build gets an empty bundle and an installer that says so.
 use std::path::Path;
 
+include!("../../scripts/icon_res.rs");
+
 fn main() {
+    embed_icon("vitrine");
     // Common Controls 6: the dialogs in the current Windows look (task dialogs need it).
     println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
     println!(

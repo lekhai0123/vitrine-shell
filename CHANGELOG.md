@@ -5,6 +5,19 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
+### Fixed
+- Dock: a click sometimes left the window behind the others (it was restored before it was brought to the front), and
+  Windows' focus rules could refuse it with nothing else tried; the Alt+Tab switch now takes over.
+- Dock: repeated clicks on an icon alternate reliably between bringing the window in front and minimising it; what is in
+  front is read at the moment of the click, and a dialog of the app counts as the app.
+- Dock: a window that does not close from the preview within three seconds comes to the front, to show its question.
+
+### Added
+- Icons for every program: Vitrine, Files, Launchpad, Search, Settings, Overview and the installer, in Start, the
+  taskbar, Alt+Tab and Explorer. `scripts/icons.py` draws them; the build embeds them without a resource compiler.
+
 ## [0.1.1] - 2026-12-04
 
 ### Fixed
@@ -39,6 +52,7 @@ First public release.
 - Per-user installer (no administrator rights) and portable zip; `scripts/package.ps1` builds both.
 - Benchmark harness (`apps/benchmark`) comparing every measured case with the native Windows shell on the same build.
 
-[Unreleased]: https://github.com/lekhai0123/vitrine-shell/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/lekhai0123/vitrine-shell/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/lekhai0123/vitrine-shell/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/lekhai0123/vitrine-shell/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/lekhai0123/vitrine-shell/releases/tag/v0.1.0

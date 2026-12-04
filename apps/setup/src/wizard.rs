@@ -11,8 +11,18 @@ use windows::core::{BOOL, HRESULT, HSTRING, PCWSTR, w};
 pub const TITLE: &str = "Vitrine Setup";
 const PRIMARY: i32 = 100;
 
-/// Vitrine's icon, drawn here: a rounded square from sky blue to indigo with a white V.
+/// Vitrine's icon: the one embedded in this program (resource 1), or drawn here if it is missing.
 pub fn icon() -> HICON {
+    // SAFETY: plain resource lookup in our own module.
+    let own = unsafe {
+        let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        LoadImageW(inst, PCWSTR(1 as _), IMAGE_ICON, 64, 64, LR_DEFAULTCOLOR).ok().map(|h| HICON(h.0))
+    };
+    own.unwrap_or_else(drawn)
+}
+
+/// A rounded square from sky blue to indigo with a white V.
+fn drawn() -> HICON {
     const N: i32 = 64;
     let mut px = vec![0u8; (N * N * 4) as usize];
     let seg = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
