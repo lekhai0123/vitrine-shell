@@ -272,6 +272,32 @@ pub fn resolve(link: &Path) -> Option<AppId> {
     }
 }
 
+/// Points pins of Vitrine's own programs (Files, Search, Launchpad, Settings, Overview) at the copy beside this
+/// dock, when they name another folder and this one has the program. Returns whether a pin changed.
+pub fn follow_own_programs(pins: &mut [Pin]) -> bool {
+    std::env::current_exe().is_ok_and(|me| follow_into(pins, &me))
+}
+
+/// `me`: a program in the folder the pins should point into.
+fn follow_into(pins: &mut [Pin], me: &std::path::Path) -> bool {
+    const OWN: [&str; 5] = ["vitrine-explorer.exe", "search.exe", "launchpad.exe", "settings.exe", "overview.exe"];
+    let mut changed = false;
+    for p in pins.iter_mut() {
+        let path = std::path::Path::new(&p.target);
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_lowercase) else { continue };
+        // Only a program that sits (or sat, in a folder since removed) next to a Vitrine supervisor is one of
+        // ours; other apps may share a name.
+        let ours = OWN.contains(&name.as_str()) && (path.with_file_name("vitrine.exe").exists() || !path.exists());
+        let here = me.with_file_name(&name);
+        if ours && here.exists() && !here.to_string_lossy().eq_ignore_ascii_case(&p.target) {
+            p.target = here.to_string_lossy().into_owned();
+            p.id = AppId { aumid: String::new(), exe: p.target.to_lowercase() };
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// First-run pins: what the user already pinned to the Windows taskbar (read only).
 pub fn import_pins() -> Vec<Pin> {
     let mut out = vec![];
@@ -323,6 +349,41 @@ pub fn default_folders() -> Vec<Pin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_pins_follow_the_running_copy() {
+        let base = std::env::temp_dir().join(format!("vitrine-follow-{}", std::process::id()));
+        let (old, new, other) = (base.join("old"), base.join("new"), base.join("other"));
+        for d in [&old, &new, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in ["vitrine.exe", "vitrine-explorer.exe"] {
+            std::fs::write(old.join(f), b"").unwrap();
+        }
+        for f in ["vitrine.exe", "vitrine-explorer.exe", "settings.exe", "dock.exe"] {
+            std::fs::write(new.join(f), b"").unwrap();
+        }
+        std::fs::write(other.join("settings.exe"), b"").unwrap();
+        let pin = |t: &std::path::Path| Pin {
+            name: "x".into(),
+            target: t.to_string_lossy().into_owned(),
+            id: AppId { aumid: String::new(), exe: t.to_string_lossy().to_lowercase() },
+        };
+        let mut pins = vec![
+            pin(&old.join("vitrine-explorer.exe")),
+            pin(&other.join("settings.exe")),
+            pin(std::path::Path::new(r"C:\Edge\msedge.exe")),
+        ];
+        assert!(follow_into(&mut pins, &new.join("dock.exe")));
+        assert_eq!(pins[0].target, new.join("vitrine-explorer.exe").to_string_lossy());
+        assert_eq!(pins[0].id.exe, pins[0].target.to_lowercase());
+        // Another program's settings.exe and unrelated apps stay as they were.
+        assert_eq!(pins[1].target, other.join("settings.exe").to_string_lossy());
+        assert_eq!(pins[2].target, r"C:\Edge\msedge.exe");
+        // Already pointing here: nothing to do.
+        assert!(!follow_into(&mut pins, &new.join("dock.exe")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
     fn id(a: &str, e: &str) -> AppId {
         AppId { aumid: a.into(), exe: e.into() }
     }

@@ -1880,6 +1880,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 p.id = track::app_id(id, &p.target);
             }
         }
+        // Vitrine's own programs always mean the copy that is running: after an install, a move or a switch
+        // between a build and the installed copy, the pins still light up for their windows and open the right one.
+        let moved = track::follow_own_programs(&mut pins);
         let folders = cfg.folders.unwrap_or_else(track::default_folders);
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSW {
@@ -1972,7 +1975,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             d.sync_taskbar();
             d.corners.apply(hwnd, &d.look.ap);
             let _ = d.place();
-            if first {
+            if first || moved {
                 d.save_pins();
             }
         });
