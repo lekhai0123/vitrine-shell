@@ -66,6 +66,14 @@ pub fn score(q: &Query, hay: &str) -> Option<i32> {
     Some(s - (hay.len().min(120) as i32) / 2)
 }
 
+/// An application: its name, the initials of its name, or the name of its program ("cmd" finds Command Prompt).
+pub fn app(q: &Query, a: &crate::sources::App) -> Option<i32> {
+    let by_name = score(q, &a.folded).max(acronym(q, &a.folded));
+    let by_program =
+        if a.program.is_empty() { None } else { score(q, &a.program).map(|s| if a.direct { s } else { s - 200 }) };
+    by_name.max(by_program)
+}
+
 /// Initials: "vsc" matches "visual studio code".
 pub fn acronym(q: &Query, hay: &str) -> Option<i32> {
     if q.tokens.len() != 1 || q.folded.len() < 2 {

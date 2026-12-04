@@ -21,6 +21,12 @@ follow [Semantic Versioning](https://semver.org/).
 - Dock: pins of Vitrine's own programs (Files, Search, Launchpad, Settings) follow the copy that is running, so after
   installing or moving Vitrine a pin lights up for its windows instead of a second icon appearing beside it.
 
+### Changed
+- Launchpad and Search find apps more like the Start menu: by the name of their program too ("cmd" finds Command
+  Prompt, ahead of shortcuts that merely start cmd.exe), the shorter of two equal names first ("command p" gives
+  Command Prompt before Command Palette), and in Launchpad the apps you start often first among close matches.
+- Launchpad: one Esc closes it while searching (it cleared the search first).
+
 ### Added
 - Updates: after asking once, Vitrine checks GitHub daily for a new release; it asks before installing, verifies the
   installer against the SHA-256 GitHub publishes, installs quietly and restarts. *Settings › General › Updates* has the

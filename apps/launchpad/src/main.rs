@@ -9,7 +9,7 @@ mod model;
 use glass_engine::panel::Panel;
 use model::{Entry, Store};
 use platform_windows::{ComApartment, Handle, qpc, wide};
-use search_engine::score::{Query, acronym, score};
+use search_engine::score::Query;
 use search_engine::sources;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -166,16 +166,26 @@ fn admin_tools() -> std::collections::HashSet<String> {
 }
 
 /// Apps for a query, best first. Finds everything, also what the grid leaves out.
-fn filter(apps: &[sources::App], text: &str) -> Vec<usize> {
+/// `used`: how much each app was started lately (see `Store::weight`); the ones you use come first among equals.
+fn filter(apps: &[sources::App], text: &str, used: &dyn Fn(&str) -> f32) -> Vec<usize> {
     let q = Query::new(text);
     let mut v: Vec<(i32, usize)> = apps
         .iter()
         .enumerate()
-        .filter_map(|(i, a)| score(&q, &a.folded).max(acronym(&q, &a.folded)).map(|s| (s, i)))
+        .filter_map(|(i, a)| {
+            let s = search_engine::score::app(&q, a)?;
+            Some((s + (used(&a.target).min(10.0) * 25.0) as i32, i))
+        })
         .collect();
     v.sort_by(|a, b| {
         let extra = |i: usize| model::extra(&apps[i]);
-        extra(a.1).cmp(&extra(b.1)).then(b.0.cmp(&a.0)).then_with(|| apps[a.1].folded.cmp(&apps[b.1].folded))
+        let len = |i: usize| apps[i].folded.len();
+        extra(a.1)
+            .cmp(&extra(b.1))
+            .then(b.0.cmp(&a.0))
+            // Equal matches: the shorter name is the closer one ("Command Prompt" before "Command Palette").
+            .then_with(|| len(a.1).cmp(&len(b.1)))
+            .then_with(|| apps[a.1].folded.cmp(&apps[b.1].folded))
     });
     v.into_iter().map(|x| x.1).collect()
 }
@@ -234,7 +244,9 @@ impl App {
         let cell = |i: usize| ((i % cols) as f32 * CELL.0 + gx, (i / cols) as f32 * CELL.1 + gy);
         let mut out = vec![];
         if self.searching() {
-            for (i, a) in filter(&self.apps, &self.edit.text).into_iter().enumerate() {
+            let day = today();
+            let used = |t: &str| self.store.weight(t, day);
+            for (i, a) in filter(&self.apps, &self.edit.text, &used).into_iter().enumerate() {
                 let (x, y) = cell(i % (cols * rows));
                 let what = What::App(self.apps[a].target.clone());
                 out.push(Slot { what, page: i / (cols * rows), x, y, often: false });
@@ -731,10 +743,6 @@ impl App {
                 self.dirty();
             }
             VK_ESCAPE if self.open.is_some() => self.close_folder(),
-            VK_ESCAPE if !self.edit.text.is_empty() => {
-                self.edit = Edit::default();
-                self.refilter();
-            }
             VK_ESCAPE => quit(0),
             VK_RETURN if renaming => self.commit_name(),
             VK_RETURN => match self.sel {
@@ -1528,15 +1536,44 @@ fn main() {
 mod tests {
     use super::*;
     fn app(n: &str) -> sources::App {
-        sources::App { name: n.into(), folded: search_engine::fold::fold(n), target: n.into() }
+        sources::App::new(n, n, "")
     }
     #[test]
     fn finds_by_name() {
         let a = [app("Zoom"), app("Uninstall Zoom"), app("Máy tính"), app("Visual Studio Code")];
-        let names = |q: &str| filter(&a, q).into_iter().map(|i| a[i].name.as_str()).collect::<Vec<_>>();
+        let names = |q: &str| filter(&a, q, &|_| 0.0).into_iter().map(|i| a[i].name.as_str()).collect::<Vec<_>>();
         assert_eq!(names("may tinh"), ["Máy tính"]);
         assert_eq!(names("vsc"), ["Visual Studio Code"]);
         assert_eq!(names("zoom"), ["Zoom", "Uninstall Zoom"]);
         assert!(names("qqq").is_empty());
+    }
+
+    /// As in the Start menu: the program's own name finds it, the closer name wins a tie, used apps come first.
+    #[test]
+    fn finds_like_the_start_menu() {
+        let a = [
+            sources::App::new("Git CMD", "git", r"C:\Program Files\Git\git-cmd.exe"),
+            sources::App::new("Command Palette", "palette", ""),
+            sources::App::new(
+                "Command Prompt",
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+            ),
+            sources::App::new("Developer Command Prompt for VS 2022", "dev", r"C:\Windows\System32\cmd.exe"),
+            sources::App::new("Anaconda Prompt", "anaconda", r"C:\Windows\System32\cmd.exe"),
+        ];
+        let first = |q: &str, used: &dyn Fn(&str) -> f32| a[filter(&a, q, used)[0]].name.as_str();
+        let none = |_: &str| 0.0;
+        assert_eq!(first("cmd", &none), "Command Prompt");
+        // Shortcuts that merely start cmd.exe come after it, and before a name that only contains the word.
+        let order = filter(&a, "cmd", &none);
+        let at = |n: &str| order.iter().position(|i| a[*i].name == n).unwrap();
+        assert!(at("Command Prompt") < at("Anaconda Prompt") && at("Anaconda Prompt") < at("Git CMD"));
+        assert_eq!(first("command p", &none), "Command Prompt");
+        assert_eq!(first("command prompt", &none), "Command Prompt");
+        assert_eq!(first("command pa", &none), "Command Palette");
+        // Started often lately: first among close matches.
+        let palette = |t: &str| if t == "palette" { 6.0 } else { 0.0 };
+        assert_eq!(first("command", &palette), "Command Palette");
     }
 }

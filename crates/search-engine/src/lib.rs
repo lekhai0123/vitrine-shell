@@ -350,10 +350,11 @@ fn local(s: &Shared, cb: &Callback) {
                 });
             }
             for a in &apps.1 {
-                let sc = score::score(&q, &a.folded)
+                let sc = score::app(&q, a)
                     .map(|x| x + 250)
-                    .or_else(|| score::acronym(&q, &a.folded).map(|x| x + 200))
-                    .or_else(|| score::typo(&q, &a.folded));
+                    .or_else(|| score::typo(&q, &a.folded))
+                    // Equal matches: the shorter name is the closer one ("Command Prompt" before "Command Palette").
+                    .map(|x| x - (a.folded.len().min(60) as i32) / 4);
                 if let Some(score) = sc {
                     hits.push(Hit {
                         kind: Kind::App,

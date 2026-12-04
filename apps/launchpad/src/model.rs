@@ -272,7 +272,7 @@ impl Store {
 mod tests {
     use super::*;
     pub fn app(n: &str, target: &str) -> App {
-        App { name: n.into(), folded: search_engine::fold::fold(n), target: format!("shell:AppsFolder\\{target}") }
+        App::new(n, &format!("shell:AppsFolder\\{target}"), "")
     }
     fn none() -> HashSet<String> {
         HashSet::new()
