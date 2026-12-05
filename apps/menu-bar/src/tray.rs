@@ -162,7 +162,15 @@ struct Ctx {
     /// Our own TaskbarCreated broadcast comes back to us; that one is not answered again.
     echo: bool,
     serial: u64,
+    /// Icon messages waiting to be passed on to Explorer: (sender, data).
+    later: Vec<(usize, Vec<u8>)>,
 }
+
+/// Icon messages go on to Explorer a moment later, in order. Explorer brings its taskbar ahead of ours whenever it
+/// changes its icons, and a program's next call goes to whichever comes first: Tailscale deletes a stale icon and
+/// adds its own right after, so passing the delete on at once sent the add to Explorer.
+const T_FORWARD: usize = 3;
+const FORWARD_MS: u32 = 250;
 
 thread_local!(static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) });
 
@@ -248,7 +256,7 @@ fn run(icons: Icons, bar: isize, msg: u32) {
             }
         };
         platform_windows::log::write("tray: receiving notification icons");
-        CTX.set(Some(Ctx { icons, bar, msg, echo: true, serial: 0 }));
+        CTX.set(Some(Ctx { icons, bar, msg, echo: true, serial: 0, later: vec![] }));
         raise(h);
         let _ = SetTimer(Some(h), T_RAISE, 3000, None);
         TRAY.set(h.0 as isize);
@@ -393,6 +401,27 @@ fn apply(c: &mut Ctx, b: &[u8]) -> bool {
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: forwarding and plain queries; the COPYDATASTRUCT is valid while we handle the message.
     unsafe {
+        if m == WM_TIMER && w.0 == T_FORWARD {
+            let _ = KillTimer(Some(h), T_FORWARD);
+            let later = CTX.with_borrow_mut(|c| c.as_mut().map(|c| std::mem::take(&mut c.later)).unwrap_or_default());
+            if let Some(t) = explorer_tray(h) {
+                for (sender, mut b) in later {
+                    let c = COPYDATASTRUCT { dwData: NOTIFY, cbData: b.len() as u32, lpData: b.as_mut_ptr().cast() };
+                    let mut r = 0usize;
+                    let _ = SendMessageTimeoutW(
+                        t,
+                        WM_COPYDATA,
+                        WPARAM(sender),
+                        LPARAM(&c as *const _ as isize),
+                        SMTO_ABORTIFHUNG,
+                        3000,
+                        Some(&mut r),
+                    );
+                }
+                after_explorer(h);
+            }
+            return LRESULT(0);
+        }
         if m == WM_TIMER && w.0 == T_RAISE_AGAIN {
             let _ = KillTimer(Some(h), T_RAISE_AGAIN);
             raise(h);
@@ -443,25 +472,27 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(r);
                 }
             }
-            let mut ok = true;
             if c.dwData == NOTIFY && !c.lpData.is_null() && c.cbData < 65_536 {
                 let b = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize).to_vec();
+                let mut ok = true;
                 CTX.with_borrow_mut(|x| {
                     if let Some(x) = x {
                         ok = apply(x, &b);
+                        // Explorer gets it too, unchanged, once the program is done (see T_FORWARD).
+                        x.later.push((w.0, b));
                     }
                 });
+                let _ = SetTimer(Some(h), T_FORWARD, FORWARD_MS, None);
+                // An icon added again after our broadcast already exists there; for the program it worked.
+                return LRESULT(ok as isize);
             }
-            // Explorer gets everything, unchanged.
+            // Everything else goes to Explorer at once, unchanged: the program waits for its answer.
             let mut r = 0usize;
             if let Some(t) = real {
                 let _ = SendMessageTimeoutW(t, m, w, l, SMTO_ABORTIFHUNG, 3000, Some(&mut r));
-                // Explorer brings its taskbar ahead of ours when it changes its icons, and a program's next call
-                // (Tailscale deletes, then adds at once) would go there: get ahead again before answering.
                 after_explorer(h);
             }
-            // An icon added again after our broadcast already exists there; for the program it worked.
-            return LRESULT(if c.dwData == NOTIFY { ok as isize } else { r as isize });
+            return LRESULT(r as isize);
         }
         // What programs send to the taskbar: commands and private messages. The window's own life
         // (creation, sizing, painting) stays ours.
@@ -602,7 +633,7 @@ mod tests {
     }
     #[test]
     fn add_modify_hide_delete() {
-        let mut c = Ctx { icons: Default::default(), bar: 0, msg: 0, echo: false, serial: 0 };
+        let mut c = Ctx { icons: Default::default(), bar: 0, msg: 0, echo: false, serial: 0, later: vec![] };
         apply(&mut c, &message(0, 0x1234, 7, NIF_MESSAGE | NIF_TIP, "Đồng bộ"));
         apply(&mut c, &message(0, 0x1234, 8, NIF_TIP, "Other"));
         {
