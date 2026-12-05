@@ -737,8 +737,8 @@ mod tests {
             let rows: Vec<Row> = pages().into_iter().flat_map(|p| p.groups).flat_map(|g| g.rows).collect();
             rows.into_iter().find(|r| r.label == n).map(|r| r.blocked).unwrap_or(|_| None)
         };
-        let fixed = Appearance::default();
-        let live = Appearance { in_screenshots: false, ..Appearance::default() };
+        let live = Appearance::default();
+        let fixed = Appearance { in_screenshots: true, ..Appearance::default() };
         assert!(find("Blur")(&fixed).is_some() && find("Blur")(&live).is_none());
         assert!(find("Dispersion")(&live).is_some());
         assert!(find("Clarity")(&fixed).is_none());

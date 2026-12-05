@@ -279,7 +279,8 @@ impl Default for Appearance {
             dock_trash: true,
             dock_bounce: true,
             dock_reserve: false,
-            in_screenshots: true,
+            // Live glass by default; the fixed look ("Visible when sharing" in the Vitrine menu, or Settings) is for screen sharing.
+            in_screenshots: false,
             replace_taskbar: false,
             save_battery: true,
             launchpad_frequent: true,

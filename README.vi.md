@@ -59,7 +59,8 @@ Các thành phần khi rảnh dùng **0% CPU**. Mọi con số bên dưới đ�
 
 ### Kính thật sự "sống"
 Làm mờ, khúc xạ, tán sắc và ánh sáng của chính những gì phía sau panel, theo tần số quét màn hình, chỉ tốn khoảng
-**0,17 ms GPU cho mỗi khung hình 1080p**. Khi chia sẻ màn hình, bật giao diện cố định bằng một công tắc.
+**0,17 ms GPU cho mỗi khung hình 1080p**. Mặc định là kính trực tiếp; khi chia sẻ màn hình, bật giao diện cố định bằng
+một công tắc.
 
 </td>
 </tr>
@@ -227,7 +228,9 @@ tiếng Nga được làm trên chính máy đó. Chưa được thử kỹ từ
 <summary><b>Vì sao kính trực tiếp không hiện khi quay màn hình hay chia sẻ màn hình?</b></summary>
 
 Để thấy phía sau, panel kính trực tiếp phải tự loại mình khỏi việc chụp, và Windows áp dụng điều đó cho mọi công cụ chụp như
-nhau. Win+Shift+S vẫn chụp được (kính giữ khung cuối cho ảnh chụp); khi stream, bật giao diện cố định trong Cài đặt.
+nhau. Win+Shift+S vẫn chụp được (kính giữ khung cuối cho ảnh chụp). Trước khi quay hoặc chia sẻ màn hình, tick
+**Hiện khi chia sẻ màn hình** trong menu Vitrine trên menu bar (hoặc *Giao diện cố định* trong Cài đặt): các panel chuyển
+sang kính mờ cố định mà mọi công cụ quay đều thấy.
 </details>
 
 <details>

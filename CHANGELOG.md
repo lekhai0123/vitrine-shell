@@ -5,6 +5,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Live glass is the default look for new installs (it was the fixed look). Settings already saved keep their choice.
+  For recording or screen sharing, *Visible when sharing* in the Vitrine menu switches to the fixed look, which every
+  capture tool sees.
+
 ### Added
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
   languages Vitrine knows, so adding one takes fewer changes. Thanks

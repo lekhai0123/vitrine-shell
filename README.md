@@ -61,7 +61,8 @@ answers in **~5 ms**. Idle components use **0% CPU**. Every number below comes f
 
 ### Glass that is actually live
 Blur, refraction, dispersion and highlights of whatever is behind the panel, at the display's refresh rate, for about
-**0.17 ms of GPU time per 1080p frame**. A fixed look is one switch away when you share your screen.
+**0.17 ms of GPU time per 1080p frame**. Live glass is the default; a fixed look is one switch away when you share your
+screen.
 
 </td>
 </tr>
@@ -230,8 +231,9 @@ welcome.
 <summary><b>Why does the live glass not appear in recordings or screen sharing?</b></summary>
 
 To see what is behind it, a live panel must exclude itself from capture, and Windows applies that to every capture tool
-alike. Win+Shift+S works anyway (the glass holds its last frame for the shot); for streaming, turn on the fixed look in
-Settings.
+alike. Win+Shift+S works anyway (the glass holds its last frame for the shot). Before recording or sharing your screen,
+tick **Visible when sharing** in the Vitrine menu of the menu bar (or *Fixed look* in Settings): the panels then show
+a fixed frosted look that every capture tool sees.
 </details>
 
 <details>
