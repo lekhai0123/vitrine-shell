@@ -309,12 +309,9 @@ pub fn pages() -> Vec<Page> {
                         row(
                             "Language",
                             "Auto follows the Windows display language",
-                            Kind::Segments(&["Auto", "English", "Tiếng Việt"]),
-                            |a| a.language as usize as f32,
-                            |a, v| {
-                                a.language =
-                                    [Language::Auto, Language::English, Language::Vietnamese][(v as usize).min(2)]
-                            },
+                            Kind::Segments(&Language::LABELS),
+                            |a| Language::ALL.iter().position(|l| *l == a.language).unwrap_or(0) as f32,
+                            |a, v| a.language = Language::ALL[(v as usize).min(Language::ALL.len() - 1)],
                         ),
                         row(
                             "Accent color",
@@ -750,31 +747,46 @@ mod tests {
     /// Product names and keys stay as they are.
     #[test]
     fn everything_is_translated() {
-        const SAME: &[&str] = &["", "Dock", "Launchpad", "Vitrine", "English", "Tiếng Việt", "px", "%"];
-        let mut missing = vec![];
-        let mut check = |s: &'static str| {
-            if !SAME.contains(&s) && !ui::lang::translated(s) {
-                missing.push(s);
-            }
-        };
-        for p in pages() {
-            check(p.name);
-            for g in &p.groups {
-                check(g.title);
-                for r in &g.rows {
-                    check(r.label);
-                    check(r.help);
-                    match r.kind {
-                        Kind::Segments(o) | Kind::Menu(o) => o.iter().for_each(|s| check(s)),
-                        Kind::Button(s) => check(s),
-                        _ => {}
-                    }
-                    if let Some(s) = (r.blocked)(&Appearance { preset: Preset::NoEffects, ..Default::default() }) {
-                        check(s);
+        const SAME: &[&str] = &["", "Dock", "Launchpad", "Vitrine", "English", "Tiếng Việt", "Русский", "px", "%"];
+
+        for language in Language::ALL.into_iter().filter(|l| !matches!(l, Language::Auto | Language::English)) {
+            let mut missing = vec![];
+
+            let mut check = |s: &'static str| {
+                if !SAME.contains(&s) && !ui::lang::translated(language, s) {
+                    missing.push(s);
+                }
+            };
+
+            for p in pages() {
+                check(p.name);
+
+                for g in &p.groups {
+                    check(g.title);
+
+                    for r in &g.rows {
+                        check(r.label);
+                        check(r.help);
+
+                        match r.kind {
+                            Kind::Segments(options) | Kind::Menu(options) => {
+                                options.iter().for_each(|s| check(s));
+                            }
+                            Kind::Button(s) => check(s),
+                            _ => {}
+                        }
+
+                        if let Some(s) = (r.blocked)(&Appearance { preset: Preset::NoEffects, ..Default::default() }) {
+                            check(s);
+                        }
                     }
                 }
             }
+
+            missing.sort_unstable();
+            missing.dedup();
+
+            assert!(missing.is_empty(), "Missing translations for {language:?}: {missing:#?}");
         }
-        assert!(missing.is_empty(), "{missing:?}");
     }
 }

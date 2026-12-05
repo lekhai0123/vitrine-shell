@@ -135,6 +135,32 @@ pub enum Language {
     Auto,
     English,
     Vietnamese,
+    Russian,
+}
+
+impl Language {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::English, Self::Vietnamese, Self::Russian];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::English => "English",
+            Self::Vietnamese => "Tiếng Việt",
+            Self::Russian => "Русский",
+        }
+    }
+
+    pub const LABELS: [&'static str; Self::ALL.len()] = {
+        let mut labels = [""; Self::ALL.len()];
+        let mut i = 0;
+
+        while i < Self::ALL.len() {
+            labels[i] = Self::ALL[i].label();
+            i += 1;
+        }
+
+        labels
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
