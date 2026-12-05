@@ -100,12 +100,10 @@ fn set_corner(a: &mut Appearance, i: usize, v: f32) {
 }
 
 fn needs_live(a: &Appearance) -> Option<&'static str> {
-    if a.preset == Preset::NoEffects {
-        Some("Quality is off")
-    } else if a.in_screenshots || a.preset == Preset::Performance {
-        Some("Only with Fixed look off")
-    } else {
-        None
+    match a.preset {
+        Preset::NoEffects => Some("Quality is off"),
+        Preset::Performance => Some("Only with live glass effects"),
+        _ => None,
     }
 }
 fn needs_effects(a: &Appearance) -> Option<&'static str> {
@@ -309,12 +307,9 @@ pub fn pages() -> Vec<Page> {
                         row(
                             "Language",
                             "Auto follows the Windows display language",
-                            Kind::Segments(&["Auto", "English", "Tiếng Việt"]),
-                            |a| a.language as usize as f32,
-                            |a, v| {
-                                a.language =
-                                    [Language::Auto, Language::English, Language::Vietnamese][(v as usize).min(2)]
-                            },
+                            Kind::Segments(&Language::LABELS),
+                            |a| Language::ALL.iter().position(|l| *l == a.language).unwrap_or(0) as f32,
+                            |a, v| a.language = Language::ALL[(v as usize).min(Language::ALL.len() - 1)],
                         ),
                         row(
                             "Accent color",
@@ -336,13 +331,12 @@ pub fn pages() -> Vec<Page> {
                     "Material",
                     vec![
                         row(
-                            "Fixed look",
-                            "Same everywhere. Off: live glass, in Win+Shift+S screenshots only",
+                            "Show panels in screenshots",
+                            "Include Vitrine panels in screen captures",
                             Kind::Toggle,
                             |a| a.in_screenshots as u8 as f32,
                             |a, v| a.in_screenshots = v > 0.5,
-                        )
-                        .when(needs_effects),
+                        ),
                         row("Clarity", "Higher lets more show through", pct(), |a| a.clarity, |a, v| a.clarity = v)
                             .when(needs_effects),
                         row(
@@ -361,6 +355,14 @@ pub fn pages() -> Vec<Page> {
                             |a, v| a.adaptive = v > 0.5,
                         )
                         .when(|a| needs_live(a).or((a.mode != ColorMode::Auto).then_some("Only with Auto appearance"))),
+                        row(
+                            "Use wallpaper for sidebars",
+                            "Blur the wallpapers instead of the content behind the window",
+                            Kind::Toggle,
+                            |a| a.sidebar_wallpaper as u8 as f32,
+                            |a, v| a.sidebar_wallpaper = v > 0.5,
+                        )
+                        .when(needs_effects),
                     ],
                 ),
                 group(
@@ -740,41 +742,64 @@ mod tests {
             let rows: Vec<Row> = pages().into_iter().flat_map(|p| p.groups).flat_map(|g| g.rows).collect();
             rows.into_iter().find(|r| r.label == n).map(|r| r.blocked).unwrap_or(|_| None)
         };
-        let fixed = Appearance::default();
-        let live = Appearance { in_screenshots: false, ..Appearance::default() };
-        assert!(find("Blur")(&fixed).is_some() && find("Blur")(&live).is_none());
+
+        let live = Appearance::default();
+
+        let hidden = Appearance { in_screenshots: false, ..live.clone() };
+
+        let performance = Appearance { preset: Preset::Performance, ..live.clone() };
+
+        assert!(find("Blur")(&live).is_none());
+        assert!(find("Blur")(&hidden).is_none());
+        assert!(find("Blur")(&performance).is_some());
+
         assert!(find("Dispersion")(&live).is_some());
-        assert!(find("Clarity")(&fixed).is_none());
+        assert!(find("Clarity")(&live).is_none());
     }
 
     /// Product names and keys stay as they are.
     #[test]
     fn everything_is_translated() {
-        const SAME: &[&str] = &["", "Dock", "Launchpad", "Vitrine", "English", "Tiếng Việt", "px", "%"];
-        let mut missing = vec![];
-        let mut check = |s: &'static str| {
-            if !SAME.contains(&s) && !ui::lang::translated(s) {
-                missing.push(s);
-            }
-        };
-        for p in pages() {
-            check(p.name);
-            for g in &p.groups {
-                check(g.title);
-                for r in &g.rows {
-                    check(r.label);
-                    check(r.help);
-                    match r.kind {
-                        Kind::Segments(o) | Kind::Menu(o) => o.iter().for_each(|s| check(s)),
-                        Kind::Button(s) => check(s),
-                        _ => {}
-                    }
-                    if let Some(s) = (r.blocked)(&Appearance { preset: Preset::NoEffects, ..Default::default() }) {
-                        check(s);
+        const SAME: &[&str] = &["", "Dock", "Launchpad", "Vitrine", "English", "Tiếng Việt", "Русский", "px", "%"];
+
+        for language in Language::ALL.into_iter().filter(|l| !matches!(l, Language::Auto | Language::English)) {
+            let mut missing = vec![];
+
+            let mut check = |s: &'static str| {
+                if !SAME.contains(&s) && !ui::lang::translated(language, s) {
+                    missing.push(s);
+                }
+            };
+
+            for p in pages() {
+                check(p.name);
+
+                for g in &p.groups {
+                    check(g.title);
+
+                    for r in &g.rows {
+                        check(r.label);
+                        check(r.help);
+
+                        match r.kind {
+                            Kind::Segments(options) | Kind::Menu(options) => {
+                                options.iter().for_each(|s| check(s));
+                            }
+                            Kind::Button(s) => check(s),
+                            _ => {}
+                        }
+
+                        if let Some(s) = (r.blocked)(&Appearance { preset: Preset::NoEffects, ..Default::default() }) {
+                            check(s);
+                        }
                     }
                 }
             }
+
+            missing.sort_unstable();
+            missing.dedup();
+
+            assert!(missing.is_empty(), "Missing translations for {language:?}: {missing:#?}");
         }
-        assert!(missing.is_empty(), "{missing:?}");
     }
 }

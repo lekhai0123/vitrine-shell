@@ -53,7 +53,11 @@ pub fn background(dark: bool) -> Rgb {
 pub fn sidebar(l: &Look) -> GlassParams {
     let p = l.params(Role::Text);
     GlassParams {
-        backend: if p.backend == Backend::Flat { Backend::Flat } else { Backend::Wallpaper },
+        backend: match p.backend {
+            Backend::Flat => Backend::Flat,
+            _ if l.ap.sidebar_wallpaper => Backend::Wallpaper,
+            backend => backend,
+        },
         blur_passes: 4,
         frost: 1.0,
         saturation: 0.45,

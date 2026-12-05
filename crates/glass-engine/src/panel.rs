@@ -137,11 +137,19 @@ impl Panel {
     }
     /// Applies a theme or preset change.
     pub fn restyle(&mut self, params: GlassParams, palette: Palette) {
+        let affinity_changed = params.in_screenshots != self.params.in_screenshots;
+
         let restart = params.backend != self.params.backend || params.background_fps != self.params.background_fps;
         (self.params, self.palette) = (params, palette);
         self.blurred = false;
         if restart {
             self.reset_background();
+        } else if affinity_changed {
+            if !self.params.in_screenshots && self.frozen {
+                self.expose(false);
+            }
+
+            let _ = self.apply_capture_affinity();
         }
     }
     pub fn backend(&self) -> Backend {
@@ -172,6 +180,7 @@ impl Panel {
     }
 
     fn try_backend(&mut self, b: Backend) -> Result<()> {
+        self.frozen = false;
         self.capture = None;
         self.wall = None;
         self.blurred = false;
@@ -191,7 +200,7 @@ impl Panel {
                 return Ok(());
             }
             // Not capturing, so the window may appear in the user's screenshots again.
-            let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+            self.apply_capture_affinity()?;
         }
         if b == Backend::Wallpaper {
             let (w, h) = (self.monitor.right - self.monitor.left, self.monitor.bottom - self.monitor.top);
@@ -260,18 +269,21 @@ impl Panel {
     /// capture exclusion, and the window comes back as a black area in every capture, including ours, until
     /// the exclusion is set afresh.
     pub fn shown(&self) {
-        if self.capture.is_some() {
-            // SAFETY: own window.
-            unsafe {
-                let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
-                let _ = SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
+        // SAFETY: own window.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
         }
+
+        let _ = self.apply_capture_affinity();
     }
 
     /// Lets captures see this window for a moment (a screenshot is being taken). Our own capture rests
     /// meanwhile, so the glass keeps its last background instead of seeing itself.
     pub fn expose(&mut self, on: bool) {
+        if on && !self.params.in_screenshots {
+            return;
+        }
+
         if self.capture.is_none() {
             return;
         }
@@ -447,5 +459,11 @@ impl Panel {
         }
         self.renders += 1;
         self.surface.present()
+    }
+
+    fn apply_capture_affinity(&self) -> Result<()> {
+        let exclude = !self.params.in_screenshots || (self.active == Backend::Dda && !self.frozen);
+
+        unsafe { SetWindowDisplayAffinity(self.hwnd, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }
     }
 }

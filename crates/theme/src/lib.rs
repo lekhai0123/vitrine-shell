@@ -60,6 +60,7 @@ pub struct GlassParams {
     pub clear: f32,
     /// How strictly body luminance is held where text stays readable (1 = WCAG AA everywhere).
     pub legibility: f32,
+    pub in_screenshots: bool,
 }
 
 impl Preset {
@@ -86,6 +87,7 @@ impl Preset {
             frost: 0.85,
             clear: 0.4,
             legibility: 1.0,
+            in_screenshots: true,
         };
         match self {
             Self::NoEffects => GlassParams { backend: Backend::Flat, highlight: 0.0, noise: 0.0, ..base },
@@ -135,6 +137,32 @@ pub enum Language {
     Auto,
     English,
     Vietnamese,
+    Russian,
+}
+
+impl Language {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::English, Self::Vietnamese, Self::Russian];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::English => "English",
+            Self::Vietnamese => "Tiếng Việt",
+            Self::Russian => "Русский",
+        }
+    }
+
+    pub const LABELS: [&'static str; Self::ALL.len()] = {
+        let mut labels = [""; Self::ALL.len()];
+        let mut i = 0;
+
+        while i < Self::ALL.len() {
+            labels[i] = Self::ALL[i].label();
+            i += 1;
+        }
+
+        labels
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,7 +232,7 @@ pub struct Appearance {
     pub dock_bounce: bool,
     /// Keep maximised windows off a dock that never hides.
     pub dock_reserve: bool,
-    /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
+    /// Whether panels may appear in screen captures.
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
     pub replace_taskbar: bool,
@@ -228,6 +256,7 @@ pub struct Appearance {
     pub win_launchpad: bool,
     /// Daily check for a new release; None until the user was asked.
     pub update_check: Option<bool>,
+    pub sidebar_wallpaper: bool,
 }
 
 impl Default for Appearance {
@@ -267,6 +296,7 @@ impl Default for Appearance {
             wheel_step: 0.04,
             win_launchpad: false,
             update_check: None,
+            sidebar_wallpaper: true,
         }
     }
 }
@@ -297,13 +327,15 @@ impl Appearance {
     }
 
     pub fn params(&self, role: Role) -> GlassParams {
-        let p = self.preset.params();
+        let p = GlassParams { in_screenshots: self.in_screenshots, ..self.preset.params() };
+
         if p.backend == Backend::Flat {
             return p;
         }
+
         let performance = self.preset == Preset::Performance;
+
         GlassParams {
-            backend: if self.in_screenshots && p.backend == Backend::Dda { Backend::Clear } else { p.backend },
             // Linear-light mixing makes even 10 % white look milky, hence the square.
             tint: 0.02 + 0.62 * (1.0 - self.clarity).powi(2),
             // Without blur, text needs more body than icons do.
@@ -443,13 +475,19 @@ mod tests {
         assert_eq!(Appearance { preset: Preset::NoEffects, ..d }.params(Role::Text).backend, Backend::Flat);
     }
     #[test]
-    fn appearing_in_screenshots_keeps_the_colours() {
+    fn screenshot_visibility_does_not_change_glass() {
         let a = Appearance { in_screenshots: false, ..Appearance::default() };
+
         let b = Appearance { in_screenshots: true, ..a.clone() };
+
         for r in [Role::Icons, Role::Text] {
             let (x, y) = (a.params(r), b.params(r));
-            assert_eq!((x.backend, y.backend), (Backend::Dda, Backend::Clear));
-            assert_eq!(GlassParams { backend: x.backend, ..y }, x);
+
+            assert_eq!(x.backend, y.backend);
+            assert!(!x.in_screenshots);
+            assert!(y.in_screenshots);
+
+            assert_eq!(GlassParams { in_screenshots: true, ..x }, y);
         }
     }
     #[test]

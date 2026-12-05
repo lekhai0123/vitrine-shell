@@ -558,6 +558,12 @@ impl Ui {
             })
             .collect()
     }
+
+    pub fn expose(&mut self, on: bool) {
+        if let Some(p) = &mut self.panel {
+            p.expose(on);
+        }
+    }
 }
 
 enum Row {
