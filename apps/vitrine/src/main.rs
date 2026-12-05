@@ -185,7 +185,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             p.child = None;
             // Exit code 0 is the user's own choice.
             if code == Some(0) {
-                platform_windows::log::write(&format!("{} exited", p.exe));
+                platform_windows::log::write(&format!("{} exited (code 0)", p.exe));
                 continue;
             }
             let v = p.policy.crashed(Instant::now());

@@ -935,10 +935,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 b.dirty();
             });
         }
-        // SAFETY: ends our loop.
-        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        // SAFETY: ends our loop. Logged, with whether it was sent or posted, to tell an unexpected close apart.
+        WM_CLOSE => unsafe {
+            let sent = windows::Win32::UI::WindowsAndMessaging::InSendMessageEx(None);
+            platform_windows::log::write(&format!("closing: WM_CLOSE (send flags {sent:#x})"));
+            PostQuitMessage(0)
+        },
         // SAFETY: ends our loop; FALSE means the shutdown was cancelled.
-        WM_ENDSESSION if w.0 != 0 => unsafe { PostQuitMessage(0) },
+        WM_ENDSESSION if w.0 != 0 => unsafe {
+            platform_windows::log::write("closing: the session ends");
+            PostQuitMessage(0)
+        },
         _ if m == ui::appearance::changed() => {
             with(Bar::restyle);
         }
@@ -1033,6 +1040,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             b.release();
         }
         let _ = DestroyWindow(hwnd);
+        platform_windows::log::write(&format!("message loop ended (code {})", msg.wParam.0));
         if msg.wParam.0 == 2 { Err("graphics device lost".into()) } else { Ok(()) }
     }
 }

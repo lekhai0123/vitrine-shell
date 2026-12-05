@@ -371,6 +371,7 @@ fn run(icons: Icons, bar: isize, msg: u32) {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
+        platform_windows::log::write("tray: stopped");
         if !hook.is_invalid() {
             let _ = UnhookWinEvent(hook);
         }
