@@ -5,6 +5,12 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
+  languages Vitrine knows, so adding one takes fewer changes. Thanks
+  [@vadzimshpak](https://github.com/vadzimshpak) ([#5](https://github.com/lekhai0123/vitrine-shell/pull/5)).
+- First report from Windows 11: 25H2 (build 26200), 4K at 200% scaling (in #5).
+
 ### Fixed
 - Menu bar: right-clicking some notification icons showed no menu. Programs that ask where their icon is
   (`Shell_NotifyIconGetRect`) to place a menu got an error while the Windows taskbar was hidden; the menu bar now

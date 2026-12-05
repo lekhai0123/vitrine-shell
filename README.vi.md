@@ -42,7 +42,7 @@ chạy native. Không chèn mã vào Explorer, không cần quyền quản trị
 
 > [!NOTE]
 > **Phiên bản đầu.** Mới phát triển và thử trên một máy: Windows 10 LTSC 2021 (build 19044), màn hình 1080p 60 Hz, tỉ lệ 100%.
-> Windows 11, tỉ lệ khác và nhiều màn hình chưa được thử.
+> Một người đóng góp đang dùng trên Windows 11 25H2, màn 4K, tỉ lệ 200%; ngoài ra Windows 11 và nhiều màn hình chưa được thử.
 
 ## Điểm nổi bật
 
@@ -92,7 +92,7 @@ trong GPU và bộ nhớ tiến trình: không bao giờ ghi ra đĩa hay gửi 
 | 🚀 | **Launchpad** | Icon đều nhau, kéo để tạo nhóm, app hay dùng lên đầu, gõ để lọc; phím Windows có thể mở nó thay cho Start |
 | 🪟 | **Tổng quan** | Mọi cửa sổ với hình thu nhỏ trực tiếp, các cửa sổ của app hiện tại, góc nóng |
 | 💎 | **Engine kính** | Làm mờ, khúc xạ, tán sắc, ánh sáng trực tiếp; dự phòng bằng hình nền hoặc màu đặc; tự thích ứng với Remote Desktop và pin |
-| ⚙️ | **Cài đặt** | Xem trước chất liệu trực tiếp; mọi thay đổi áp dụng ngay cho mọi thành phần; tiếng Anh và tiếng Việt |
+| ⚙️ | **Cài đặt** | Xem trước chất liệu trực tiếp; mọi thay đổi áp dụng ngay cho mọi thành phần; tiếng Anh, tiếng Việt và tiếng Nga |
 
 ## Hiệu năng
 
@@ -219,7 +219,8 @@ Không. Nó chạy song song và có thể đóng bất cứ lúc nào. Explorer
 <details>
 <summary><b>Có chạy trên Windows 11 không?</b></summary>
 
-Chưa thử. Rất mong nhận được phản hồi.
+Có khởi động và chạy: một người đóng góp dùng Vitrine trên Windows 11 25H2 (build 26200), màn 4K, tỉ lệ 200%, và bản dịch
+tiếng Nga được làm trên chính máy đó. Chưa được thử kỹ từng tính năng trên Windows 11, nên rất mong nhận được phản hồi.
 </details>
 
 <details>

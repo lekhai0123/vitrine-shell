@@ -43,7 +43,8 @@ desktop you had.
 
 > [!NOTE]
 > **Early release.** Developed and tested on one machine: Windows 10 LTSC 2021 (build 19044), a 1080p 60 Hz display at 100%
-> scaling. Windows 11, other scaling and multiple monitors are untested.
+> scaling. One contributor runs it on Windows 11 25H2 at 4K and 200% scaling; beyond that, Windows 11 and multiple monitors
+> are not tested yet.
 
 ## Highlights
 
@@ -93,7 +94,7 @@ GPU and process memory: they are never written to disk or sent anywhere.
 | 🚀 | **Launchpad** | Even icons, groups by dragging, most used first, type to filter; the Windows key can open it instead of Start |
 | 🪟 | **Overview** | All windows with live thumbnails, windows of the current app, hot corners |
 | 💎 | **Glass engine** | Live blur, refraction, dispersion and highlights; wallpaper and solid fallbacks; Remote Desktop and battery aware |
-| ⚙️ | **Settings** | Live material preview; every change applies at once to every component; English and Vietnamese |
+| ⚙️ | **Settings** | Live material preview; every change applies at once to every component; English, Vietnamese and Russian |
 
 ## Benchmarks
 
@@ -220,7 +221,9 @@ No. It runs next to it and can be closed at any time. Explorer is never patched,
 <details>
 <summary><b>Does it work on Windows 11?</b></summary>
 
-Untested so far. Reports are very welcome.
+It starts and runs there: a contributor uses it on Windows 11 25H2 (build 26200) with a 4K display at 200% scaling, and
+the Russian translation was made on that machine. It has not been tested there feature by feature, so reports are very
+welcome.
 </details>
 
 <details>
