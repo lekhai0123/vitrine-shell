@@ -1,4 +1,4 @@
-﻿pub(crate) const VI: &[(&str, &str)] = &[
+pub(crate) const VI: &[(&str, &str)] = &[
     // Dock
     ("Not running", "Chưa chạy"),
     ("1 window", "1 cửa sổ"),
@@ -234,11 +234,6 @@
     ("Accent color", "Màu nhấn"),
     ("Corner radius", "Độ bo góc"),
     ("Material", "Chất liệu"),
-    ("Fixed look", "Giao diện cố định"),
-    (
-        "Same everywhere. Off: live glass, in Win+Shift+S screenshots only",
-        "Giống nhau mọi nơi. Tắt: kính live, chỉ hiện khi chụp Win+Shift+S",
-    ),
     ("Clarity", "Độ trong"),
     ("Higher lets more show through", "Càng cao càng thấy rõ phía sau"),
     ("Text readability", "Độ dễ đọc"),
@@ -258,7 +253,6 @@
     ("Highlights", "Ánh sáng"),
     ("Light along the rim", "Sáng dọc theo viền"),
     ("Quality is off", "Chất lượng đang tắt"),
-    ("Only with Fixed look off", "Chỉ khi tắt Giao diện cố định"),
     ("Only with Auto appearance", "Chỉ khi giao diện Tự động"),
     ("Only with Quality or Ultra", "Chỉ với Chất lượng hoặc Cao nhất"),
     ("Position", "Vị trí"),
@@ -389,4 +383,12 @@
     ("Copy", "Chép"),
     ("Close", "Đóng"),
     ("Cancel", "Hủy"),
+    ("Use wallpaper for sidebars", "Dùng hình nền cho thanh bên"),
+    (
+        "Blur the wallpapers instead of the content behind the window",
+        "Làm mờ hình nền thay vì nội dung phía sau cửa sổ",
+    ),
+    ("Show panels in screenshots", "Hiện các bảng trong ảnh chụp màn hình"),
+    ("Include Vitrine panels in screen captures", "Bao gồm các bảng Vitrine khi chụp màn hình"),
+    ("Only with live glass effects", "Chỉ khi bật hiệu ứng kính live"),
 ];

@@ -40,6 +40,9 @@ const PREVIEW: f32 = 150.0;
 /// Widest column that stays comfortable to read.
 const WIDE: f32 = 620.0;
 
+const WM_SNIP: u32 = WM_APP + 5;
+const T_SNIP: usize = 1;
+
 /// A row on screen: page, group, index.
 type Id = (usize, usize, usize);
 
@@ -77,6 +80,7 @@ struct App {
     unsaved: bool,
     error: String,
     access: uia::List,
+    _snip: ui::snip::Watch,
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -1114,6 +1118,32 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             // SAFETY: ends our loop.
             unsafe { PostQuitMessage(0) };
         }
+        WM_SNIP => {
+            with(|a| {
+                if let Some(p) = &mut a.panel {
+                    p.expose(true);
+                }
+            });
+
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetTimer(Some(h), T_SNIP, 1500, None);
+            }
+        }
+        WM_TIMER if w.0 == T_SNIP => {
+            if !ui::snip::active() {
+                with(|a| {
+                    if let Some(p) = &mut a.panel {
+                        p.expose(false);
+                    }
+                });
+
+                // SAFETY: own window.
+                unsafe {
+                    let _ = KillTimer(Some(h), T_SNIP);
+                }
+            }
+        }
         _ => return def(),
     }
     LRESULT(0)
@@ -1199,6 +1229,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             changes: vec![],
             error: String::new(),
             access: uia::List::new(hwnd, Access(hwnd)),
+            _snip: ui::snip::Watch::new(hwnd, WM_SNIP),
         }));
         with(|a| {
             a.place();

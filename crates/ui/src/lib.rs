@@ -81,13 +81,21 @@ impl Look {
             ap,
         }
     }
+
     pub fn params(&self, role: Role) -> GlassParams {
-        match (self.plain, self.economical) {
-            (true, _) => Preset::NoEffects.params(),
+        let mut p = match (self.plain, self.economical) {
+            (true, _) => GlassParams { in_screenshots: self.ap.in_screenshots, ..Preset::NoEffects.params() },
             (_, true) => self.ap.params(role).economical(),
             _ => self.ap.params(role),
+        };
+
+        if self.remote && p.backend == theme::Backend::Dda {
+            p.backend = theme::Backend::Clear;
         }
+
+        p
     }
+
     /// Palette for text on glass. Stable unless the user asked for it to follow the background.
     pub fn on_glass(&self, backdrop_dark: Option<bool>) -> Palette {
         match (self.ap.mode, backdrop_dark) {

@@ -71,6 +71,8 @@ const M_COMPARE: u32 = transfer::OWN + 71;
 const M_UNTAG: u32 = transfer::OWN + 10;
 const M_TAG: u32 = transfer::OWN + 11;
 const COPYDATA_OPEN: usize = 0x5654_5831;
+const WM_SNIP: u32 = WM_APP + 10;
+const T_SNIP: usize = 9;
 
 /// Work that runs a nested message loop; executed with no borrow held.
 enum Modal {
@@ -2039,6 +2041,28 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 unsafe { PostQuitMessage(0) };
             }
         }
+        WM_SNIP => {
+            with(h, |x| {
+                x.ui.expose(true);
+            });
+
+            // SAFETY: own window.
+            unsafe {
+                let _ = SetTimer(Some(h), T_SNIP, 1500, None);
+            }
+        }
+        WM_TIMER if w.0 == T_SNIP => {
+            if !ui::snip::active() {
+                with(h, |x| {
+                    x.ui.expose(false);
+                });
+
+                // SAFETY: own timer.
+                unsafe {
+                    let _ = KillTimer(Some(h), T_SNIP);
+                }
+            }
+        }
         _ => return def(),
     }
     LRESULT(0)
@@ -2200,6 +2224,19 @@ unsafe extern "system" fn hostproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             }
             LRESULT(0)
         }
+        WM_SNIP => {
+            WINS.with_borrow(|wins| {
+                for &h in wins.keys() {
+                    // SAFETY: posting to our own windows.
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(h as _)), WM_SNIP, WPARAM(0), LPARAM(0));
+                    }
+                }
+            });
+
+            LRESULT(0)
+        }
+
         // SAFETY: forwarding.
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
@@ -2268,6 +2305,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Some(GetModuleHandleW(None)?.into()),
             None,
         )?;
+        let _snip = ui::snip::Watch::new(_host, WM_SNIP);
         if has("--background") {
             RESIDENT.set(true);
             // The device is wanted ready for the first window.
