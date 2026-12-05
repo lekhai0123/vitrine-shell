@@ -85,7 +85,6 @@ pub fn locale() -> PCWSTR {
     match current_language() {
         Language::Vietnamese => w!("vi-VN"),
         Language::Russian => w!("ru-RU"),
-        Language::English => w!("en-US"),
         _ => PCWSTR::null(),
     }
 }
