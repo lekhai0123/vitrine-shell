@@ -30,8 +30,9 @@ follow [Semantic Versioning](https://semver.org/).
   late or not at all, without the message for clicks.
 - Menu bar: Explorer brings its hidden taskbar ahead of the bar whenever it changes its own icons, so a program's
   next call went there: Tailscale deletes a stale icon and adds its own right after, and the add landed in Explorer.
-  The bar now passes icon messages on to Explorer a quarter of a second later, once the program is done, and gets
-  ahead again right after; Explorer still receives every message, in order.
+  Icons added to the bar now stay with the bar: Explorer is told about one only when its program shows a
+  notification (which Explorer displays), a quarter of a second later, and programs add their icons to Explorer again
+  when the bar stops, as after an Explorer restart.
 - Menu bar: white notification icons made for the dark taskbar (speaker, network, Meet Now, many apps' own) are drawn
   in the text colour on a light bar instead of vanishing; coloured icons and coloured parts stay as they are.
 

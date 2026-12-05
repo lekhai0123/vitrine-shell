@@ -164,12 +164,107 @@ struct Ctx {
     serial: u64,
     /// Icon messages waiting to be passed on to Explorer: (sender, data).
     later: Vec<(usize, Vec<u8>)>,
+    /// Icons added to us and not (yet) to Explorer, with what Explorer would need to add them.
+    held: Vec<Held>,
+    /// Timer ticks left in which we watch that Explorer does not come ahead (see T_GUARD).
+    guard: u32,
+}
+
+/// An icon added to us. Explorer is only told about it when the program shows a notification (NIF_INFO), which
+/// Explorer displays: every change of Explorer's icons brings its taskbar ahead of ours, and a program's next call
+/// goes to whichever comes first. Programs add their icons to Explorer again when we stop (TaskbarCreated).
+struct Held {
+    hwnd: isize,
+    id: u32,
+    guid: Option<GUID>,
+    /// The add, the version, and the latest changes, to replay to Explorer when it is needed; empty once it was.
+    sent: Vec<(usize, Vec<u8>)>,
+    in_explorer: bool,
+}
+
+const NIF_INFO: u32 = 0x10;
+/// Changes kept for a replay, besides the add and the version.
+const KEEP: usize = 16;
+
+/// Message, window, id, flags and guid of a notification-icon message, if it is one.
+fn header(b: &[u8]) -> Option<(u32, isize, u32, u32, Option<GUID>)> {
+    if u32_at(b, 0) != SIGNATURE || b.len() < 288 {
+        return None;
+    }
+    let n = 8;
+    let flags = u32_at(b, n + 12);
+    let guid = (flags & NIF_GUID != 0 && b.len() >= n + 952)
+        .then(|| GUID::from_u128(u128::from_le_bytes(b[n + 936..n + 952].try_into().unwrap_or([0; 16]))));
+    Some((u32_at(b, 4), u32_at(b, n + 4) as isize, u32_at(b, n + 8), flags, guid))
+}
+
+/// Decides what of an icon message Explorer gets, and when (into `later`).
+fn route(c: &mut Ctx, sender: usize, b: Vec<u8>) {
+    let Some((message, hwnd, id, flags, guid)) = header(&b) else {
+        c.later.push((sender, b));
+        return;
+    };
+    let same = |h: &Held| match (guid, h.guid) {
+        (Some(a), Some(g)) => a == g,
+        _ => h.hwnd == hwnd && h.id == id,
+    };
+    let at = c.held.iter().position(same);
+    let info = flags & NIF_INFO != 0;
+    match (message, at) {
+        // NIM_ADD: held back; one added again (after TaskbarCreated) that Explorer has goes there too.
+        (0, at) => {
+            let in_explorer = at.is_some_and(|i| c.held[i].in_explorer);
+            if let Some(i) = at {
+                c.held.remove(i);
+            }
+            if in_explorer {
+                c.later.push((sender, b));
+                c.held.push(Held { hwnd, id, guid, sent: vec![], in_explorer });
+            } else {
+                c.held.push(Held { hwnd, id, guid, sent: vec![(sender, b)], in_explorer });
+                if info {
+                    reveal(c, c.held.len() - 1);
+                }
+            }
+        }
+        // NIM_DELETE of an icon of ours.
+        (2, Some(i)) => {
+            if c.held.remove(i).in_explorer {
+                c.later.push((sender, b));
+            }
+        }
+        // NIM_MODIFY, NIM_SETVERSION of an icon of ours.
+        (_, Some(i)) => {
+            let h = &mut c.held[i];
+            if h.in_explorer {
+                c.later.push((sender, b));
+            } else {
+                if message == 1 && h.sent.len() >= 2 + KEEP {
+                    h.sent.remove(2);
+                }
+                h.sent.push((sender, b));
+                if info {
+                    reveal(c, i);
+                }
+            }
+        }
+        // An icon added before we started, which Explorer has.
+        (_, None) => c.later.push((sender, b)),
+    }
+}
+
+/// A held icon shows a notification: Explorer gets the icon, as it was added and changed since, then keeps up.
+fn reveal(c: &mut Ctx, i: usize) {
+    let h = &mut c.held[i];
+    h.in_explorer = true;
+    c.later.append(&mut h.sent);
 }
 
 /// Icon messages go on to Explorer a moment later, in order. Explorer brings its taskbar ahead of ours whenever it
 /// changes its icons, and a program's next call goes to whichever comes first: Tailscale deletes a stale icon and
 /// adds its own right after, so passing the delete on at once sent the add to Explorer.
 const T_FORWARD: usize = 3;
+const T_GUARD: usize = 4;
 const FORWARD_MS: u32 = 250;
 
 thread_local!(static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) });
@@ -256,7 +351,7 @@ fn run(icons: Icons, bar: isize, msg: u32) {
             }
         };
         platform_windows::log::write("tray: receiving notification icons");
-        CTX.set(Some(Ctx { icons, bar, msg, echo: true, serial: 0, later: vec![] }));
+        CTX.set(Some(Ctx { icons, bar, msg, echo: true, serial: 0, later: vec![], held: vec![], guard: 0 }));
         raise(h);
         let _ = SetTimer(Some(h), T_RAISE, 3000, None);
         TRAY.set(h.0 as isize);
@@ -419,6 +514,28 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     );
                 }
                 after_explorer(h);
+                // Explorer comes ahead some 50 ms after it changed its icons: watch closely for a second.
+                CTX.with_borrow_mut(|c| {
+                    if let Some(c) = c {
+                        c.guard = 100;
+                    }
+                });
+                let _ = SetTimer(Some(h), T_GUARD, 10, None);
+            }
+            return LRESULT(0);
+        }
+        if m == WM_TIMER && w.0 == T_GUARD {
+            let left = CTX.with_borrow_mut(|c| {
+                c.as_mut().map_or(0, |c| {
+                    c.guard = c.guard.saturating_sub(1);
+                    c.guard
+                })
+            });
+            if FindWindowW(w!("Shell_TrayWnd"), None).ok() != Some(h) {
+                raise(h);
+            }
+            if left == 0 {
+                let _ = KillTimer(Some(h), T_GUARD);
             }
             return LRESULT(0);
         }
@@ -478,11 +595,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 CTX.with_borrow_mut(|x| {
                     if let Some(x) = x {
                         ok = apply(x, &b);
-                        // Explorer gets it too, unchanged, once the program is done (see T_FORWARD).
-                        x.later.push((w.0, b));
+                        // What Explorer gets of it, unchanged, goes once the program is done (see T_FORWARD).
+                        route(x, w.0, b);
                     }
                 });
-                let _ = SetTimer(Some(h), T_FORWARD, FORWARD_MS, None);
+                if CTX.with_borrow(|x| x.as_ref().is_some_and(|x| !x.later.is_empty())) {
+                    let _ = SetTimer(Some(h), T_FORWARD, FORWARD_MS, None);
+                }
                 // An icon added again after our broadcast already exists there; for the program it worked.
                 return LRESULT(ok as isize);
             }
@@ -633,7 +752,16 @@ mod tests {
     }
     #[test]
     fn add_modify_hide_delete() {
-        let mut c = Ctx { icons: Default::default(), bar: 0, msg: 0, echo: false, serial: 0, later: vec![] };
+        let mut c = Ctx {
+            icons: Default::default(),
+            bar: 0,
+            msg: 0,
+            echo: false,
+            serial: 0,
+            later: vec![],
+            held: vec![],
+            guard: 0,
+        };
         apply(&mut c, &message(0, 0x1234, 7, NIF_MESSAGE | NIF_TIP, "Đồng bộ"));
         apply(&mut c, &message(0, 0x1234, 8, NIF_TIP, "Other"));
         {
@@ -669,6 +797,40 @@ mod tests {
         assert!(apply(&mut c, &message(0, 0x5555, 3, NIF_MESSAGE, "")));
         assert!(apply(&mut c, &message(1, 0x5555, 3, NIF_TIP, "Tailscale")));
         assert_eq!(lock(&c.icons).len(), 2);
+    }
+
+    /// Explorer is not touched by icons added to us, until one shows a notification; then it gets the icon as
+    /// added and changed, and keeps up. Icons it had before us are passed on as they come.
+    #[test]
+    fn explorer_gets_icons_only_for_notifications() {
+        let mut c = Ctx {
+            icons: Default::default(),
+            bar: 0,
+            msg: 0,
+            echo: false,
+            serial: 0,
+            later: vec![],
+            held: vec![],
+            guard: 0,
+        };
+        let kinds = |c: &mut Ctx| std::mem::take(&mut c.later).iter().map(|(_, b)| u32_at(b, 4)).collect::<Vec<_>>();
+        route(&mut c, 1, message(0, 0x10, 1, NIF_MESSAGE, ""));
+        route(&mut c, 1, message(4, 0x10, 1, 0, ""));
+        route(&mut c, 1, message(1, 0x10, 1, NIF_TIP, "a"));
+        assert!(kinds(&mut c).is_empty(), "nothing reaches Explorer");
+        route(&mut c, 1, message(1, 0x10, 1, NIF_INFO, "hello"));
+        assert_eq!(kinds(&mut c), [0, 4, 1, 1], "add, version, change, notification");
+        route(&mut c, 1, message(1, 0x10, 1, NIF_TIP, "b"));
+        route(&mut c, 1, message(2, 0x10, 1, 0, ""));
+        assert_eq!(kinds(&mut c), [1, 2], "then it keeps up");
+        // Never shown in Explorer: deleted without telling it.
+        route(&mut c, 1, message(0, 0x20, 1, NIF_MESSAGE, ""));
+        route(&mut c, 1, message(2, 0x20, 1, 0, ""));
+        assert!(kinds(&mut c).is_empty());
+        // Added before we started: Explorer has it.
+        route(&mut c, 1, message(1, 0x30, 1, NIF_TIP, "x"));
+        assert_eq!(kinds(&mut c), [1]);
+        assert!(c.held.is_empty());
     }
 
     /// White icons are inked on a light bar; coloured ones, and coloured parts, are left alone.
