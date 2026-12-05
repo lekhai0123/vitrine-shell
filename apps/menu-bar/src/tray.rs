@@ -279,6 +279,16 @@ fn run(icons: Icons, bar: isize, msg: u32) {
 
 /// Keeps our window ahead of Explorer's in z-order, which decides what FindWindow finds first; mirrors its
 /// position for programs that look where the taskbar is.
+/// After Explorer handled something we passed on: ahead again now, and once more a moment later in case it moves
+/// its taskbar afterwards.
+fn after_explorer(h: HWND) {
+    raise(h);
+    // SAFETY: own window.
+    unsafe {
+        let _ = SetTimer(Some(h), T_RAISE_AGAIN, 50, None);
+    }
+}
+
 fn raise(h: HWND) {
     // SAFETY: own window; plain queries.
     unsafe {
@@ -446,6 +456,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let mut r = 0usize;
             if let Some(t) = real {
                 let _ = SendMessageTimeoutW(t, m, w, l, SMTO_ABORTIFHUNG, 3000, Some(&mut r));
+                // Explorer brings its taskbar ahead of ours when it changes its icons, and a program's next call
+                // (Tailscale deletes, then adds at once) would go there: get ahead again before answering.
+                after_explorer(h);
             }
             // An icon added again after our broadcast already exists there; for the program it worked.
             return LRESULT(if c.dwData == NOTIFY { ok as isize } else { r as isize });
@@ -457,6 +470,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         {
             let mut r = 0usize;
             let _ = SendMessageTimeoutW(t, m, w, l, SMTO_ABORTIFHUNG, 3000, Some(&mut r));
+            after_explorer(h);
             return LRESULT(r as isize);
         }
         DefWindowProcW(h, m, w, l)
