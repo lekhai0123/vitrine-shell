@@ -36,6 +36,8 @@ const WM_BG: u32 = WM_APP + 1;
 const WM_SYS: u32 = WM_APP + 2;
 const WM_BAR: u32 = WM_APP + 3;
 const WM_FG: u32 = WM_APP + 4;
+/// The foreground window moved or changed size (it may have gone fullscreen).
+const WM_FG_MOVED: u32 = WM_APP + 6;
 /// The icons of other programs changed.
 const WM_TRAY_ICONS: u32 = WM_APP + 5;
 /// Room per icon, logical.
@@ -93,6 +95,10 @@ pub struct Bar {
     spare: Vec<tray::Icon>,
     /// The name of the notification icon the pointer rests on.
     tip: Option<ui::menu::Tip>,
+    /// A window covers the whole screen (a video, a game, a presentation): the bar is out of sight.
+    fullscreen: bool,
+    /// Watches the foreground window's moves, to notice it going fullscreen without a change of focus.
+    fg_hook: Option<HWINEVENTHOOK>,
 }
 
 thread_local!(static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) });
@@ -110,6 +116,15 @@ fn params(l: &Look) -> GlassParams {
 /// The bar's palette: almost opaque.
 fn milky(p: Palette) -> Palette {
     Palette { flat_strength: 0.985, ..p }
+}
+
+unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, h: HWND, o: i32, _: i32, _: u32, _: u32) {
+    // SAFETY: own window; read-only query.
+    unsafe {
+        if o == OBJID_WINDOW.0 && GetForegroundWindow() == h {
+            let _ = PostMessageW(Some(HWND(RAW.with_borrow(|r| *r) as _)), WM_FG_MOVED, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 unsafe extern "system" fn on_fg(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
@@ -201,6 +216,10 @@ impl Bar {
                 self.panel.resize(w, h)?;
             }
             self.panel.set_rect([0.0, 0.0, w as f32, h as f32], 0.0);
+            if self.fullscreen {
+                // Stays out of sight; placed again when the fullscreen window goes.
+                return Ok(());
+            }
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE)?;
         }
         self.panel.moved()
@@ -241,6 +260,75 @@ impl Bar {
         if !n.is_empty() && n != self.app {
             self.app = n;
             self.dirty();
+        }
+        self.watch(h);
+        self.check_fullscreen();
+    }
+
+    /// Follows moves of the foreground window only: a video goes fullscreen without a change of focus.
+    fn watch(&mut self, h: HWND) {
+        // SAFETY: hooks owned by this thread; out of context.
+        unsafe {
+            if let Some(k) = self.fg_hook.take() {
+                let _ = UnhookWinEvent(k);
+            }
+            let mut pid = 0;
+            let tid = GetWindowThreadProcessId(h, Some(&mut pid));
+            if tid == 0 || pid == std::process::id() {
+                return;
+            }
+            let k = SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(on_moved),
+                pid,
+                tid,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            self.fg_hook = (!k.is_invalid()).then_some(k);
+        }
+    }
+
+    /// Out of sight while the foreground window covers the bar's screen, as the taskbar does; Explorer's own
+    /// notice of fullscreen windows does not reach a bar while the Windows taskbar is hidden.
+    fn check_fullscreen(&mut self) {
+        // SAFETY: read-only queries.
+        let full = unsafe {
+            let f = GetForegroundWindow();
+            let mut r = RECT::default();
+            let _ = GetWindowRect(f, &mut r);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+            let m = mi.rcMonitor;
+            let mut b = [0u16; 64];
+            let n = GetClassNameW(f, &mut b);
+            let c = platform_windows::from_wide(&b[..n.max(0) as usize]);
+            let shell = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "VitrineDock" | "")
+                || c.starts_with("VitrineMenuBar");
+            // A maximised window with a title bar is not fullscreen, even where it reaches the top.
+            let zoomed = IsZoomed(f).as_bool() && GetWindowLongW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+            !f.0.is_null()
+                && !shell
+                && !zoomed
+                && r.left <= m.left
+                && r.top <= m.top
+                && r.right >= m.right
+                && r.bottom >= m.bottom
+        };
+        if full == self.fullscreen {
+            return;
+        }
+        self.fullscreen = full;
+        if full {
+            self.pop = None;
+            self.hide_tip();
+            self.panel.park();
+        } else {
+            let _ = self.place();
+            self.panel.resume(std::time::Duration::from_millis(150));
+            self.paint();
+            self.panel.reveal();
         }
     }
 
@@ -759,6 +847,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_FG => {
             with(|b| b.foreground(HWND(l.0 as _)));
         }
+        WM_FG_MOVED => {
+            with(Bar::check_fullscreen);
+        }
         WM_TIMER => {
             with(|b| {
                 if w.0 == T_TIP {
@@ -1012,6 +1103,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             shown: vec![],
             spare: vec![],
             tip: None,
+            fullscreen: false,
+            fg_hook: None,
         }));
         with(|b| {
             let _ = b.place();

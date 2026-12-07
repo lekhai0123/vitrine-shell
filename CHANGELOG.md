@@ -17,6 +17,9 @@ follow [Semantic Versioning](https://semver.org/).
 - First report from Windows 11: 25H2 (build 26200), 4K at 200% scaling (in #5).
 
 ### Fixed
+- Menu bar: fullscreen videos, games and presentations were covered at the top. The bar now goes out of sight while
+  the window in front covers the screen, including one that goes fullscreen without a change of focus, as the dock
+  does; Explorer's own notice of fullscreen windows does not reach it while the Windows taskbar is hidden.
 - Menu bar: right-clicking some notification icons showed no menu. Programs that ask where their icon is
   (`Shell_NotifyIconGetRect`) to place a menu got an error while the Windows taskbar was hidden; the menu bar now
   answers with the icon's place in the bar.
