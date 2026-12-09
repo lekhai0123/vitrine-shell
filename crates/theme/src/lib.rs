@@ -230,8 +230,8 @@ pub struct Appearance {
     pub dock_bounce: bool,
     /// Keep maximised windows off a dock that never hides.
     pub dock_reserve: bool,
-    /// The dock's icons cannot be moved, added or removed (by dragging, dropping or its menu).
-    pub dock_locked: bool,
+    /// The hiding to go back to when the dock is unlocked (locked = never hides).
+    pub dock_unlocked_hide: Hide,
     /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
@@ -281,7 +281,7 @@ impl Default for Appearance {
             dock_trash: true,
             dock_bounce: true,
             dock_reserve: false,
-            dock_locked: false,
+            dock_unlocked_hide: Hide::Smart,
             // Live glass by default; the fixed look ("Visible when sharing" in the Vitrine menu, or Settings) is for screen sharing.
             in_screenshots: false,
             replace_taskbar: false,
@@ -309,6 +309,22 @@ impl GlassParams {
 }
 
 impl Appearance {
+    /// Locked: the dock stays in sight and never hides.
+    pub fn dock_locked(&self) -> bool {
+        self.dock_hide == Hide::Never
+    }
+    /// Locks the dock, or unlocks it back to the hiding it had.
+    pub fn lock_dock(&mut self, on: bool) {
+        if on == self.dock_locked() {
+            return;
+        }
+        if on {
+            self.dock_unlocked_hide = self.dock_hide;
+            self.dock_hide = Hide::Never;
+        } else {
+            self.dock_hide = if self.dock_unlocked_hide == Hide::Never { Hide::Smart } else { self.dock_unlocked_hide };
+        }
+    }
     /// Brings hand-edited or damaged values into range.
     pub fn sanitized(mut self) -> Self {
         let fix = |v: &mut f32, lo: f32, hi: f32, d: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
@@ -471,6 +487,18 @@ mod tests {
         assert_eq!(d.params(Role::Icons).legibility, 0.0);
         assert!(d.params(Role::Icons).tint < 0.2, "default glass must be clear");
         assert_eq!(Appearance { preset: Preset::NoEffects, ..d }.params(Role::Text).backend, Backend::Flat);
+    }
+    #[test]
+    fn locking_the_dock_remembers_its_hiding() {
+        let mut a = Appearance { dock_hide: Hide::Always, ..Appearance::default() };
+        a.lock_dock(true);
+        assert!(a.dock_locked() && a.dock_hide == Hide::Never);
+        a.lock_dock(false);
+        assert_eq!(a.dock_hide, Hide::Always);
+        // Never hiding to begin with: unlocking gives the usual hiding.
+        let mut b = Appearance { dock_hide: Hide::Never, dock_unlocked_hide: Hide::Never, ..Appearance::default() };
+        b.lock_dock(false);
+        assert_eq!(b.dock_hide, Hide::Smart);
     }
     #[test]
     fn appearing_in_screenshots_keeps_the_colours() {

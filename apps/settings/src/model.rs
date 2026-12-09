@@ -415,13 +415,6 @@ pub fn pages() -> Vec<Page> {
                             |a| a.dock_bounce as u8 as f32,
                             |a, v| a.dock_bounce = v > 0.5,
                         ),
-                        row(
-                            "Lock Dock",
-                            "Icons cannot be moved, added or removed",
-                            Kind::Toggle,
-                            |a| a.dock_locked as u8 as f32,
-                            |a, v| a.dock_locked = v > 0.5,
-                        ),
                     ],
                 ),
                 group(
@@ -433,6 +426,13 @@ pub fn pages() -> Vec<Page> {
                             Kind::Segments(&["Bottom", "Left", "Right"]),
                             |a| a.dock_edge as usize as f32,
                             |a, v| a.dock_edge = [Edge::Bottom, Edge::Left, Edge::Right][(v as usize).min(2)],
+                        ),
+                        row(
+                            "Lock Dock",
+                            "Always in sight, it never hides",
+                            Kind::Toggle,
+                            |a| a.dock_locked() as u8 as f32,
+                            |a, v| a.lock_dock(v > 0.5),
                         ),
                         row(
                             "Auto-hide",

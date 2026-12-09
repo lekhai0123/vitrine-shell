@@ -280,7 +280,7 @@
     ("Growth of the icon under the pointer", "Mức phóng to dưới con trỏ"),
     ("Bounce while opening", "Nảy khi đang mở"),
     ("Lock Dock", "Khoá Dock"),
-    ("Icons cannot be moved, added or removed", "Không thể di chuyển, thêm hay bỏ biểu tượng"),
+    ("Always in sight, it never hides", "Luôn hiện, không bao giờ tự ẩn"),
     ("Contents", "Nội dung"),
     ("Running apps", "Ứng dụng đang chạy"),
     ("Show apps that are open but not pinned", "Hiện ứng dụng đang mở nhưng chưa ghim"),
