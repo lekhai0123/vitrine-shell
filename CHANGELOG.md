@@ -11,6 +11,8 @@ follow [Semantic Versioning](https://semver.org/).
   capture tool sees.
 
 ### Added
+- Dock: *Lock Dock*, in the dock's right-click menu and in *Settings › Dock*: icons can no longer be moved, dragged
+  off, added by dropping a file, or removed from the menu. Opening files on an app still works.
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
   languages Vitrine knows, so adding one takes fewer changes. Thanks
   [@vadzimshpak](https://github.com/vadzimshpak) ([#5](https://github.com/lekhai0123/vitrine-shell/pull/5)).

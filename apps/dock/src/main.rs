@@ -984,6 +984,7 @@ impl Dock {
             && self.dragging.is_none()
             && ((px - x).abs() > 6 || (py - y).abs() > 6)
             && self.stored(i).is_some()
+            && !self.look.ap.dock_locked
         {
             self.dragging = Some(i);
         }
@@ -1170,7 +1171,10 @@ impl Dock {
             exe: &i.id.exe,
             aumid: &i.id.aumid,
         });
-        drop::plan(files, over)
+        match drop::plan(files, over) {
+            drop::Plan::Pin if self.look.ap.dock_locked => drop::Plan::None,
+            p => p,
+        }
     }
 
     /// Looks at the Recycle Bin off the UI thread; the answer arrives as WM_TRASH.
@@ -1271,9 +1275,11 @@ fn menu(h: HWND, i: Option<usize>) {
     const EMPTY: usize = 8;
     const REVEAL: usize = 9;
     const TASKBAR: usize = 7;
+    const LOCK: usize = 10;
     const FIRST: usize = 100;
     let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
     let replaced = with(|d| d.replaced).unwrap_or(false);
+    let locked = with(|d| d.look.ap.dock_locked).unwrap_or(false);
     with(|d| d.menu_open = true);
     // Released on every way out, the early ones included.
     struct Held;
@@ -1309,7 +1315,7 @@ fn menu(h: HWND, i: Option<usize>) {
                 add(REVEAL, t("Show in folder"));
             }
             add(NEW, if it.windows.is_empty() { t("Open") } else { t("New window") });
-            let keep = !(it.target == track::TRASH);
+            let keep = !(it.target == track::TRASH) && !locked;
             if keep {
                 add(PIN, if it.pinned || it.tail { t("Remove from Dock") } else { t("Keep in Dock") });
             }
@@ -1324,6 +1330,11 @@ fn menu(h: HWND, i: Option<usize>) {
         if !ui::appearance::safe_mode() {
             add(TASKBAR, if replaced { t("Show Windows taskbar") } else { t("Hide Windows taskbar") });
         }
+        {
+            let w = wide(t("Lock Dock"));
+            let f = if locked { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(m, f, LOCK, PCWSTR(w.as_ptr()));
+        }
         add(SETTINGS, t("Appearance settings…"));
         add(QUIT, t("Quit Dock"));
         let mut p = POINT::default();
@@ -1336,6 +1347,9 @@ fn menu(h: HWND, i: Option<usize>) {
     drop(held);
     match (id, it, i) {
         (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
+        (LOCK, ..) => {
+            let _ = ui::appearance::update(|a| a.dock_locked = !locked);
+        }
         (TASKBAR, ..) => {
             let _ = ui::appearance::update(|a| a.replace_taskbar = !replaced);
         }

@@ -415,6 +415,13 @@ pub fn pages() -> Vec<Page> {
                             |a| a.dock_bounce as u8 as f32,
                             |a, v| a.dock_bounce = v > 0.5,
                         ),
+                        row(
+                            "Lock Dock",
+                            "Icons cannot be moved, added or removed",
+                            Kind::Toggle,
+                            |a| a.dock_locked as u8 as f32,
+                            |a, v| a.dock_locked = v > 0.5,
+                        ),
                     ],
                 ),
                 group(

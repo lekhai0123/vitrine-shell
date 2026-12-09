@@ -291,6 +291,8 @@ pub(crate) const RU: &[(&str, &str)] = &[
     ("Magnification", "Увеличение"),
     ("Growth of the icon under the pointer", "Увеличение значка под указателем"),
     ("Bounce while opening", "Подпрыгивание при запуске"),
+    ("Lock Dock", "Заблокировать Dock"),
+    ("Icons cannot be moved, added or removed", "Значки нельзя перемещать, добавлять или удалять"),
     ("Contents", "Содержимое"),
     ("Running apps", "Запущенные приложения"),
     ("Show apps that are open but not pinned", "Показывать запущенные незакреплённые приложения"),

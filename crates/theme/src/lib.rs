@@ -230,6 +230,8 @@ pub struct Appearance {
     pub dock_bounce: bool,
     /// Keep maximised windows off a dock that never hides.
     pub dock_reserve: bool,
+    /// The dock's icons cannot be moved, added or removed (by dragging, dropping or its menu).
+    pub dock_locked: bool,
     /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
@@ -279,6 +281,7 @@ impl Default for Appearance {
             dock_trash: true,
             dock_bounce: true,
             dock_reserve: false,
+            dock_locked: false,
             // Live glass by default; the fixed look ("Visible when sharing" in the Vitrine menu, or Settings) is for screen sharing.
             in_screenshots: false,
             replace_taskbar: false,
