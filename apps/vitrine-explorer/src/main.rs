@@ -99,6 +99,8 @@ pub struct Win {
     asked: String,
     /// Text being selected with the mouse in a field.
     selecting: bool,
+    /// When a double click selected a word in a field: a click soon after selects all of it (a triple click).
+    word_click: Option<std::time::Instant>,
     /// Item clicked once more after it was selected: renamed unless a double click follows.
     slow: Option<usize>,
     hwnd: HWND,
@@ -1040,13 +1042,18 @@ impl Win {
                 self.commit();
                 return true;
             }
+            // Ctrl moves and selects by words, as in Windows edit fields.
+            VK_LEFT if ctrl => self.edit.word_left_move(shift),
+            VK_RIGHT if ctrl => self.edit.word_right_move(shift),
             VK_LEFT => self.edit.left(shift),
             VK_RIGHT => self.edit.right(shift),
             VK_HOME => self.edit.home(shift),
             VK_END => self.edit.end(shift),
             VK_BACK => self.edit.backspace(ctrl),
+            VK_DELETE if ctrl => self.edit.delete_word(),
             VK_DELETE => self.edit.delete(),
             VK_A if ctrl => self.edit.select_all(),
+            VK_Z if ctrl => self.edit.undo(),
             VK_V if ctrl => {
                 if let Some(t) = ui::clip::paste(self.hwnd) {
                     self.edit.insert(&t);
@@ -1233,6 +1240,20 @@ impl Win {
             self.rearrange();
         }
     }
+    /// Right click on the address: copy it, or edit it.
+    fn address_menu(&mut self, x: i32, y: i32) {
+        let mut p = POINT { x, y };
+        // SAFETY: own window.
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut p);
+        }
+        let entries = vec![ui::menu::item(1, tr("Copy address")), ui::menu::item(2, tr("Edit address"))];
+        match ui::menu::popup(self.hwnd, p, entries) {
+            Some(1) if self.real() => ui::clip::copy(self.hwnd, &self.tab().path.to_string_lossy()),
+            Some(2) => self.start_address(),
+            _ => {}
+        }
+    }
     fn start_address(&mut self) {
         let p = if self.real() { self.tab().path.to_string_lossy().into_owned() } else { String::new() };
         self.start_field(Field::Address, &p, p.len());
@@ -1275,6 +1296,16 @@ impl Win {
             && matches!(hot, Hot::Field)
             && let Some(at) = self.ui.caret_at(&self.edit, x)
         {
+            // A third click, soon after a double click: all of it.
+            // SAFETY: plain query.
+            let triple = self
+                .word_click
+                .take()
+                .is_some_and(|t| t.elapsed().as_millis() <= unsafe { GetDoubleClickTime() } as u128);
+            if triple {
+                self.edit.select_all();
+                return self.dirty();
+            }
             // In the field: the caret goes where clicked, Shift extends, dragging selects.
             self.edit.caret = at;
             if !shift {
@@ -1356,6 +1387,7 @@ impl Win {
                 self.preview = !self.preview;
                 self.reveal();
             }
+            Hot::Crumb(_) | Hot::Address if right => self.address_menu(x, y),
             Hot::Crumb(p) => self.navigate(&p),
             Hot::Address => self.start_address(),
             Hot::Filter => self.start_field(Field::Filter, "", 0),
@@ -1890,6 +1922,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     s.press = None;
                     s.open_pos(i)
                 }
+                // In a field: the word under the pointer, as in Windows edit fields.
+                Hot::Field if s.field != Field::None => {
+                    if let Some(at) = s.ui.caret_at(&s.edit, x) {
+                        s.edit.select_word(at);
+                        s.word_click = Some(std::time::Instant::now());
+                        s.selecting = false;
+                        s.dirty();
+                    }
+                }
                 _ => s.press(x, y, false),
             });
         }
@@ -2131,6 +2172,7 @@ fn create(path: &Path) -> std::result::Result<HWND, Box<dyn std::error::Error>> 
             band: None,
             quick: false,
             selecting: false,
+            word_click: None,
             everywhere: false,
             asked: String::new(),
             slow: None,

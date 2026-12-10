@@ -420,4 +420,6 @@ pub(crate) const RU: &[(&str, &str)] = &[
     ("Integrated", "Встроенная"),
     ("Fixed bar", "Закреплённая панель"),
     ("Only with the bar at the top", "Только когда панель сверху"),
+    ("Copy address", "Копировать адрес"),
+    ("Edit address", "Изменить адрес"),
 ];

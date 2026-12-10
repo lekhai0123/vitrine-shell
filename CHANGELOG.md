@@ -11,6 +11,11 @@ follow [Semantic Versioning](https://semver.org/).
   capture tool sees.
 
 ### Added
+- Files: an address bar at the top, as in Explorer: each folder of the path is a button, a click anywhere else in it
+  edits the path (all of it selected), a right click copies or edits it. The path left the status bar.
+- Text fields (renaming, the address, filters, Launchpad and Search): Ctrl+Left/Right move by words and Ctrl+Shift
+  selects by words, Ctrl+Delete deletes the next word, Ctrl+Z undoes, a double click selects the word and a third click
+  all of it. Words end where letters, punctuation and spaces meet, as in Windows.
 - Dock: a *fixed* style, in *Settings › Dock › Style* and the dock's menu (*Fixed bar*): a glass bar along the whole
   bottom edge with the icons in the middle, like the Windows taskbar. It is always in sight and keeps its space, so
   maximised windows and web pages end above it; icons still grow under the pointer. Only the wallpaper is ever

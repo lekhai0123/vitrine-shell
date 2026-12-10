@@ -7,6 +7,27 @@ pub struct Edit {
     pub anchor: usize,
     /// Range of the uncommitted IME composition, part of `text` so it is searched while typing.
     pre: Option<(usize, usize)>,
+    /// Earlier states for Ctrl+Z: (text, caret, anchor).
+    undo: Vec<(String, usize, usize)>,
+}
+
+/// What a word is made of, as in Windows edit fields: letters and digits (and _), punctuation, or spaces. A word
+/// ends where the kind changes, so "Báo_cáo-2024.docx" is "Báo_cáo", "-", "2024", ".", "docx".
+#[derive(PartialEq, Clone, Copy)]
+enum Class {
+    Space,
+    Word,
+    Mark,
+}
+
+fn class(c: char) -> Class {
+    if c.is_whitespace() {
+        Class::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Mark
+    }
 }
 
 impl Edit {
@@ -23,6 +44,10 @@ impl Edit {
         // Generous but bounded: pasted megabytes must not reach the search backends.
         if self.text.len() - (b - a) + clean.len() > 1000 {
             return;
+        }
+        // One undo step per run of typing: a new step where a word starts or a selection is replaced.
+        if self.pre.is_none() && (a != b || clean.chars().any(|c| class(c) != Class::Word) || self.undo.is_empty()) {
+            self.remember();
         }
         self.text.replace_range(a..b, &clean);
         self.caret = a + clean.len();
@@ -55,11 +80,86 @@ impl Edit {
     fn next(&self, at: usize) -> usize {
         self.text[at..].chars().next().map_or(at, |c| at + c.len_utf8())
     }
+    fn class_at(&self, at: usize) -> Option<Class> {
+        self.text[at..].chars().next().map(class)
+    }
+    /// Start of the word before `at`, spaces before it skipped (Ctrl+Left).
+    fn word_left_of(&self, mut at: usize) -> usize {
+        while at > 0 && self.class_at(self.prev(at)) == Some(Class::Space) {
+            at = self.prev(at);
+        }
+        let Some(k) = (at > 0).then(|| self.class_at(self.prev(at))).flatten() else { return at };
+        while at > 0 && self.class_at(self.prev(at)) == Some(k) {
+            at = self.prev(at);
+        }
+        at
+    }
+    /// Start of the next word after `at`, the spaces after this one skipped (Ctrl+Right).
+    fn word_right_of(&self, mut at: usize) -> usize {
+        if let Some(k) = self.class_at(at).filter(|k| *k != Class::Space) {
+            while self.class_at(at) == Some(k) {
+                at = self.next(at);
+            }
+        }
+        while self.class_at(at) == Some(Class::Space) {
+            at = self.next(at);
+        }
+        at
+    }
     fn word_left(&self) -> usize {
-        let t = self.text[..self.caret].trim_end();
-        t.rfind(char::is_whitespace).map_or(0, |i| self.next(i))
+        self.word_left_of(self.caret)
+    }
+    /// Selects the word at `at` (a double click): its letters, a run of punctuation, or a run of spaces.
+    pub fn select_word(&mut self, at: usize) {
+        let at = at.min(self.text.len());
+        // At the end of the text, the word before it.
+        let probe = if at == self.text.len() && at > 0 { self.prev(at) } else { at };
+        let Some(k) = self.class_at(probe) else { return };
+        let (mut a, mut b) = (probe, probe);
+        while a > 0 && self.class_at(self.prev(a)) == Some(k) {
+            a = self.prev(a);
+        }
+        while self.class_at(b) == Some(k) {
+            b = self.next(b);
+        }
+        (self.anchor, self.caret) = (a, b);
+    }
+    pub fn word_left_move(&mut self, extend: bool) {
+        let to = self.word_left();
+        self.go(to, extend);
+    }
+    pub fn word_right_move(&mut self, extend: bool) {
+        let to = self.word_right_of(self.caret);
+        self.go(to, extend);
+    }
+    /// Ctrl+Delete: the rest of this word and the spaces after it.
+    pub fn delete_word(&mut self) {
+        let (a, b) = self.selection();
+        if a == b { self.remove(a, self.word_right_of(a)) } else { self.remove(a, b) }
+    }
+    fn remember(&mut self) {
+        if self.undo.last().is_some_and(|u| u.0 == self.text) {
+            return;
+        }
+        self.undo.push((self.text.clone(), self.caret, self.anchor));
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+    }
+    /// Ctrl+Z: back to before the last change.
+    pub fn undo(&mut self) {
+        self.pre = None;
+        while let Some((t, c, a)) = self.undo.pop() {
+            if t != self.text {
+                (self.text, self.caret, self.anchor) = (t, c, a);
+                return;
+            }
+        }
     }
     fn remove(&mut self, a: usize, b: usize) {
+        if a < b && self.pre.is_none() {
+            self.remember();
+        }
         self.pre = None;
         self.text.replace_range(a..b, "");
         self.caret = a;
@@ -184,6 +284,57 @@ mod tests {
         assert_eq!(e.text, "  y");
         e.insert(&"z".repeat(5000));
         assert!(e.text.len() < 100);
+    }
+    /// As in Windows edit fields: words end where letters, punctuation and spaces meet.
+    #[test]
+    fn words_move_select_and_delete() {
+        let mut e = Edit::default();
+        e.insert("Báo cáo-2024.docx");
+        e.word_left_move(false);
+        assert_eq!(&e.text[e.caret..], "docx");
+        e.word_left_move(true);
+        e.word_left_move(true);
+        assert_eq!(e.selected(), "2024.");
+        e.home(false);
+        e.word_right_move(false);
+        assert_eq!(&e.text[e.caret..], "cáo-2024.docx");
+        e.word_right_move(true);
+        assert_eq!(e.selected(), "cáo");
+        // A double click on "2024" selects it, on the dot the dot, past the end the last word.
+        e.select_word(e.text.find("2024").unwrap() + 1);
+        assert_eq!(e.selected(), "2024");
+        e.select_word(e.text.find('.').unwrap());
+        assert_eq!(e.selected(), ".");
+        e.select_word(e.text.len());
+        assert_eq!(e.selected(), "docx");
+        // Underscores belong to words, as in file names.
+        let mut f = Edit::default();
+        f.insert("bao_cao final");
+        f.select_word(2);
+        assert_eq!(f.selected(), "bao_cao");
+        f.home(false);
+        f.delete_word();
+        assert_eq!(f.text, "final");
+    }
+    #[test]
+    fn undo_steps() {
+        let mut e = Edit::default();
+        e.insert("hello");
+        e.insert(" ");
+        e.insert("world");
+        e.undo();
+        assert_eq!(e.text, "hello");
+        e.select_all();
+        e.insert("x");
+        e.backspace(false);
+        e.undo();
+        assert_eq!(e.text, "x");
+        e.undo();
+        assert_eq!(e.text, "hello");
+        e.undo();
+        assert_eq!(e.text, "");
+        e.undo();
+        assert_eq!(e.text, "");
     }
     #[test]
     fn surrogates() {

@@ -405,4 +405,6 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Integrated", "Tích hợp"),
     ("Fixed bar", "Thanh cố định"),
     ("Only with the bar at the top", "Chỉ khi thanh ở trên cùng"),
+    ("Copy address", "Sao chép địa chỉ"),
+    ("Edit address", "Sửa địa chỉ"),
 ];

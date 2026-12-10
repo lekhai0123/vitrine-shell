@@ -457,7 +457,7 @@ impl Ui {
         if y > h - STATUS {
             return match self.crumbs.iter().find(|c| x >= c.0 && x < c.1) {
                 Some(c) => Hot::Crumb(c.2.clone()),
-                None => Hot::Address,
+                None => Hot::None,
             };
         }
         if let Some(sp) = self.split {
@@ -979,8 +979,56 @@ fn toolbar(
         win.ui.field_at.set(Some((r, 1600)));
         ui::field(c, 1600, &win.edit, r, ink.fg, ink.accent)?;
     } else {
-        let title = t.title();
-        c.label(1601, Font::Heading, &title, rect(tx, 0.0, room, BAR), ink.fg)?;
+        // The address, as in Explorer: each folder of the path a button; anywhere else in it edits the path.
+        let box_r = rect(tx - 4.0, cy, room, 32.0);
+        hits.push((box_r, Hot::Address));
+        c.rrect(box_r, 10.0, ink.control, 1.0)?;
+        if *hot == Hot::Address {
+            c.rrect(box_r, 10.0, ink.fg, 0.04)?;
+        }
+        let mut parts = vec![(tr("Overview").to_string(), PathBuf::from(places::OVERVIEW))];
+        if places::is_search(&t.path) {
+            parts.push((t.title(), t.path.clone()));
+        } else if !places::is_overview(&t.path) {
+            parts.extend(file_system::crumbs(&t.path));
+        }
+        let mut widths = vec![];
+        for (i, p) in parts.iter().enumerate() {
+            widths.push(c.measure(1800 + i as u64, Font::Body, &p.0)?.min(220.0));
+        }
+        // Long paths drop leading folders behind "…"; the folder itself always stays.
+        let fits = |from: usize| widths[from..].iter().map(|w| w + 26.0).sum::<f32>() + 40.0 <= room;
+        let mut skip = 0;
+        while skip + 1 < parts.len() && !fits(skip) {
+            skip += 1;
+        }
+        let mut x = tx + 8.0;
+        if skip > 0 {
+            c.label(1798, Font::Body, "…", rect(x, cy, 16.0, 32.0), ink.dim)?;
+            c.label(1799, Font::Body, "›", rect(x + 16.0, cy, 12.0, 32.0), ink.dim)?;
+            x += 30.0;
+        }
+        for (i, p) in parts.iter().enumerate().skip(skip) {
+            let w = widths[i];
+            let seg = rect(x - 6.0, cy + 3.0, w + 12.0, 26.0);
+            let id = Hot::Crumb(p.1.clone());
+            if *hot == id {
+                c.rrect(seg, 7.0, ink.fg, 0.08)?;
+            }
+            let last = i + 1 == parts.len();
+            c.label(
+                1840 + i as u64,
+                Font::Body,
+                &p.0,
+                rect(x, cy, w + 2.0, 32.0),
+                if last { ink.fg } else { ink.dim },
+            )?;
+            hits.push((seg, id));
+            if !last {
+                c.label(1880 + i as u64, Font::Body, "›", rect(x + w + 8.0, cy, 12.0, 32.0), ink.dim)?;
+            }
+            x += w + 26.0;
+        }
     }
     c.label(1700, Font::Icon, "\u{E721}", rect(filter + 12.0, cy, 24.0, 32.0), ink.dim)?;
     let fi = rect(filter + 36.0, cy + 2.0, 112.0, 28.0);
@@ -1496,47 +1544,8 @@ fn status(
     };
     let mw = c.measure(1950, Font::Small, &msg)?;
     c.label(1951, Font::Small, &msg, rect(lw - 18.0 - mw, sy, mw + 6.0, STATUS), ink.dim)?;
-    if overview {
-        return Ok(());
-    }
-    let mut parts = vec![(tr("Overview").to_string(), PathBuf::from(places::OVERVIEW))];
-    if !places::is_search(&t.path) {
-        parts.extend(file_system::crumbs(&t.path));
-    }
-    let mut widths = vec![];
-    for (i, p) in parts.iter().enumerate() {
-        widths.push(c.measure(1610 + i as u64, Font::Small, &p.0)?.min(160.0));
-    }
-    // Long paths drop leading segments; the folder itself always stays.
-    let room = lw - side - mw - 60.0;
-    let mut skip = 0;
-    while skip + 1 < parts.len() && widths[skip..].iter().map(|w| w + 42.0).sum::<f32>() > room {
-        skip += 1;
-    }
-    let mut x = side + 20.0;
-    for (i, p) in parts.iter().enumerate().skip(skip) {
-        let w = widths[i];
-        if *hot == Hot::Crumb(p.1.clone()) {
-            c.rrect(rect(x - 6.0, sy + 4.0, w + 32.0, STATUS - 8.0), 7.0, ink.fg, 0.07)?;
-        }
-        let k = match i {
-            0 => Kind::Overview,
-            1 => Kind::Drive,
-            _ => icons::kind(&p.1),
-        };
-        if i < 2 {
-            c.glyph(1660 + i as u64, rect(x, sy + 8.0, 15.0, 15.0), 0.95, k.glyph(), ink.dim, 1.0)?;
-        } else {
-            icons::folder(c, 1660 + i as u64, rect(x, sy + 8.0, 16.0, 13.0), k, false)?;
-        }
-        let col = if i + 1 == parts.len() { ink.fg } else { ink.dim };
-        c.label(1630 + i as u64, Font::Small, &p.0, rect(x + 21.0, sy, 160.0, STATUS), col)?;
-        if i + 1 < parts.len() {
-            c.label(1690 + i as u64 * 400, Font::Small, "›", rect(x + w + 28.0, sy, 12.0, STATUS), ink.dim)?;
-        }
-        crumbs.push((x - 6.0, x + w + 28.0, p.1.clone()));
-        x += w + 42.0;
-    }
+    // The path is in the address bar at the top.
+    let _ = (hot, side, overview, crumbs);
     Ok(())
 }
 
