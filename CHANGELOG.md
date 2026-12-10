@@ -11,6 +11,9 @@ follow [Semantic Versioning](https://semver.org/).
   capture tool sees.
 
 ### Added
+- Dock: a *fixed* style, in *Settings › Dock › Style* and the dock's menu (*Fixed bar*): a glass bar along the whole
+  bottom edge with the icons in the middle, like the Windows taskbar. It is always in sight and keeps its space, so
+  maximised windows and web pages end above it; icons still grow under the pointer.
 - Dock: *Lock Dock*, in the dock's right-click menu and in *Settings › Dock*, keeps the dock in sight (it never
   hides); unlocking brings back the hiding it had before.
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
@@ -19,6 +22,8 @@ follow [Semantic Versioning](https://semver.org/).
 - First report from Windows 11: 25H2 (build 26200), 4K at 200% scaling (in #5).
 
 ### Fixed
+- Dock: with *Reserve screen space* on, quitting the dock kept the space reserved (it registered again instead of
+  leaving); maximised windows now get it back at once.
 - Menu bar: fullscreen videos, games and presentations were covered at the top. The bar now goes out of sight while
   the window in front covers the screen, including one that goes fullscreen without a change of focus, as the dock
   does; Explorer's own notice of fullscreen windows does not reach it while the Windows taskbar is hidden.

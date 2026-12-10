@@ -163,6 +163,24 @@ impl Language {
     };
 }
 
+/// How the dock looks: a floating shelf of icons, or a bar along the whole bottom edge (like the Windows taskbar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockStyle {
+    #[default]
+    Floating,
+    Fixed,
+}
+
+/// Where the menu bar's contents are: a bar along the top, or the bottom corners next to the dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPlace {
+    #[default]
+    Top,
+    Integrated,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
@@ -232,6 +250,8 @@ pub struct Appearance {
     pub dock_reserve: bool,
     /// The hiding to go back to when the dock is unlocked (locked = never hides).
     pub dock_unlocked_hide: Hide,
+    pub dock_style: DockStyle,
+    pub bar_place: BarPlace,
     /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
@@ -282,6 +302,8 @@ impl Default for Appearance {
             dock_bounce: true,
             dock_reserve: false,
             dock_unlocked_hide: Hide::Smart,
+            dock_style: DockStyle::Floating,
+            bar_place: BarPlace::Top,
             // Live glass by default; the fixed look ("Visible when sharing" in the Vitrine menu, or Settings) is for screen sharing.
             in_screenshots: false,
             replace_taskbar: false,
@@ -309,9 +331,17 @@ impl GlassParams {
 }
 
 impl Appearance {
-    /// Locked: the dock stays in sight and never hides.
+    /// Locked: the dock stays in sight and never hides. The fixed bar always is.
     pub fn dock_locked(&self) -> bool {
-        self.dock_hide == Hide::Never
+        self.dock_hide == Hide::Never || self.dock_fixed()
+    }
+    /// The dock is a bar along the whole bottom edge: centred icons, always in sight, screen space kept for it.
+    pub fn dock_fixed(&self) -> bool {
+        self.dock_style == DockStyle::Fixed
+    }
+    /// The menu bar's contents sit in the bottom corners instead of a bar along the top.
+    pub fn bar_integrated(&self) -> bool {
+        self.bar_place == BarPlace::Integrated
     }
     /// Locks the dock, or unlocks it back to the hiding it had.
     pub fn lock_dock(&mut self, on: bool) {

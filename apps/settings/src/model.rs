@@ -1,5 +1,5 @@
 //! Every setting: where it lives, what it says, how it reads and writes. No drawing.
-use theme::{Appearance, ColorMode, Corner, Edge, Hide, Language, Preset};
+use theme::{Appearance, BarPlace, ColorMode, Corner, DockStyle, Edge, Hide, Language, Preset};
 use ui::Rgb;
 use windows::core::{HSTRING, Interface, Result};
 
@@ -288,6 +288,11 @@ fn search_key() -> String {
     k.unwrap_or_else(|| "Alt+Space".into())
 }
 
+/// Rows that do not apply to the fixed bar, which is always at the bottom and always in sight.
+fn fixed_bar(a: &Appearance) -> Option<&'static str> {
+    a.dock_fixed().then_some("The fixed bar is always at the bottom, in sight")
+}
+
 pub fn pages() -> Vec<Page> {
     vec![
         Page {
@@ -421,26 +426,36 @@ pub fn pages() -> Vec<Page> {
                     "Position",
                     vec![
                         row(
+                            "Style",
+                            "Fixed: a bar along the bottom edge, like the Windows taskbar",
+                            Kind::Segments(&["Floating", "Fixed"]),
+                            |a| a.dock_style as usize as f32,
+                            |a, v| a.dock_style = [DockStyle::Floating, DockStyle::Fixed][(v as usize).min(1)],
+                        ),
+                        row(
                             "Screen edge",
                             "",
                             Kind::Segments(&["Bottom", "Left", "Right"]),
                             |a| a.dock_edge as usize as f32,
                             |a, v| a.dock_edge = [Edge::Bottom, Edge::Left, Edge::Right][(v as usize).min(2)],
-                        ),
+                        )
+                        .when(fixed_bar),
                         row(
                             "Lock Dock",
                             "Always in sight, it never hides",
                             Kind::Toggle,
                             |a| a.dock_locked() as u8 as f32,
                             |a, v| a.lock_dock(v > 0.5),
-                        ),
+                        )
+                        .when(fixed_bar),
                         row(
                             "Auto-hide",
                             "Touch the screen edge to bring it back",
                             Kind::Segments(&["Never", "When covered", "Always"]),
                             |a| a.dock_hide as usize as f32,
                             |a, v| a.dock_hide = [Hide::Never, Hide::Smart, Hide::Always][(v as usize).min(2)],
-                        ),
+                        )
+                        .when(fixed_bar),
                         row(
                             "Reserve screen space",
                             "Maximized windows stop above the Dock",
@@ -448,7 +463,13 @@ pub fn pages() -> Vec<Page> {
                             |a| a.dock_reserve as u8 as f32,
                             |a, v| a.dock_reserve = v > 0.5,
                         )
-                        .when(|a| (a.dock_hide != Hide::Never).then_some("Only when it never hides")),
+                        .when(|a| {
+                            if a.dock_fixed() {
+                                Some("The fixed bar always keeps its space")
+                            } else {
+                                (a.dock_hide != Hide::Never).then_some("Only when it never hides")
+                            }
+                        }),
                     ],
                 ),
                 group(
@@ -488,6 +509,16 @@ pub fn pages() -> Vec<Page> {
             color: [0.13, 0.67, 0.52],
             preview: false,
             groups: vec![
+                group(
+                    "Position",
+                    vec![row(
+                        "Place",
+                        "Integrated: in the bottom corners, next to the Dock",
+                        Kind::Segments(&["Top", "Integrated"]),
+                        |a| a.bar_place as usize as f32,
+                        |a, v| a.bar_place = [BarPlace::Top, BarPlace::Integrated][(v as usize).min(1)],
+                    )],
+                ),
                 group(
                     "",
                     vec![

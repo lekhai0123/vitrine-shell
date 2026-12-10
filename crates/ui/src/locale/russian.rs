@@ -406,4 +406,17 @@ pub(crate) const RU: &[(&str, &str)] = &[
     ("Copy", "Копировать"),
     ("Close", "Закрыть"),
     ("Cancel", "Отмена"),
+    ("Style", "Стиль"),
+    (
+        "Fixed: a bar along the bottom edge, like the Windows taskbar",
+        "Закреплённый: панель вдоль нижнего края, как панель задач Windows",
+    ),
+    ("Floating", "Плавающий"),
+    ("The fixed bar is always at the bottom, in sight", "Закреплённая панель всегда внизу и на виду"),
+    ("The fixed bar always keeps its space", "Закреплённая панель всегда резервирует место"),
+    ("Place", "Расположение"),
+    ("Integrated: in the bottom corners, next to the Dock", "Встроенная: в нижних углах, рядом с Dock"),
+    ("Top", "Сверху"),
+    ("Integrated", "Встроенная"),
+    ("Fixed bar", "Закреплённая панель"),
 ];

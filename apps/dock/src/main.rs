@@ -245,7 +245,7 @@ impl uia::Source for Access {
             let k = d.items.iter().position(|i| item_id(i) == id)?;
             let it = &d.items[k];
             let c = d.cells().0[d.cell_of(k)];
-            let r = d.to_rect(c.at, EDGE_GAP + PAD + 2.0, c.size, c.size);
+            let r = d.to_rect(c.at, d.inset(), c.size, c.size);
             let mut p = POINT { x: (r.left * d.scale) as i32, y: (r.top * d.scale) as i32 };
             // SAFETY: own window.
             unsafe {
@@ -340,7 +340,36 @@ impl Dock {
         }
     }
     fn edge(&self) -> Edge {
-        self.look.ap.dock_edge
+        if self.fixed() { Edge::Bottom } else { self.look.ap.dock_edge }
+    }
+    /// The bar along the whole bottom edge, like the Windows taskbar.
+    fn fixed(&self) -> bool {
+        self.look.ap.dock_fixed()
+    }
+    /// Distance between the panel and the screen edge.
+    fn gap(&self) -> f32 {
+        if self.fixed() { 0.0 } else { EDGE_GAP }
+    }
+    /// Room around the panel for its shadow.
+    fn margin(&self) -> f32 {
+        if self.fixed() { 0.0 } else { M }
+    }
+    /// Distance of an icon's near side from the screen edge, at rest.
+    fn inset(&self) -> f32 {
+        self.gap() + (self.thickness() - self.base()) / 2.0
+    }
+    /// The bar never hides.
+    fn hiding(&self) -> Hide {
+        if self.fixed() { Hide::Never } else { self.look.ap.dock_hide }
+    }
+    /// Full width of the screen, logical.
+    fn screen_width(&self) -> f32 {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: primary monitor always exists.
+        unsafe {
+            let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        }
+        (mi.rcMonitor.right - mi.rcMonitor.left) as f32 / self.scale
     }
     fn work(&self) -> RECT {
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -376,7 +405,7 @@ impl Dock {
 
     /// Optional: keeps maximised windows off a dock that never hides. Otherwise it floats above them.
     fn reserve(&mut self) {
-        let want = self.look.ap.dock_reserve && self.look.ap.dock_hide == Hide::Never;
+        let want = self.fixed() || (self.look.ap.dock_reserve && self.look.ap.dock_hide == Hide::Never);
         let edge = match self.edge() {
             Edge::Bottom => ABE_BOTTOM,
             Edge::Left => ABE_LEFT,
@@ -403,7 +432,7 @@ impl Dock {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
             let m = mi.rcMonitor;
-            let thick = ((self.thickness() + 2.0 * EDGE_GAP) * self.scale).round() as i32;
+            let thick = ((self.thickness() + 2.0 * self.gap()) * self.scale).round() as i32;
             let fit = |r: RECT| match edge {
                 ABE_BOTTOM => RECT { top: r.bottom - thick, ..r },
                 ABE_LEFT => RECT { right: r.left + thick, ..r },
@@ -418,16 +447,30 @@ impl Dock {
             }
         }
     }
+    /// Leaves the AppBar list, so maximised windows get the space back.
+    fn unreserve(&mut self) {
+        if self.reserved.take().is_none() {
+            return;
+        }
+        let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: self.hwnd, ..Default::default() };
+        // SAFETY: AppBar protocol; own window.
+        unsafe {
+            SHAppBarMessage(ABM_REMOVE, &mut d);
+        }
+    }
     fn base(&self) -> f32 {
         let w = self.work();
         let room = match self.edge() {
             Edge::Bottom => (w.right - w.left) as f32 / self.scale,
             _ => (w.bottom - w.top) as f32 / self.scale,
         } * 0.82;
-        layout::fit(&self.kinds(), self.look.ap.dock_size, room - 60.0)
+        // The bar is as low as the Windows taskbar; its icons follow the size setting within that.
+        let want =
+            if self.fixed() { (self.look.ap.dock_size * 0.62).clamp(24.0, 40.0) } else { self.look.ap.dock_size };
+        layout::fit(&self.kinds(), want, room - 60.0)
     }
     fn thickness(&self) -> f32 {
-        self.base() + 2.0 * PAD + 4.0
+        if self.fixed() { self.base() + 16.0 } else { self.base() + 2.0 * PAD + 4.0 }
     }
     /// Room beyond the panel for magnified icons and the label.
     fn overflow(&self) -> f32 {
@@ -442,6 +485,10 @@ impl Dock {
         } else {
             layout::rest_length(&k, self.base())
         };
+        if self.fixed() {
+            // The whole bottom edge; above the bar, room for enlarged icons and labels.
+            return (self.screen_width(), self.thickness() + if big { self.overflow() } else { 0.0 });
+        }
         (len + 2.0 * M, self.thickness() + M + EDGE_GAP + if big { self.overflow() } else { M })
     }
     /// Physical (x, y, w, h) inside the window, `main` centred, starting at the screen edge.
@@ -486,6 +533,8 @@ impl Dock {
     /// Input area: everything outside the visible dock belongs to the windows below.
     fn clip(&mut self) {
         let (main, cross) = self.extent(false);
+        // The bar takes input only where its icons are: the corners belong to the menu bar's contents.
+        let main = if self.fixed() { layout::rest_length(&self.kinds(), self.base()) } else { main };
         let r = if self.big {
             let (w, h) = self.panel.size();
             [0, 0, w as i32, h as i32]
@@ -506,7 +555,7 @@ impl Dock {
     }
     /// How far the panel has slid out, logical.
     fn slid(&self) -> f32 {
-        self.slide.x.max(0.0) * (self.thickness() + EDGE_GAP + M)
+        self.slide.x.max(0.0) * (self.thickness() + self.gap() + self.margin())
     }
 
     /// Logical main-axis offset of the resting panel start inside the window.
@@ -619,11 +668,18 @@ impl Dock {
 
     fn draw(&mut self, now: f64) -> Result<()> {
         let (cells, start, len) = self.cells();
-        let near = EDGE_GAP - self.slid();
-        let pr = self.to_rect(start + len / 2.0, near, len, self.thickness());
+        let near = self.gap() - self.slid();
         let s = self.scale;
-        let shape = [pr.left * s, pr.top * s, (pr.right - pr.left) * s, (pr.bottom - pr.top) * s];
-        self.panel.set_rect(shape, self.look.ap.radius.min(self.thickness() / 2.0) * s);
+        if self.fixed() {
+            // Glass along the whole edge, square like the taskbar.
+            let (w, h) = self.panel.size();
+            let t = self.thickness() * s;
+            self.panel.set_rect([0.0, h as f32 - t, w as f32, t], 0.0);
+        } else {
+            let pr = self.to_rect(start + len / 2.0, near, len, self.thickness());
+            let shape = [pr.left * s, pr.top * s, (pr.right - pr.left) * s, (pr.bottom - pr.top) * s];
+            self.panel.set_rect(shape, self.look.ap.radius.min(self.thickness() / 2.0) * s);
+        }
         // Request missing icons before drawing.
         for i in &self.items {
             if ui::own_icon(&i.target).is_none()
@@ -641,9 +697,11 @@ impl Dock {
         // (rect, bitmap, running, active, attention, name)
         let mut draws = vec![];
         let mut sep = vec![];
+        // Between the icons and the panel's edge (PAD + 2 on the floating dock).
+        let pad = (self.thickness() - self.base()) / 2.0;
         for (k, c) in cells.iter().enumerate() {
             let Some(i) = self.item_of(k) else {
-                sep.push(self.to_rect(c.at, near + PAD + 6.0, 1.0, self.base() - 12.0));
+                sep.push(self.to_rect(c.at, near + pad + 4.0, 1.0, self.base() - 12.0));
                 continue;
             };
             let it = &self.items[i];
@@ -651,8 +709,8 @@ impl Dock {
                 .launching
                 .get(&i)
                 .map_or(0.0, |t| ((now - t) * 7.0).sin().abs() as f32 * 14.0 * (1.6 - (now - t) as f32).max(0.0));
-            let r = self.to_rect(c.at, near + PAD + 2.0 + bounce, c.size, c.size);
-            let dot = self.to_rect(c.at, near + 4.0, 4.5, 4.5);
+            let r = self.to_rect(c.at, near + pad + bounce, c.size, c.size);
+            let dot = self.to_rect(c.at, near + (pad / 2.0 - 2.0).max(1.5), 4.5, 4.5);
             draws.push((
                 r,
                 self.bitmaps.get(&it.target).cloned().flatten(),
@@ -862,7 +920,7 @@ impl Dock {
             })
         };
         let hide = !self.inside
-            && match self.look.ap.dock_hide {
+            && match self.hiding() {
                 Hide::Never => false,
                 Hide::Always => true,
                 Hide::Smart => overlapped(),
@@ -957,9 +1015,9 @@ impl Dock {
         let (m, d) = self.axes(x, y);
         let (cells, start, len) = self.cells();
         let on = m >= start - 2.0 && m <= start + len + 2.0;
-        let over_icon = layout::hit(&cells, m).is_some_and(|k| d <= EDGE_GAP + PAD + 2.0 + cells[k].size);
+        let over_icon = layout::hit(&cells, m).is_some_and(|k| d <= self.inset() + cells[k].size);
         // The area above the panel belongs to the dock only where an enlarged icon really is.
-        if !on || (d > EDGE_GAP + self.thickness() && !over_icon) {
+        if !on || (d > self.gap() + self.thickness() && !over_icon) {
             if self.inside && self.press.is_none() && !self.held() {
                 if self.preview.as_ref().is_some_and(Preview::visible) {
                     // Probably on the way to the preview.
@@ -1045,7 +1103,7 @@ impl Dock {
 
     fn anchor(&self, i: usize, above: f32) -> POINT {
         let c = self.cells().0[self.cell_of(i)];
-        let r = self.to_rect(c.at, EDGE_GAP + PAD + 2.0 + c.size + above, 0.0, 0.0);
+        let r = self.to_rect(c.at, self.inset() + c.size + above, 0.0, 0.0);
         let mut p = POINT { x: (r.left * self.scale) as i32, y: (r.top * self.scale) as i32 };
         // SAFETY: own window.
         unsafe {
@@ -1204,7 +1262,7 @@ impl Dock {
     fn restyle(&mut self) {
         self.look = Look::current();
         self.panel.restyle(self.look.params(Role::Icons), self.look.palette);
-        self.panel.set_shape(self.look.ap.radius, 8.0);
+        self.panel.set_shape(self.look.ap.radius, if self.fixed() { 0.0 } else { 8.0 });
         let h = HWND(self.foreground as _);
         self.follow(h);
         self.sync_taskbar();
@@ -1272,10 +1330,12 @@ fn menu(h: HWND, i: Option<usize>) {
     const REVEAL: usize = 9;
     const TASKBAR: usize = 7;
     const LOCK: usize = 10;
+    const FIXED: usize = 11;
     const FIRST: usize = 100;
     let Some(it) = with(|d| i.and_then(|i| d.items.get(i).cloned())) else { return };
     let replaced = with(|d| d.replaced).unwrap_or(false);
     let locked = with(|d| d.look.ap.dock_locked()).unwrap_or(false);
+    let fixed = with(|d| d.fixed()).unwrap_or(false);
     with(|d| d.menu_open = true);
     // Released on every way out, the early ones included.
     struct Held;
@@ -1326,11 +1386,16 @@ fn menu(h: HWND, i: Option<usize>) {
         if !ui::appearance::safe_mode() {
             add(TASKBAR, if replaced { t("Show Windows taskbar") } else { t("Hide Windows taskbar") });
         }
-        {
-            // Locked: the dock stays in sight, it never hides.
-            let w = wide(t("Lock Dock"));
-            let f = if locked { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(m, f, LOCK, PCWSTR(w.as_ptr()));
+        let check = |id: usize, s: &str, on: bool| {
+            let w = wide(s);
+            let f = if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(m, f, id, PCWSTR(w.as_ptr()));
+        };
+        // A bar along the whole bottom edge, like the Windows taskbar.
+        check(FIXED, t("Fixed bar"), fixed);
+        // Locked: the dock stays in sight, it never hides. The fixed bar always is.
+        if !fixed {
+            check(LOCK, t("Lock Dock"), locked);
         }
         add(SETTINGS, t("Appearance settings…"));
         add(QUIT, t("Quit Dock"));
@@ -1344,6 +1409,11 @@ fn menu(h: HWND, i: Option<usize>) {
     drop(held);
     match (id, it, i) {
         (SETTINGS, ..) => ui::appearance::launch("settings.exe", &[]),
+        (FIXED, ..) => {
+            let _ = ui::appearance::update(|a| {
+                a.dock_style = if fixed { theme::DockStyle::Floating } else { theme::DockStyle::Fixed }
+            });
+        }
         (LOCK, ..) => {
             let _ = ui::appearance::update(|a| a.lock_dock(!locked));
         }
@@ -1967,7 +2037,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
         let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
-        panel.set_shape(look.ap.radius, 8.0);
+        panel.set_shape(look.ap.radius, if look.ap.dock_fixed() { 0.0 } else { 8.0 });
         panel.prepare();
         let (itx, icon_rx) = channel();
         let raw = hwnd.0 as isize;
@@ -1978,7 +2048,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         });
         let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
         let _ = RegisterShellHookWindow(hwnd);
-        let hidden = look.ap.dock_hide == Hide::Always;
+        let hidden = look.ap.dock_hide == Hide::Always && !look.ap.dock_fixed();
         DOCK.set(Some(Dock {
             hwnd,
             sensor,
@@ -2082,7 +2152,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         taskbar::restore();
         with(|d| {
             d.replaced = false;
-            d.reserve();
+            // Gives the screen space back; reserve() would keep it for a dock that wants it.
+            d.unreserve();
         });
         for k in hooks {
             let _ = UnhookWinEvent(k);

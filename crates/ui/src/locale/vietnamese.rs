@@ -1,4 +1,4 @@
-﻿pub(crate) const VI: &[(&str, &str)] = &[
+pub(crate) const VI: &[(&str, &str)] = &[
     // Dock
     ("Not running", "Chưa chạy"),
     ("1 window", "1 cửa sổ"),
@@ -391,4 +391,17 @@
     ("Copy", "Chép"),
     ("Close", "Đóng"),
     ("Cancel", "Hủy"),
+    ("Style", "Kiểu"),
+    (
+        "Fixed: a bar along the bottom edge, like the Windows taskbar",
+        "Cố định: thanh dài hết cạnh dưới, như taskbar Windows",
+    ),
+    ("Floating", "Nổi"),
+    ("The fixed bar is always at the bottom, in sight", "Thanh cố định luôn ở dưới và luôn hiện"),
+    ("The fixed bar always keeps its space", "Thanh cố định luôn chừa chỗ"),
+    ("Place", "Vị trí"),
+    ("Integrated: in the bottom corners, next to the Dock", "Tích hợp: ở hai góc dưới, cạnh Dock"),
+    ("Top", "Ở trên"),
+    ("Integrated", "Tích hợp"),
+    ("Fixed bar", "Thanh cố định"),
 ];
