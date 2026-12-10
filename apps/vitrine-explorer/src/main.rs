@@ -2251,9 +2251,16 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
     let path = match args.iter().find(|a| !a.starts_with("--")) {
+        // From the shell (Files is the default file manager): "C:\" arrives as C:" there.
+        Some(p) if has("--from-shell") => std::path::absolute(ui::default_files::folder_argument(p))?,
         Some(p) => std::path::absolute(p)?,
         None => PathBuf::from(places::OVERVIEW),
     };
+    // A folder Files cannot show (a shell place such as Control Panel) goes to Explorer, so nothing is ever lost.
+    if has("--from-shell") && !path.as_os_str().is_empty() && !path.exists() && path != Path::new(places::OVERVIEW) {
+        explorer(&args);
+        return Ok(());
+    }
     // SAFETY: OLE and all windows live on this thread.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2328,9 +2335,25 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Explorer opens what Files was asked to (when it is the default file manager and cannot).
+fn explorer(args: &[String]) {
+    let mut c = std::process::Command::new(
+        std::env::var("WINDIR").map_or("explorer.exe".into(), |w| format!(r"{w}\explorer.exe")),
+    );
+    if let Some(p) = args.iter().find(|a| !a.starts_with("--")) {
+        c.arg(ui::default_files::folder_argument(p));
+    }
+    let _ = c.spawn();
+}
+
 fn main() {
     platform_windows::log::start("vitrine-explorer", ui::appearance::data_dir());
     if let Err(e) = run() {
+        // Opened as the default file manager: the folder still opens, in Explorer (before the exit below).
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|a| a == "--from-shell") {
+            explorer(&args);
+        }
         platform_windows::log::fail(&e);
     }
 }

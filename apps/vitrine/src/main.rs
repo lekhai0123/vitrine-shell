@@ -125,6 +125,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         ResetEvent(quit.0)?;
         let safe = has("--safe");
+        // Folders open in this copy's Files, if that was asked for (and nowhere if it is gone).
+        if !safe {
+            ui::default_files::sync(ui::appearance::load().default_files);
+        }
         let all: [(&str, &str, &[&str]); 5] = [
             ("menu-bar.exe", "--no-menu-bar", &[]),
             ("dock.exe", "--no-dock", &[]),

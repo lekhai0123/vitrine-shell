@@ -3,6 +3,7 @@ pub mod actions;
 pub mod appearance;
 pub mod chrome;
 pub mod clip;
+pub mod default_files;
 pub mod edit;
 pub mod ime;
 pub mod lang;

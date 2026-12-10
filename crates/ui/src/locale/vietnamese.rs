@@ -407,4 +407,10 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Only with the bar at the top", "Chỉ khi thanh ở trên cùng"),
     ("Copy address", "Sao chép địa chỉ"),
     ("Edit address", "Sửa địa chỉ"),
+    ("File manager", "Trình quản lý tệp"),
+    ("Open folders in Files", "Mở thư mục bằng Files"),
+    (
+        "Folders, drives, Win+E and This PC. Open and Save dialogs stay Windows'",
+        "Thư mục, ổ đĩa, Win+E và This PC. Hộp thoại Mở và Lưu vẫn là của Windows",
+    ),
 ];

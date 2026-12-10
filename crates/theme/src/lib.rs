@@ -252,6 +252,8 @@ pub struct Appearance {
     pub dock_unlocked_hide: Hide,
     pub dock_style: DockStyle,
     pub bar_place: BarPlace,
+    /// Vitrine's Files opens folders, drives, Win+E and This PC (see ui::default_files). Off unless asked for.
+    pub default_files: bool,
     /// Wallpaper instead of live glass, so the surfaces appear in screenshots.
     pub in_screenshots: bool,
     /// Hide the Windows taskbar while the dock runs.
@@ -304,6 +306,7 @@ impl Default for Appearance {
             dock_unlocked_hide: Hide::Smart,
             dock_style: DockStyle::Floating,
             bar_place: BarPlace::Top,
+            default_files: false,
             // Live glass by default; the fixed look ("Visible when sharing" in the Vitrine menu, or Settings) is for screen sharing.
             in_screenshots: false,
             replace_taskbar: false,

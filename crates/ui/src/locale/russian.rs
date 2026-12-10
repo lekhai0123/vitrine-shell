@@ -422,4 +422,10 @@ pub(crate) const RU: &[(&str, &str)] = &[
     ("Only with the bar at the top", "Только когда панель сверху"),
     ("Copy address", "Копировать адрес"),
     ("Edit address", "Изменить адрес"),
+    ("File manager", "Файловый менеджер"),
+    ("Open folders in Files", "Открывать папки в Files"),
+    (
+        "Folders, drives, Win+E and This PC. Open and Save dialogs stay Windows'",
+        "Папки, диски, Win+E и «Этот компьютер». Диалоги открытия и сохранения остаются от Windows",
+    ),
 ];

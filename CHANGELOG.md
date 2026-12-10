@@ -11,6 +11,10 @@ follow [Semantic Versioning](https://semver.org/).
   capture tool sees.
 
 ### Added
+- Files as the default file manager, on request (*Settings › General › File manager*, off by default): folders and
+  drives opened from the desktop and from other programs, Win+E and This PC open in Vitrine's Files. Only keys of this
+  user (HKCU) are written; turning it off, uninstalling, or a missing Files removes them. Open and Save dialogs, and
+  folders that a program opens through Explorer directly, stay Windows'. A folder Files cannot open goes to Explorer.
 - Files: an address bar at the top, as in Explorer: each folder of the path is a button, a click anywhere else in it
   edits the path (all of it selected), a right click copies or edits it. The path left the status bar.
 - Text fields (renaming, the address, filters, Launchpad and Search): Ctrl+Left/Right move by words and Ctrl+Shift

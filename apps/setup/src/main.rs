@@ -345,6 +345,7 @@ fn take_away(
     let settings = o.dir.join("settings.exe");
     if o.register && settings.exists() {
         let _ = Command::new(&settings).arg("--startup-off").status();
+        let _ = Command::new(&settings).arg("--default-files-off").status();
     }
     report(0.25, "Closing Vitrine…");
     stop(&o.dir, &names);

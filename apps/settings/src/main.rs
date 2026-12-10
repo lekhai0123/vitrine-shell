@@ -275,6 +275,10 @@ impl App {
         });
         match r {
             Ok(a) => {
+                // The registry follows the switch at once (for this user only; off removes what was written).
+                if ui::default_files::active() != a.default_files {
+                    ui::default_files::sync(a.default_files);
+                }
                 self.ap = a;
                 self.error.clear();
             }
@@ -1120,6 +1124,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 
 fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // For the uninstaller (off) and for scripts: folders to this copy's Files or back to Explorer, saved too.
+    for (flag, on) in [("--default-files-on", true), ("--default-files-off", false)] {
+        if std::env::args().any(|a| a == flag) {
+            let _ = ui::appearance::update(|a| a.default_files = on);
+            if on {
+                ui::default_files::sync(true)
+            } else {
+                ui::default_files::remove()
+            }
+            return Ok(());
+        }
+    }
     // For the uninstaller: Start with Windows off where it starts this copy, nothing else.
     if std::env::args().any(|a| a == "--startup-off") {
         let _com = ComApartment::new(COINIT_APARTMENTTHREADED)?;

@@ -663,6 +663,16 @@ pub fn pages() -> Vec<Page> {
                     ],
                 ),
                 group(
+                    "File manager",
+                    vec![row(
+                        "Open folders in Files",
+                        "Folders, drives, Win+E and This PC. Open and Save dialogs stay Windows'",
+                        Kind::Toggle,
+                        |a| a.default_files as u8 as f32,
+                        |a, v| a.default_files = v > 0.5,
+                    )],
+                ),
+                group(
                     "Updates",
                     vec![
                         row(
