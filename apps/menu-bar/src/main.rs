@@ -113,6 +113,16 @@ fn with<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
 }
 
 /// A plain milky strip: no background source at all, so nothing of the wallpaper's colours shows.
+/// The window is not at `r` (screen pixels) yet.
+fn moved(h: HWND, r: RECT) -> bool {
+    let mut now = RECT::default();
+    // SAFETY: plain query of an own window.
+    unsafe {
+        let _ = GetWindowRect(h, &mut now);
+    }
+    now != r
+}
+
 /// See `Bar::glass_params`.
 fn glass_of(l: &Look) -> GlassParams {
     if l.ap.bar_integrated() && !l.ap.dock_fixed() { l.params(Role::Icons) } else { params(l) }
@@ -265,15 +275,15 @@ impl Bar {
         if !full {
             // SAFETY: own window.
             unsafe {
-                SetWindowPos(
-                    c.hwnd,
-                    Some(HWND_TOPMOST),
-                    m.left + gap,
-                    m.bottom - gap - h,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )?;
+                let at = RECT {
+                    left: m.left + gap,
+                    top: m.bottom - gap - h,
+                    right: m.left + gap + w,
+                    bottom: m.bottom - gap,
+                };
+                if moved(c.hwnd, at) || !IsWindowVisible(c.hwnd).as_bool() {
+                    SetWindowPos(c.hwnd, None, at.left, at.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW)?;
+                }
             }
         }
         c.panel.moved()?;
@@ -351,7 +361,11 @@ impl Bar {
                 // Stays out of sight; placed again when the fullscreen window goes.
                 return Ok(());
             }
-            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE)?;
+            // Only when something changed, and without raising it: it is topmost from the start, and raising it
+            // would raise its panels too (they are owned by it), over a program's menu opened from the tray grid.
+            if moved(self.hwnd, r) {
+                SetWindowPos(self.hwnd, None, r.left, r.top, w as i32, h as i32, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            }
         }
         self.panel.moved()
     }
