@@ -44,7 +44,18 @@ const IN: f32 = W - 2.0 * PAD;
 pub enum Kind {
     Control,
     Today,
+    /// The notification icons of other programs, in a grid, as in the Windows taskbar's overflow.
+    Tray,
 }
+
+/// Posted to the bar: a notification icon in the grid was clicked. wParam: its index; lParam: 1 for the right button.
+pub const WM_TRAY_PICK: u32 = WM_APP + 32;
+/// One icon's cell in the grid, logical.
+const CELL: f32 = 36.0;
+/// Columns of the grid.
+const COLUMNS: usize = 5;
+/// A notification icon as the grid shows it: its name and its picture (premultiplied pixels, size).
+pub type TrayEntry = (String, Option<(Vec<u8>, i32)>);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
@@ -61,6 +72,7 @@ enum Act {
     AppMute(u64),
     Month(i32),
     Today,
+    Tray(usize),
 }
 
 impl Act {
@@ -108,6 +120,11 @@ struct State {
     month: (i32, u32),
     /// Top-right corner the panel hangs from.
     corner: (i32, i32),
+    /// The tray grid's icons, and their bitmaps once made.
+    tray: Vec<TrayEntry>,
+    tray_bmp: Vec<Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
+    /// The name of the tray icon under the pointer.
+    tip: Option<ui::menu::Tip>,
     /// Opens upwards from `corner` (the bar is at the bottom): `corner` is then the bottom-right one.
     up: bool,
     hits: Vec<(D2D_RECT_F, Act)>,
@@ -152,6 +169,7 @@ fn spoken(s: &State, a: Act) -> String {
         Act::Media(_) => t("Previous track").into(),
         Act::Month(d) => t(if d < 0 { "Previous month" } else { "Next month" }).into(),
         Act::Today => t("Today").into(),
+        Act::Tray(k) => s.tray.get(k).map_or(String::new(), |e| e.0.clone()),
         Act::Launch("overview.exe", _) => t("Overview").into(),
         Act::Launch(..) => t("Settings").into(),
         Act::Open(u) => t(match u {
@@ -300,6 +318,9 @@ impl Flyout {
                 month: (2000, 1),
                 corner: (0, 0),
                 up: false,
+                tray: vec![],
+                tray_bmp: vec![],
+                tip: None,
                 hits: vec![],
                 hot: None,
                 drag: None,
@@ -312,6 +333,27 @@ impl Flyout {
     }
 
     /// `right`/`bottom`: corner of the bar the panel hangs from.
+    /// `kind` closed a moment ago: the press that opens it again was the one that closed it (by taking the focus).
+    pub fn just_closed(&self, kind: Kind) -> bool {
+        with(|s| s.kind == kind && s.closed.is_some_and(|t| t.elapsed().as_millis() < 500)).unwrap_or(false)
+    }
+    /// The panel on show, if any.
+    pub fn showing(&self) -> Option<Kind> {
+        with(|s| s.open.then_some(s.kind)).flatten()
+    }
+    /// Closes an open panel: the pointer went to the bar, which never takes the focus away from it.
+    pub fn dismiss(&self) {
+        if with(|s| s.open).unwrap_or(false) {
+            hide(self.0);
+        }
+    }
+    /// The icons the tray grid shows, in the order the bar knows them.
+    pub fn set_tray(&mut self, icons: Vec<TrayEntry>) {
+        with(|s| {
+            s.tray = icons;
+            s.tray_bmp.clear();
+        });
+    }
     /// `up`: the bar is at the bottom; the panel opens upwards from (`right`, `bottom`), the bar's top edge.
     pub fn toggle(&mut self, kind: Kind, right: i32, bottom: i32, st: Status, up: bool) {
         with(|s| s.up = up);
@@ -416,6 +458,9 @@ fn close(h: HWND) -> isize {
         s.snip = None;
         s.drag = None;
         s.closed = Some(Instant::now());
+        if let Some(t) = &mut s.tip {
+            t.hide();
+        }
         s.before
     })
     .unwrap_or(0)
@@ -567,9 +612,16 @@ impl State {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
+    fn width(&self) -> f32 {
+        match self.kind {
+            Kind::Tray => self.tray.len().clamp(1, COLUMNS) as f32 * CELL + 2.0 * PAD,
+            _ => W,
+        }
+    }
     fn height(&self) -> f32 {
         let media = if self.playing.is_some() { 72.0 } else { 0.0 };
         match self.kind {
+            Kind::Tray => self.tray.len().max(1).div_ceil(COLUMNS) as f32 * CELL + 2.0 * PAD,
             Kind::Control => {
                 let apps = if self.apps.is_empty() { 0.0 } else { 38.0 + 34.0 * self.apps.len() as f32 };
                 let bright = if self.bright_level.is_some() { 86.0 } else { 0.0 };
@@ -616,7 +668,7 @@ impl State {
     /// Sizes the window to its content.
     fn place(&mut self) {
         let m = metrics::SHADOW_MARGIN;
-        let w = (W * self.scale) as i32 + 2 * m;
+        let w = (self.width() * self.scale) as i32 + 2 * m;
         let (cw, ch) = (w - 2 * m, (self.height() * self.scale) as i32);
         // No shadow margin on the bar's side: it would cover the bar.
         let h = ch + m + TOP;
@@ -641,6 +693,32 @@ impl State {
     fn at(&self, l: LPARAM) -> Option<usize> {
         let (x, y) = self.local(l);
         self.hits.iter().rposition(|h| inside(&h.0, x, y))
+    }
+    /// The name of the tray icon under the pointer, below its cell.
+    fn tray_tip(&mut self) {
+        let Some((r, Act::Tray(k))) = self.hot.and_then(|i| self.hits.get(i)).copied() else {
+            if let Some(t) = &mut self.tip {
+                t.hide();
+            }
+            return;
+        };
+        let Some(name) = self.tray.get(k).map(|e| e.0.clone()) else { return };
+        if self.tip.is_none() {
+            self.tip = ui::menu::Tip::new();
+        }
+        let mut wr = RECT::default();
+        // SAFETY: own window.
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let m = metrics::SHADOW_MARGIN as f32;
+        let at = POINT {
+            x: wr.left + (m + (r.left + r.right) / 2.0 * self.scale) as i32,
+            y: wr.top + TOP + (r.bottom * self.scale) as i32,
+        };
+        if let Some(t) = &mut self.tip {
+            t.show(self.hwnd, at, &name);
+        }
     }
     fn app(&self, id: u64) -> Option<&Session> {
         self.apps.iter().find(|s| s.id == id)
@@ -740,6 +818,17 @@ impl State {
         let (look, kind, st) = (&self.look, self.kind, self.st);
         let (mic, apps, playing) = (self.mic.as_ref().map(Mic::muted), &self.apps, &self.playing);
         let bright = self.bright_level;
+        if kind == Kind::Tray && self.tray_bmp.len() != self.tray.len() {
+            let n = (16.0 * s).round() as i32;
+            let d2d = self.panel.d2d().clone();
+            self.tray_bmp = self
+                .tray
+                .iter()
+                .map(|e| e.1.as_ref().and_then(|(px, k)| ui::bitmap(&d2d, px, *k as u32, *k as u32).ok()))
+                .collect();
+            let _ = n;
+        }
+        let bmps = self.tray_bmp.clone();
         let (usage, month, text) = (self.usage, self.month, &mut self.text);
         let mut hits = vec![];
         self.panel.render(|dc| {
@@ -758,6 +847,7 @@ impl State {
             match kind {
                 Kind::Control => control(&mut f, look, st, mic, bright, apps, playing.as_ref())?,
                 Kind::Today => today(&mut f, month, playing.as_ref(), look.ap.today_system.then_some(usage))?,
+                Kind::Tray => tray_grid(&mut f, &bmps)?,
             }
             hits = std::mem::take(&mut f.hits);
             // SAFETY: as above.
@@ -770,6 +860,13 @@ impl State {
 
     fn run(&mut self, a: Act) -> bool {
         match a {
+            Act::Tray(k) => {
+                // SAFETY: posting to the bar.
+                unsafe {
+                    let _ = PostMessageW(Some(self.owner), WM_TRAY_PICK, WPARAM(k), LPARAM(0));
+                }
+                return true;
+            }
             Act::Mute => self.tell(WM_SET_VOLUME, usize::MAX),
             Act::Mic => {
                 if let Some(m) = &self.mic {
@@ -1071,6 +1168,28 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 s.dirty();
             });
         }
+        // The shadow margin is not the panel: the pointer goes through to the bar under it (same thread), so the
+        // chevron or the clock below a panel that opens upwards can still be pressed to close it.
+        WM_NCHITTEST => {
+            let (x, y) = ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32);
+            let inside = with(|s| {
+                let mut r = RECT::default();
+                // SAFETY: own window.
+                unsafe {
+                    let _ = GetWindowRect(h, &mut r);
+                }
+                let m = metrics::SHADOW_MARGIN;
+                let (w, ch) = ((s.width() * s.scale) as i32, (s.height() * s.scale) as i32);
+                x >= r.left + m && x < r.left + m + w && y >= r.top + TOP && y < r.top + TOP + ch
+            })
+            .unwrap_or(true);
+            return if inside {
+                // SAFETY: forwarding.
+                unsafe { DefWindowProcW(h, m, w, l) }
+            } else {
+                LRESULT(HTTRANSPARENT as isize)
+            };
+        }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
             close(h);
         }
@@ -1105,9 +1224,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     if hot != s.hot {
                         s.hot = hot;
                         s.dirty();
+                        if s.kind == Kind::Tray {
+                            s.tray_tip();
+                        }
                     }
                 }
             });
+        }
+        WM_RBUTTONUP => {
+            // A program's own menu, from the tray grid.
+            if let Some(Some(Act::Tray(k))) = with(|s| s.at(l).map(|i| s.hits[i].1)) {
+                hide(h);
+                let owner = with(|s| s.owner).unwrap_or_default();
+                // SAFETY: posting to the bar.
+                unsafe {
+                    let _ = PostMessageW(Some(owner), WM_TRAY_PICK, WPARAM(k), LPARAM(1));
+                }
+            }
         }
         WM_LBUTTONUP => {
             let act = with(|s| if s.drag.take().is_some() { None } else { s.at(l).map(|i| s.hits[i].1) }).flatten();
@@ -1144,4 +1277,30 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     }
     LRESULT(0)
+}
+
+/// The tray grid: one cell per icon, as in the Windows taskbar's overflow.
+fn tray_grid(f: &mut Frame, bmps: &[Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>]) -> Result<()> {
+    for (k, b) in bmps.iter().enumerate() {
+        let (col, row) = ((k % COLUMNS) as f32, (k / COLUMNS) as f32);
+        let r = rect(PAD + col * CELL, PAD + row * CELL, CELL, CELL);
+        if f.hit(r, Act::Tray(k)) {
+            f.c.rrect(rect(r.left + 2.0, r.top + 2.0, CELL - 4.0, CELL - 4.0), 8.0, f.fg, 0.12)?;
+        }
+        if let Some(b) = b {
+            let i = rect(r.left + (CELL - 16.0) / 2.0, r.top + (CELL - 16.0) / 2.0, 16.0, 16.0);
+            // SAFETY: inside BeginDraw/EndDraw.
+            unsafe {
+                f.c.dc.DrawBitmap(
+                    b,
+                    Some(&i),
+                    1.0,
+                    windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
+                    None,
+                )
+            };
+        }
+    }
+    Ok(())
 }

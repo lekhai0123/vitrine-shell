@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// Posted to the bar. wParam: 0 the pointer left, 1 it is over the logo, 2 the logo was clicked,
-/// 3 a new background (lParam: the panel's own wParam).
+/// 3 a new background (lParam: the panel's own wParam), 4 a click anywhere on the corner.
 pub const WM_CORNER: u32 = WM_APP + 20;
 const BG: u32 = WM_APP + 21;
 const CLASS: PCWSTR = w!("VitrineMenuBarCorner");
@@ -125,6 +125,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                // A click here closes an open panel of the bar, as any click outside it does.
+                post(4, 0);
                 if on_logo() {
                     post(2, 0);
                 }

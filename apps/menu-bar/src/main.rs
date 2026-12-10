@@ -765,6 +765,54 @@ impl Bar {
     fn status(&self) -> Status {
         Status { vol: self.audio.as_ref().and_then(Audio::get), net: self.net, awake: self.awake }
     }
+    /// The icons that do not fit, in a grid above or below the chevron, as in the Windows taskbar.
+    fn tray_grid(&mut self) {
+        // The chevron again: closes the grid.
+        if let Some(p) = &self.pop
+            && (p.showing() == Some(Kind::Tray) || p.just_closed(Kind::Tray))
+        {
+            p.dismiss();
+            return;
+        }
+        let fg = self.palette().text;
+        let light = fg.iter().sum::<f32>() < 1.5;
+        let entries: Vec<flyout::TrayEntry> = self
+            .spare
+            .iter()
+            .map(|i| {
+                let name = if i.tip.is_empty() {
+                    t("Notification icon").to_string()
+                } else {
+                    i.tip.lines().next().unwrap_or("").to_string()
+                };
+                let n = (16.0 * self.scale).round() as i32;
+                let px = tray::pixels(i.icon, n).map(|mut px| {
+                    if light {
+                        tray::ink_light(&mut px, fg);
+                    }
+                    (px, n)
+                });
+                (name, px)
+            })
+            .collect();
+        let Some(&(_, r, _)) = self.hits.iter().find(|h| h.2 == Hot::More) else { return };
+        let mut wr = RECT::default();
+        // SAFETY: own window.
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        if self.pop.is_none() {
+            self.pop = Flyout::new(self.hwnd, &self.look, self.scale).ok();
+        }
+        let (st, up) = (self.status(), self.integrated());
+        // Hangs from the chevron's right end.
+        let right = wr.left + ((r + 8.0) * self.scale) as i32;
+        if let Some(p) = &mut self.pop {
+            p.set_tray(entries);
+            p.toggle(Kind::Tray, right, if up { wr.top } else { wr.bottom }, st, up);
+        }
+    }
+
     fn flyout(&mut self, k: Kind) {
         let mut r = RECT::default();
         // SAFETY: own window.
@@ -848,52 +896,6 @@ pub fn process_name(pid: u32) -> String {
         }
         let d = platform_windows::from_wide(std::slice::from_raw_parts(q as *const u16, len as usize));
         if d.trim().is_empty() { stem } else { d.trim().to_string() }
-    }
-}
-
-/// The icons that did not fit, as a menu; choosing one clicks it, a submenu offers the right click.
-fn more_icons(h: HWND) {
-    let Some((spare, fg)) = with(|b| (b.spare.clone(), milky(b.look.palette).text)) else { return };
-    let light = fg.iter().sum::<f32>() < 1.5;
-    let entries: Vec<ui::menu::Entry> = spare
-        .iter()
-        .enumerate()
-        .map(|(k, i)| {
-            let name = if i.tip.is_empty() {
-                t("Notification icon").to_string()
-            } else {
-                i.tip.lines().next().unwrap_or("").to_string()
-            };
-            let icon = tray::pixels(i.icon, 16).map(|mut px| {
-                if light {
-                    tray::ink_light(&mut px, fg);
-                }
-                (px, 16)
-            });
-            ui::menu::Entry::Sub {
-                label: name,
-                entries: vec![
-                    ui::menu::item(1000 + k as u32 * 2, t("Open")),
-                    ui::menu::item(1001 + k as u32 * 2, t("Menu")),
-                ],
-                enabled: true,
-                icon,
-                native: None,
-            }
-        })
-        .collect();
-    let mut p = POINT::default();
-    // SAFETY: plain query.
-    unsafe {
-        let _ = GetCursorPos(&mut p);
-    }
-    if let Some(id) = ui::menu::popup(h, POINT { x: p.x - 10, y: p.y + 12 }, entries)
-        && id >= 1000
-    {
-        let (k, right) = (((id - 1000) / 2) as usize, (id - 1000) % 2 == 1);
-        if let Some(i) = spare.get(k) {
-            tray::click(i, right, false, p);
-        }
     }
 }
 
@@ -1005,6 +1007,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
             });
         }
+        flyout::WM_TRAY_PICK => {
+            let (k, right) = (w.0, l.0 == 1);
+            if let Some(Some(i)) = with(|b| b.spare.get(k).cloned()) {
+                let mut p = POINT::default();
+                // SAFETY: plain query.
+                unsafe {
+                    let _ = GetCursorPos(&mut p);
+                }
+                tray::click(&i, right, false, p);
+            }
+        }
         corner::WM_CORNER => {
             with(|b| match w.0 {
                 0 | 1 => {
@@ -1012,6 +1025,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     if b.corner_hot != hot {
                         b.corner_hot = hot;
                         b.dirty();
+                    }
+                }
+                4 => {
+                    if let Some(p) = &b.pop {
+                        p.dismiss();
                     }
                 }
                 3 => {
@@ -1155,7 +1173,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 Some(Hot::Icon(k)) => {
                     with(|b| b.icon_click(k, false, false));
                 }
-                Some(Hot::More) => more_icons(h),
+                Some(Hot::More) => {
+                    with(Bar::tray_grid);
+                }
                 Some(Hot::Logo) => logo_menu(h),
                 Some(Hot::Search) => ui::appearance::launch("search.exe", &["--show"]),
                 Some(Hot::Status) => {
@@ -1173,7 +1193,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 Some(Hot::Clock) => {
                     with(|b| b.flyout(Kind::Today));
                 }
-                _ => {}
+                // Anywhere else on the bar: an open panel closes, as a click outside it does.
+                _ => {
+                    with(|b| {
+                        if let Some(p) = &b.pop {
+                            p.dismiss();
+                        }
+                    });
+                }
             }
         }
         WM_MOUSEWHEEL => {

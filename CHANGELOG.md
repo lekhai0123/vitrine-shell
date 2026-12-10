@@ -21,6 +21,9 @@ follow [Semantic Versioning](https://semver.org/).
   battery, and the time over the date, as on the Windows taskbar. With the fixed dock they sit on its glass in one
   bar; beside the floating dock each corner is a rounded pill of the dock's liquid glass. Panels open upwards. The
   application's name is not shown there.
+- Menu bar: the notification icons that do not fit open in a grid, as in the Windows taskbar's overflow, instead of a
+  list with submenus: the name shows under the pointer, a left click opens the program, a right click its own menu.
+  It closes on a click outside it, on the bar, or on the chevron again.
 - Dock: *Lock Dock*, in the dock's right-click menu and in *Settings › Dock*, keeps the dock in sight (it never
   hides); unlocking brings back the hiding it had before.
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
