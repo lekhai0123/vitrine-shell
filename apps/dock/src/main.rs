@@ -545,8 +545,12 @@ impl Dock {
     /// the fixed bar's glass (the dock's input covers only its icons, so nothing is hidden from the pointer).
     fn z_after(&self) -> HWND {
         if self.fixed() && self.look.ap.bar_integrated() {
-            // SAFETY: plain query.
-            unsafe { FindWindowW(w!("VitrineMenuBar"), None) }.unwrap_or(HWND_TOPMOST)
+            // Below both corners: the left one is kept just below the right one by the menu bar.
+            // SAFETY: plain queries.
+            unsafe {
+                FindWindowW(w!("VitrineMenuBarCorner"), None).or_else(|_| FindWindowW(w!("VitrineMenuBar"), None))
+            }
+            .unwrap_or(HWND_TOPMOST)
         } else {
             HWND_TOPMOST
         }

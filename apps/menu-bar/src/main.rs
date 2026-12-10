@@ -286,6 +286,14 @@ impl Bar {
                 }
             }
         }
+        // Just below the right corner, so that the fixed dock, which goes below the left one, is under both;
+        // without raising the right one (that would raise its panels over a program's menu).
+        // SAFETY: plain query; own windows.
+        unsafe {
+            if GetWindow(self.hwnd, GW_HWNDNEXT).ok() != Some(c.hwnd) {
+                let _ = SetWindowPos(c.hwnd, Some(self.hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
         c.panel.moved()?;
         // Prepared out of sight; shown once it is in place (its first frame follows with the bar's).
         if new && !full {
