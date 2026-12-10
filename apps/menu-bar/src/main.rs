@@ -792,10 +792,10 @@ impl Bar {
                     }
                     (px, n)
                 });
-                (name, px)
+                (name, px, i.hwnd)
             })
             .collect();
-        let Some(&(_, r, _)) = self.hits.iter().find(|h| h.2 == Hot::More) else { return };
+        let Some(&(l, r, _)) = self.hits.iter().find(|h| h.2 == Hot::More) else { return };
         let mut wr = RECT::default();
         // SAFETY: own window.
         unsafe {
@@ -807,8 +807,10 @@ impl Bar {
         let (st, up) = (self.status(), self.integrated());
         // Hangs from the chevron's right end.
         let right = wr.left + ((r + 8.0) * self.scale) as i32;
+        // Centred on the chevron.
+        let centre = wr.left + ((l + r) / 2.0 * self.scale) as i32;
         if let Some(p) = &mut self.pop {
-            p.set_tray(entries);
+            p.set_tray(entries, centre);
             p.toggle(Kind::Tray, right, if up { wr.top } else { wr.bottom }, st, up);
         }
     }

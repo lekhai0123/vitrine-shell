@@ -34,6 +34,8 @@ const WM_UIA_SET: u32 = WM_APP + 4;
 /// Posted to the bar: toggles keep-awake.
 pub const WM_AWAKE: u32 = WM_APP + 31;
 const T_TICK: usize = 1;
+/// While a program's own menu, opened from the tray grid, is up: the grid stays open until the focus goes elsewhere.
+const T_KEEP: usize = 2;
 const W: f32 = 340.0;
 const PAD: f32 = 14.0;
 /// Gap between the bar and the panel, physical.
@@ -54,8 +56,9 @@ pub const WM_TRAY_PICK: u32 = WM_APP + 32;
 const CELL: f32 = 36.0;
 /// Columns of the grid.
 const COLUMNS: usize = 5;
-/// A notification icon as the grid shows it: its name and its picture (premultiplied pixels, size).
-pub type TrayEntry = (String, Option<(Vec<u8>, i32)>);
+/// A notification icon as the grid shows it: its name, its picture (premultiplied pixels, size) and its program's
+/// window.
+pub type TrayEntry = (String, Option<(Vec<u8>, i32)>, isize);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
@@ -125,6 +128,10 @@ struct State {
     tray_bmp: Vec<Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>>,
     /// The name of the tray icon under the pointer.
     tip: Option<ui::menu::Tip>,
+    /// The tray grid hangs centred above or below this point (screen x).
+    anchor: Option<i32>,
+    /// A program's menu opened from the grid: its process, and when it was asked for.
+    keep: Option<(u32, Instant)>,
     /// Opens upwards from `corner` (the bar is at the bottom): `corner` is then the bottom-right one.
     up: bool,
     hits: Vec<(D2D_RECT_F, Act)>,
@@ -321,6 +328,8 @@ impl Flyout {
                 tray: vec![],
                 tray_bmp: vec![],
                 tip: None,
+                anchor: None,
+                keep: None,
                 hits: vec![],
                 hot: None,
                 drag: None,
@@ -348,10 +357,12 @@ impl Flyout {
         }
     }
     /// The icons the tray grid shows, in the order the bar knows them.
-    pub fn set_tray(&mut self, icons: Vec<TrayEntry>) {
+    /// `centre`: screen x of the chevron, which the grid is centred on.
+    pub fn set_tray(&mut self, icons: Vec<TrayEntry>, centre: i32) {
         with(|s| {
             s.tray = icons;
             s.tray_bmp.clear();
+            s.anchor = Some(centre);
         });
     }
     /// `up`: the bar is at the bottom; the panel opens upwards from (`right`, `bottom`), the bar's top edge.
@@ -635,6 +646,10 @@ impl State {
     }
     fn open(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
         (self.kind, self.st, self.corner) = (kind, st, (right, bottom));
+        self.keep = None;
+        // The tray grid is a small, flat panel by the chevron, without a shadow, as on the Windows taskbar.
+        let shadow = if kind == Kind::Tray { 0.0 } else { metrics::SHADOW_SIGMA };
+        self.panel.set_shape(self.look.ap.radius * self.scale, shadow);
         (self.hot, self.drag) = (None, None);
         // SAFETY: plain query.
         let t = unsafe { GetLocalTime() };
@@ -678,7 +693,10 @@ impl State {
             let _ = self.panel.resize(w as u32, h as u32);
         }
         let y = if self.up { self.corner.1 - TOP - ch - (8.0 * self.scale) as i32 } else { self.corner.1 };
-        let (x, y) = (self.corner.0 - w + m - 8, y);
+        let x = match (self.kind, self.anchor) {
+            (Kind::Tray, Some(c)) => c - w / 2,
+            _ => self.corner.0 - w + m - 8,
+        };
         // SAFETY: own window.
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
@@ -1143,6 +1161,41 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 s.dirty();
             });
         }
+        WM_TIMER if w.0 == T_KEEP => {
+            // Decided first, acted on after: closing borrows the state again.
+            let verdict = with(|s| {
+                let Some((pid, since)) = s.keep else { return Some(false) };
+                // SAFETY: plain queries.
+                let (fg, mut p) = (unsafe { GetForegroundWindow() }, 0);
+                unsafe { GetWindowThreadProcessId(fg, Some(&mut p)) };
+                if fg == s.hwnd {
+                    // Back in the grid: closes again on the next click outside.
+                    s.keep = None;
+                    return Some(false);
+                }
+                if !s.open {
+                    return Some(false);
+                }
+                // The menu is up, or about to be: menus often do not take the focus themselves.
+                let early = since.elapsed().as_millis() < 600 && (p == pid || p == std::process::id());
+                if menu_of(pid) || early {
+                    return None;
+                }
+                // The menu is gone, or the focus went elsewhere.
+                s.keep = None;
+                Some(true)
+            })
+            .flatten();
+            if let Some(close_it) = verdict {
+                // SAFETY: own timer.
+                unsafe {
+                    let _ = KillTimer(Some(h), T_KEEP);
+                }
+                if close_it {
+                    close(h);
+                }
+            }
+        }
         WM_TIMER => {
             with(|s| {
                 // The player never did what was asked: show what it really does.
@@ -1191,7 +1244,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             };
         }
         WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => {
-            close(h);
+            // The program's menu took the focus; T_KEEP decides.
+            if with(|s| s.keep.is_none()).unwrap_or(true) {
+                close(h);
+            }
         }
         WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => hide(h),
         WM_UIA_SET => {
@@ -1234,7 +1290,19 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_RBUTTONUP => {
             // A program's own menu, from the tray grid.
             if let Some(Some(Act::Tray(k))) = with(|s| s.at(l).map(|i| s.hits[i].1)) {
-                hide(h);
+                // The grid stays open while the program's menu is up, as on the Windows taskbar.
+                with(|s| {
+                    let mut pid = 0;
+                    if let Some(e) = s.tray.get(k) {
+                        // SAFETY: plain query.
+                        unsafe { GetWindowThreadProcessId(HWND(e.2 as _), Some(&mut pid)) };
+                    }
+                    s.keep = Some((pid, Instant::now()));
+                });
+                // SAFETY: own window.
+                unsafe {
+                    let _ = SetTimer(Some(h), T_KEEP, 150, None);
+                }
                 let owner = with(|s| s.owner).unwrap_or_default();
                 // SAFETY: posting to the bar.
                 unsafe {
@@ -1303,4 +1371,37 @@ fn tray_grid(f: &mut Frame, bmps: &[Option<windows::Win32::Graphics::Direct2D::I
         }
     }
     Ok(())
+}
+
+/// A menu of `pid` is on screen: Windows' own (#32768) or a program's popup without a title bar (Qt, WinForms,
+/// Electron), visible and not a tooltip.
+fn menu_of(pid: u32) -> bool {
+    struct Find(u32, bool);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` points to the Find below, alive during the enumeration; plain queries.
+        unsafe {
+            let f = &mut *(l.0 as *mut Find);
+            let mut p = 0;
+            GetWindowThreadProcessId(h, Some(&mut p));
+            if p != f.0 || !IsWindowVisible(h).as_bool() {
+                return true.into();
+            }
+            let mut c = [0u16; 32];
+            let n = GetClassNameW(h, &mut c);
+            let class = platform_windows::from_wide(&c[..n.max(0) as usize]);
+            let style = GetWindowLongW(h, GWL_STYLE) as u32;
+            let popup = style & WS_POPUP.0 != 0 && style & WS_CAPTION.0 != WS_CAPTION.0;
+            if class == "#32768" || (popup && !class.starts_with("tooltips")) {
+                f.1 = true;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut f = Find(pid, false);
+    // SAFETY: callback only reads; `f` outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    f.1
 }

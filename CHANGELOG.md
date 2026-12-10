@@ -23,7 +23,8 @@ follow [Semantic Versioning](https://semver.org/).
   application's name is not shown there.
 - Menu bar: the notification icons that do not fit open in a grid, as in the Windows taskbar's overflow, instead of a
   list with submenus: the name shows under the pointer, a left click opens the program, a right click its own menu.
-  It closes on a click outside it, on the bar, or on the chevron again.
+  It hangs centred on the chevron, without a shadow, and stays open while a program's menu opened from it is up;
+  it closes on a click outside it, on the bar, or on the chevron again.
 - Dock: *Lock Dock*, in the dock's right-click menu and in *Settings › Dock*, keeps the dock in sight (it never
   hides); unlocking brings back the hiding it had before.
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the
