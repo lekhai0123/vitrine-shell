@@ -620,12 +620,12 @@ impl State {
         let (cw, ch) = (w - 2 * m, (self.height() * self.scale) as i32);
         // No shadow margin on the bar's side: it would cover the bar.
         let h = ch + m + TOP;
-        let top = if self.up { m } else { TOP };
-        self.panel.set_rect([m as f32, top as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
+        // The content is laid out from TOP either way; opening upwards only moves the window.
+        self.panel.set_rect([m as f32, TOP as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
         if self.panel.size() != (w as u32, h as u32) {
             let _ = self.panel.resize(w as u32, h as u32);
         }
-        let y = if self.up { self.corner.1 - ch - m - (8.0 * self.scale) as i32 } else { self.corner.1 };
+        let y = if self.up { self.corner.1 - TOP - ch - (8.0 * self.scale) as i32 } else { self.corner.1 };
         let (x, y) = (self.corner.0 - w + m - 8, y);
         // SAFETY: own window.
         unsafe {

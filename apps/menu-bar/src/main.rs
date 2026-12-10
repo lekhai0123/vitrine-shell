@@ -4,6 +4,7 @@
 //! menu-bar [--safe] [--quit]
 mod bright;
 mod calendar;
+mod corner;
 mod flyout;
 mod media;
 mod sys;
@@ -97,8 +98,9 @@ pub struct Bar {
     tip: Option<ui::menu::Tip>,
     /// A window covers the whole screen (a video, a game, a presentation): the bar is out of sight.
     fullscreen: bool,
-    /// Integrated: the parts of the window that take input, (left end, right start) physical.
-    region: Option<(i32, i32)>,
+    /// Integrated: the left corner (the Vitrine menu, CPU and memory), a window of its own.
+    corner: Option<corner::Corner>,
+    corner_hot: bool,
     /// Watches the foreground window's moves, to notice it going fullscreen without a change of focus.
     fg_hook: Option<HWINEVENTHOOK>,
 }
@@ -111,6 +113,11 @@ fn with<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
 }
 
 /// A plain milky strip: no background source at all, so nothing of the wallpaper's colours shows.
+/// See `Bar::glass_params`.
+fn glass_of(l: &Look) -> GlassParams {
+    if l.ap.bar_integrated() && !l.ap.dock_fixed() { l.params(Role::Icons) } else { params(l) }
+}
+
 fn params(l: &Look) -> GlassParams {
     GlassParams { backend: Backend::Flat, highlight: 0.0, ..l.params(Role::Text) }
 }
@@ -204,6 +211,78 @@ impl Bar {
     fn integrated(&self) -> bool {
         self.look.ap.bar_integrated()
     }
+    /// Glass of the bar. Integrated beside a floating dock: the dock's own liquid glass; otherwise the milky bar
+    /// (over the fixed dock nothing of it is drawn but the contents).
+    fn glass_params(&self) -> GlassParams {
+        glass_of(&self.look)
+    }
+    fn palette(&self) -> Palette {
+        if self.integrated() && !self.look.ap.dock_fixed() {
+            self.look.on_glass(self.panel.backdrop_dark())
+        } else {
+            milky(self.look.palette)
+        }
+    }
+    /// Show-desktop strip at the far right: only where the bar meets the screen corner.
+    fn desktop_strip(&self) -> f32 {
+        if self.integrated() && !self.look.ap.dock_fixed() { 0.0 } else { DESKTOP }
+    }
+    /// Width of the integrated right corner, logical, as `draw` lays it out from the right edge.
+    fn right_width(&mut self) -> f32 {
+        let (time, date) = clock_lines(self.look.ap.bar_seconds);
+        let cw = Canvas::measure_with(&mut self.text, 3, Font::Body, &time)
+            .unwrap_or(60.0)
+            .max(Canvas::measure_with(&mut self.text, 12, Font::Small, &date).unwrap_or(70.0));
+        let bat = if sys::battery().is_some() { 62.0 } else { 0.0 };
+        let awake = if self.awake { 30.0 } else { 0.0 };
+        let windows_tray = if self.look.ap.replace_taskbar && !ui::appearance::safe_mode() && !self.look.ap.tray_icons {
+            34.0
+        } else {
+            0.0
+        };
+        let chevron = if self.tray.is_some() { 38.0 } else { 8.0 };
+        self.desktop_strip() + 14.0 + cw + 18.0 + 64.0 + bat + awake + windows_tray + chevron + 8.0
+    }
+    /// The left corner window, at the screen's bottom left.
+    fn place_corner(&mut self, m: RECT, gap: i32) -> Result<()> {
+        let fixed = self.look.ap.dock_fixed();
+        let new = self.corner.is_none();
+        if new {
+            let c = corner::Corner::new(self.hwnd, self.glass_params(), self.palette())?;
+            c.panel.prepare();
+            self.corner = Some(c);
+        }
+        let (scale, h, load) = (self.scale, self.height(), self.load_text.clone());
+        let radius = if fixed { 0.0 } else { self.look.ap.radius.min(self.bar_height() / 2.0) * scale };
+        let full = self.fullscreen;
+        let Some(c) = &mut self.corner else { return Ok(()) };
+        let w = (c.width(&load) * scale).round() as i32;
+        c.panel.set_bare(fixed);
+        if c.panel.size() != (w as u32, h as u32) {
+            c.panel.resize(w as u32, h as u32)?;
+        }
+        c.panel.set_rect([0.0, 0.0, w as f32, h as f32], radius);
+        if !full {
+            // SAFETY: own window.
+            unsafe {
+                SetWindowPos(
+                    c.hwnd,
+                    Some(HWND_TOPMOST),
+                    m.left + gap,
+                    m.bottom - gap - h,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+            }
+        }
+        c.panel.moved()?;
+        // Prepared out of sight; shown once it is in place (its first frame follows with the bar's).
+        if new && !full {
+            c.panel.reveal();
+        }
+        Ok(())
+    }
     /// Logical height: the top bar's, or the fixed dock's when integrated.
     fn bar_height(&self) -> f32 {
         if self.integrated() { self.look.ap.fixed_bar_height() } else { HEIGHT }
@@ -227,15 +306,27 @@ impl Bar {
             let mut r = mi.rcMonitor;
             r.bottom = r.top + self.height();
             let integrated = self.integrated();
+            let fixed = self.look.ap.dock_fixed();
+            // Beside a floating dock the corners float too, as pills the dock's distance from the edges.
+            let gap = if fixed { 0 } else { (6.0 * self.scale).round() as i32 };
+            let pill =
+                if integrated && !fixed { self.look.ap.radius.min(self.bar_height() / 2.0) * self.scale } else { 0.0 };
             if integrated {
-                // Along the bottom edge; the fixed dock keeps the space, the corners are drawn over its glass.
-                r = RECT { top: mi.rcMonitor.bottom - self.height(), ..mi.rcMonitor };
+                // The right corner, as wide as its contents; over the fixed dock it is drawn on its glass.
+                let m = mi.rcMonitor;
+                let w = (self.right_width() * self.scale).round() as i32;
+                r = RECT {
+                    left: m.right - gap - w,
+                    top: m.bottom - gap - self.height(),
+                    right: m.right - gap,
+                    bottom: m.bottom - gap,
+                };
                 self.release();
-                self.panel.set_bare(self.look.ap.dock_fixed());
+                self.panel.set_bare(fixed);
+                self.place_corner(m, gap)?;
             } else {
                 self.panel.set_bare(false);
-                let _ = SetWindowRgn(self.hwnd, None, true);
-                self.region = None;
+                self.corner = None;
             }
             if integrated {
             } else if self.look.ap.bar_reserve {
@@ -255,7 +346,7 @@ impl Bar {
             if self.panel.size() != (w, h) {
                 self.panel.resize(w, h)?;
             }
-            self.panel.set_rect([0.0, 0.0, w as f32, h as f32], 0.0);
+            self.panel.set_rect([0.0, 0.0, w as f32, h as f32], pill);
             if self.fullscreen {
                 // Stays out of sight; placed again when the fullscreen window goes.
                 return Ok(());
@@ -364,11 +455,17 @@ impl Bar {
             self.pop = None;
             self.hide_tip();
             self.panel.park();
+            if let Some(c) = &self.corner {
+                c.panel.park();
+            }
         } else {
             let _ = self.place();
             self.panel.resume(std::time::Duration::from_millis(150));
             self.paint();
             self.panel.reveal();
+            if let Some(c) = &self.corner {
+                c.panel.reveal();
+            }
         }
     }
 
@@ -383,7 +480,7 @@ impl Bar {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let pal = milky(self.look.palette);
+        let pal = self.palette();
         self.panel.set_palette(pal);
         let (s, fg) = (self.scale, pal.text);
         let w = self.panel.size().0 as f32 / s;
@@ -393,6 +490,7 @@ impl Bar {
         let integrated = self.integrated();
         let lines = clock_lines(self.look.ap.bar_seconds);
         let hh = self.bar_height();
+        let desk = self.desktop_strip();
         let (bat, awake) = (sys::battery(), self.awake);
         // Icons of other programs, newest last, with bitmaps made for those that changed.
         let icons: Vec<tray::Icon> = self
@@ -439,27 +537,25 @@ impl Bar {
                 }
                 Ok(())
             };
-            mark(&c, 8.0, 40.0, Hot::Logo)?;
-            c.label(1, Font::Glyph, "\u{E9F5}", rect(15.0, 0.0, 24.0, hh), fg)?;
-            if integrated {
-                // Left corner: CPU and memory instead of the application's name.
-                if !load.is_empty() {
-                    let lw = c.measure(9, Font::Small, &load)?;
-                    c.label(9, Font::Small, &load, rect(50.0, 0.0, lw + 4.0, hh), fg)?;
-                }
-            } else {
+            // Integrated: the Vitrine menu, CPU and memory are in the left corner's own window.
+            if !integrated {
+                mark(&c, 8.0, 40.0, Hot::Logo)?;
+                c.label(1, Font::Glyph, "\u{E9F5}", rect(15.0, 0.0, 24.0, hh), fg)?;
+
                 let tw = c.measure(2, Font::Title, &app)?.min(420.0);
                 mark(&c, 44.0, 64.0 + tw, Hot::App)?;
                 c.label(2, Font::Title, &app, rect(54.0, 0.0, 420.0, hh), fg)?;
             }
             // Right side, laid out from the edge inwards.
             let cw = c.measure(3, Font::Body, &time)?;
-            let end = w - DESKTOP;
-            hits.push((end, w + 1.0, Hot::Desktop));
-            if hot == Some(Hot::Desktop) {
-                c.rrect(rect(end, 0.0, DESKTOP, hh), 0.0, fg, 0.16)?;
+            let end = w - desk;
+            if desk > 0.0 {
+                hits.push((end, w + 1.0, Hot::Desktop));
+                if hot == Some(Hot::Desktop) {
+                    c.rrect(rect(end, 0.0, desk, hh), 0.0, fg, 0.16)?;
+                }
+                c.rrect(rect(end, 6.0, 1.0, hh - 12.0), 0.0, fg, 0.35)?;
             }
-            c.rrect(rect(end, 6.0, 1.0, hh - 12.0), 0.0, fg, 0.35)?;
             let mut mark = |c: &Canvas, l: f32, r: f32, what: Hot| -> Result<()> {
                 hits.push((l, r, what));
                 if hot == Some(what) {
@@ -510,8 +606,8 @@ impl Bar {
                 c.label(11, Font::Icon, "\u{E70E}", rect(left + 6.0, 0.0, 24.0, hh), fg)?;
             }
             if integrated {
-                // No search here; the icons of other programs wait behind one button.
-                x = left + 30.0;
+                // No search here; the icons of other programs wait behind one button, left of the status.
+                x = left - 4.0;
             } else {
                 x = left - 46.0;
                 mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
@@ -566,35 +662,12 @@ impl Bar {
         self.hits = hits;
         self.shown = shown;
         self.spare = spare;
-        self.clip_corners();
         self.publish_places();
+        let (scale, hh, load, hot) = (self.scale, self.bar_height(), self.load_text.clone(), self.corner_hot);
+        if let Some(c) = &mut self.corner {
+            c.draw(scale, hh, &load, fg, hot)?;
+        }
         Ok(())
-    }
-
-    /// Integrated: only the corners take input; the middle belongs to the dock and the windows below.
-    fn clip_corners(&mut self) {
-        if !self.integrated() {
-            return;
-        }
-        let w = self.panel.size().0 as i32;
-        let half = self.panel.size().0 as f32 / self.scale / 2.0;
-        let left = self.hits.iter().filter(|h| h.1 < half).map(|h| h.1).fold(0.0, f32::max) + 12.0;
-        let left = left.max(if self.load_text.is_empty() { 48.0 } else { 220.0 });
-        let right = self.hits.iter().filter(|h| h.0 > half).map(|h| h.0).fold(half * 2.0, f32::min) - 8.0;
-        let r = ((left * self.scale) as i32, (right * self.scale) as i32);
-        if self.region == Some(r) {
-            return;
-        }
-        self.region = Some(r);
-        let h = self.height();
-        // SAFETY: regions handed to the window, which owns them afterwards.
-        unsafe {
-            let a = CreateRectRgn(0, 0, r.0, h);
-            let b = CreateRectRgn(r.1, 0, w, h);
-            let _ = CombineRgn(Some(a), Some(a), Some(b), RGN_OR);
-            let _ = DeleteObject(b.into());
-            let _ = SetWindowRgn(self.hwnd, Some(a), true);
-        }
     }
 
     /// Tells the tray where each icon is, for programs that ask (`Shell_NotifyIconGetRect`).
@@ -667,8 +740,9 @@ impl Bar {
 
     fn restyle(&mut self) {
         self.look = Look::current();
-        self.panel.restyle(params(&self.look), self.look.palette);
+        self.panel.restyle(self.glass_params(), self.look.palette);
         self.panel.reset_background();
+        self.corner = None;
         let _ = self.place();
         self.timers();
         if !self.look.ap.bar_system {
@@ -925,7 +999,36 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             }
         }
         WM_BG => {
-            with(|b| b.dirty());
+            with(|b| {
+                if b.panel.on_background(w.0).unwrap_or(true) {
+                    b.dirty()
+                }
+            });
+        }
+        corner::WM_CORNER => {
+            with(|b| match w.0 {
+                0 | 1 => {
+                    let hot = w.0 == 1;
+                    if b.corner_hot != hot {
+                        b.corner_hot = hot;
+                        b.dirty();
+                    }
+                }
+                3 => {
+                    let new = b.corner.as_mut().is_some_and(|c| c.panel.on_background(l.0 as usize).unwrap_or(true));
+                    if new {
+                        b.dirty()
+                    }
+                }
+                _ => {}
+            });
+            if w.0 == 2 {
+                logo_menu(h);
+                with(|b| {
+                    b.corner_hot = false;
+                    b.dirty();
+                });
+            }
         }
         WM_SYS => {
             with(|b| {
@@ -971,6 +1074,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                 } else {
                     b.timers();
+                }
+                if b.integrated() {
+                    let _ = b.place();
                 }
                 b.dirty();
             });
@@ -1185,7 +1291,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             CreateWindowExW(ex, CLASS, w!("Vitrine Menu Bar"), WS_POPUP, 0, 0, 100, 30, None, None, Some(inst), None)?;
         RAW.set(hwnd.0 as isize);
         let look = Look::current();
-        let panel = Panel::new(hwnd, 100, 30, params(&look), look.palette, WM_BG)?;
+        let panel = Panel::new(hwnd, 100, 30, glass_of(&look), look.palette, WM_BG)?;
         let wake = Wake(hwnd.0 as isize, WM_SYS);
         BAR.set(Some(Bar {
             hwnd,
@@ -1211,7 +1317,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             tip: None,
             fullscreen: false,
             fg_hook: None,
-            region: None,
+            corner: None,
+            corner_hot: false,
         }));
         with(|b| {
             let _ = b.place();

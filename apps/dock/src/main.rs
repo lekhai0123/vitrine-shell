@@ -1271,7 +1271,7 @@ impl Dock {
 
     fn restyle(&mut self) {
         self.look = Look::current();
-        self.panel.restyle(self.look.params(Role::Icons), self.look.palette);
+        self.panel.restyle(glass(&self.look), self.look.palette);
         self.panel.set_shape(self.look.ap.radius, if self.fixed() { 0.0 } else { 8.0 });
         let h = HWND(self.foreground as _);
         self.follow(h);
@@ -1279,6 +1279,18 @@ impl Dock {
         let _ = self.place();
         self.corners.apply(self.hwnd, &self.look.ap);
         self.refresh();
+    }
+}
+
+/// The dock's glass. The fixed bar keeps its screen space, so only the wallpaper is ever behind it: its glass is made
+/// from the wallpaper itself. It looks the same as live glass, costs less, and needs no exclusion from capture, so it
+/// shows in screenshots, recordings, screen sharing and Remote Desktop.
+fn glass(look: &Look) -> theme::GlassParams {
+    let p = look.params(Role::Icons);
+    if look.ap.dock_fixed() && p.backend != theme::Backend::Flat {
+        theme::GlassParams { backend: theme::Backend::Wallpaper, ..p }
+    } else {
+        p
     }
 }
 
@@ -2046,7 +2058,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         platform_windows::log::mark("dock: windows");
         let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
-        let mut panel = Panel::new(hwnd, 100, 100, look.params(Role::Icons), look.palette, WM_BG)?;
+        let mut panel = Panel::new(hwnd, 100, 100, glass(&look), look.palette, WM_BG)?;
         panel.set_shape(look.ap.radius, if look.ap.dock_fixed() { 0.0 } else { 8.0 });
         panel.prepare();
         let (itx, icon_rx) = channel();
