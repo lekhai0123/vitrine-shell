@@ -123,6 +123,8 @@ const T_SNIP: usize = 5;
 const T_TRAY: usize = 9;
 /// A file held over a running app's icon: its window comes to the front (or its preview stays open).
 const T_SPRING: usize = 10;
+/// Looks every half minute whether an animated wallpaper started or stopped (see `animated_wallpaper`).
+const T_WALL: usize = 11;
 /// How long a dragged file rests on an icon or a preview before the window comes forward, ms.
 pub const SPRING_MS: u32 = 800;
 /// From the menu bar: show the taskbar for its notification area.
@@ -199,6 +201,8 @@ struct Dock {
     attention: HashSet<isize>,
     press: Option<(i32, i32, usize)>,
     dragging: Option<usize>,
+    /// An animated wallpaper was found (see `animated_wallpaper`).
+    animated: bool,
     /// Intervals between consecutive animation frames, ms.
     frames: Vec<f64>,
     was_animating: bool,
@@ -445,6 +449,14 @@ impl Dock {
                 SHAppBarMessage(ABM_SETPOS, &mut d);
                 self.reserved = Some(d.rc);
             }
+        }
+    }
+    /// The fixed bar over an animated wallpaper: once a frame of it is in, the glass holds it and stops capturing,
+    /// which also lets captures and Remote Desktop see the bar. A snipping session or a new wallpaper lets go;
+    /// the next frame is held again.
+    fn hold_frame(&mut self) {
+        if self.fixed() && self.animated && self.exposed.is_none() && !self.fullscreen {
+            self.panel.expose(true);
         }
     }
     /// Leaves the AppBar list, so maximised windows get the space back.
@@ -1271,7 +1283,10 @@ impl Dock {
 
     fn restyle(&mut self) {
         self.look = Look::current();
-        self.panel.restyle(glass(&self.look), self.look.palette);
+        // A held frame first lets go, so that a new background starts live.
+        self.panel.expose(false);
+        self.animated = animated_wallpaper();
+        self.panel.restyle(glass(&self.look, self.animated), self.look.palette);
         self.panel.set_shape(self.look.ap.radius, if self.fixed() { 0.0 } else { 8.0 });
         let h = HWND(self.foreground as _);
         self.follow(h);
@@ -1285,12 +1300,49 @@ impl Dock {
 /// The dock's glass. The fixed bar keeps its screen space, so only the wallpaper is ever behind it: its glass is made
 /// from the wallpaper itself. It looks the same as live glass, costs less, and needs no exclusion from capture, so it
 /// shows in screenshots, recordings, screen sharing and Remote Desktop.
-fn glass(look: &Look) -> theme::GlassParams {
+///
+/// An animated wallpaper is not the picture Windows knows: there the bar takes one frame of the screen behind it
+/// (live glass) and holds it, which makes it visible to captures again (see `Dock::hold_frame`).
+fn glass(look: &Look, animated: bool) -> theme::GlassParams {
     let p = look.params(Role::Icons);
-    if look.ap.dock_fixed() && p.backend != theme::Backend::Flat {
+    if look.ap.dock_fixed() && p.backend != theme::Backend::Flat && !animated {
         theme::GlassParams { backend: theme::Backend::Wallpaper, ..p }
     } else {
         p
+    }
+}
+
+/// An animated wallpaper (Wallpaper Engine, Lively and the like) draws in a window of its own behind the desktop
+/// icons: a child of the WorkerW that holds no icons, or of Progman beside its icon view. On a plain desktop those
+/// have no other visible children. `VITRINE_TEST_ANIMATED_WALLPAPER` pretends there is one, for tests.
+fn animated_wallpaper() -> bool {
+    if std::env::var_os("VITRINE_TEST_ANIMATED_WALLPAPER").is_some() {
+        return true;
+    }
+    // SAFETY: plain window queries.
+    unsafe {
+        let drawn_in = |parent: HWND| {
+            let mut c = GetWindow(parent, GW_CHILD).ok();
+            while let Some(h) = c {
+                let mut b = [0u16; 32];
+                let n = GetClassNameW(h, &mut b);
+                if IsWindowVisible(h).as_bool()
+                    && platform_windows::from_wide(&b[..n.max(0) as usize]) != "SHELLDLL_DefView"
+                {
+                    return true;
+                }
+                c = GetWindow(h, GW_HWNDNEXT).ok();
+            }
+            false
+        };
+        let mut w = FindWindowExW(None, None, w!("WorkerW"), None).ok();
+        while let Some(h) = w {
+            if FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).is_err() && drawn_in(h) {
+                return true;
+            }
+            w = FindWindowExW(None, Some(h), w!("WorkerW"), None).ok();
+        }
+        FindWindowW(w!("Progman"), None).is_ok_and(drawn_in)
     }
 }
 
@@ -1525,6 +1577,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 if d.panel.on_background(w.0).unwrap_or(true) && !d.animating() {
                     d.dirty()
                 }
+                d.hold_frame();
             });
         }
         WM_ICON => {
@@ -1608,6 +1661,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                 T_VISIBLE => {
                     d.checking = false;
                     d.update_visibility();
+                }
+                T_WALL => {
+                    if d.fixed() && animated_wallpaper() != d.animated {
+                        d.restyle();
+                    }
                 }
                 T_SPRING => {
                     if d.file_drag
@@ -1895,7 +1953,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             });
         }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
-            with(|d| d.panel.reset_background());
+            with(|d| {
+                d.panel.expose(false);
+                d.panel.reset_background();
+            });
         }
         WM_WTSSESSION_CHANGE => {
             with(|d| match w.0 {
@@ -2058,7 +2119,8 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         platform_windows::log::mark("dock: windows");
         let scale = ui::dpi(hwnd) as f32 / 96.0;
         let look = Look::current();
-        let mut panel = Panel::new(hwnd, 100, 100, glass(&look), look.palette, WM_BG)?;
+        let animated = animated_wallpaper();
+        let mut panel = Panel::new(hwnd, 100, 100, glass(&look, animated), look.palette, WM_BG)?;
         panel.set_shape(look.ap.radius, if look.ap.dock_fixed() { 0.0 } else { 8.0 });
         panel.prepare();
         let (itx, icon_rx) = channel();
@@ -2107,6 +2169,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             fullscreen: false,
             replaced: false,
             reserved: None,
+            animated,
             foreground: GetForegroundWindow().0 as isize,
             attention: HashSet::new(),
             press: None,
@@ -2143,6 +2206,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 d.doze();
                 let _ = ShowWindow(sensor, SW_SHOWNOACTIVATE);
                 platform_windows::log::mark("dock: shown");
+                let _ = SetTimer(Some(d.hwnd), T_WALL, 30_000, None);
             }
             d.dirty()
         });

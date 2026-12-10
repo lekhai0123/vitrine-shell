@@ -15,7 +15,9 @@ follow [Semantic Versioning](https://semver.org/).
   bottom edge with the icons in the middle, like the Windows taskbar. It is always in sight and keeps its space, so
   maximised windows and web pages end above it; icons still grow under the pointer. Only the wallpaper is ever
   behind it, so its glass is made from the wallpaper: it looks the same as live glass and also shows in screenshots,
-  recordings, screen sharing and Remote Desktop.
+  recordings, screen sharing and Remote Desktop. Over an animated wallpaper (Wallpaper Engine, Lively) it takes one
+  frame of the screen behind it instead and holds it, so it still shows there; a new wallpaper or a screenshot takes
+  a fresh frame.
 - Menu bar: an *integrated* place, in *Settings › Menu Bar › Place*: its contents move to the bottom corners. On the
   left the Vitrine menu and CPU and memory; on the right a ^ button for the notification icons, network, volume and
   battery, and the time over the date, as on the Windows taskbar. With the fixed dock they sit on its glass in one
