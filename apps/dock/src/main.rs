@@ -544,6 +544,7 @@ impl Dock {
     /// Where the dock goes in z-order: on top, except below the integrated menu bar, whose corners are drawn over
     /// the fixed bar's glass (the dock's input covers only its icons, so nothing is hidden from the pointer).
     fn z_after(&self) -> HWND {
+        BELOW_CORNERS.set(self.fixed() && self.look.ap.bar_integrated());
         if self.fixed() && self.look.ap.bar_integrated() {
             // Below both corners: the left one is kept just below the right one by the menu bar.
             // SAFETY: plain queries.
@@ -1560,7 +1561,34 @@ fn xy(l: LPARAM) -> (i32, i32) {
     ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32)
 }
 
+/// The fixed dock under the integrated menu bar's corners: whatever would raise one of its windows (a click, an
+/// app coming forward, an animation), it goes just below the left corner instead.
+fn stay_below_corners(l: LPARAM) {
+    // SAFETY: WM_WINDOWPOSCHANGING's lParam is a WINDOWPOS the system lets us change.
+    let p = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
+    if p.flags.contains(SWP_NOZORDER) {
+        return;
+    }
+    // Not from the dock's state: a click raises the dock while that state is busy with the click.
+    if !BELOW_CORNERS.get() {
+        return;
+    }
+    // SAFETY: plain queries.
+    let after =
+        unsafe { FindWindowW(w!("VitrineMenuBarCorner"), None).or_else(|_| FindWindowW(w!("VitrineMenuBar"), None)) };
+    if let Ok(a) = after
+        && a != p.hwnd
+    {
+        p.hwndInsertAfter = a;
+    }
+}
+
+thread_local!(static BELOW_CORNERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_WINDOWPOSCHANGING {
+        stay_below_corners(l);
+    }
     match m {
         WM_PAINT => {
             with(Dock::paint);
@@ -2036,6 +2064,11 @@ unsafe extern "system" fn sensorproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         // SAFETY: same thread, same state.
         WM_MOUSEWHEEL | WM_CAPTURECHANGED | 0x02A3 | WM_GETOBJECT => unsafe { wndproc(dock, m, w, l) },
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_WINDOWPOSCHANGING => {
+            stay_below_corners(l);
+            // SAFETY: forwarding.
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
         WM_DESTROY => {
             uia::List::release(h);
             LRESULT(0)

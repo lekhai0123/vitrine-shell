@@ -44,6 +44,8 @@ follow [Semantic Versioning](https://semver.org/).
 - First report from Windows 11: 25H2 (build 26200), 4K at 200% scaling (in #5).
 
 ### Fixed
+- Fixed dock with the integrated menu bar: clicking a dock icon (and other things that raise the dock) covered both
+  corners for a moment or until the next refresh. The dock's windows now always stay below the corners.
 - Dock: with *Reserve screen space* on, quitting the dock kept the space reserved (it registered again instead of
   leaving); maximised windows now get it back at once.
 - Menu bar: fullscreen videos, games and presentations were covered at the top. The bar now goes out of sight while
