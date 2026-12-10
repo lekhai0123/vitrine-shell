@@ -108,6 +108,8 @@ struct State {
     month: (i32, u32),
     /// Top-right corner the panel hangs from.
     corner: (i32, i32),
+    /// Opens upwards from `corner` (the bar is at the bottom): `corner` is then the bottom-right one.
+    up: bool,
     hits: Vec<(D2D_RECT_F, Act)>,
     hot: Option<usize>,
     drag: Option<Act>,
@@ -297,6 +299,7 @@ impl Flyout {
                 usage: None,
                 month: (2000, 1),
                 corner: (0, 0),
+                up: false,
                 hits: vec![],
                 hot: None,
                 drag: None,
@@ -309,7 +312,9 @@ impl Flyout {
     }
 
     /// `right`/`bottom`: corner of the bar the panel hangs from.
-    pub fn toggle(&mut self, kind: Kind, right: i32, bottom: i32, st: Status) {
+    /// `up`: the bar is at the bottom; the panel opens upwards from (`right`, `bottom`), the bar's top edge.
+    pub fn toggle(&mut self, kind: Kind, right: i32, bottom: i32, st: Status, up: bool) {
+        with(|s| s.up = up);
         let visible = with(|s| s.open).unwrap_or(false);
         // Clicking the bar already closed an open panel by taking the focus away.
         let same = with(|s| s.kind == kind && s.closed.is_some_and(|t| t.elapsed().as_millis() < 250)).unwrap_or(false);
@@ -613,13 +618,15 @@ impl State {
         let m = metrics::SHADOW_MARGIN;
         let w = (W * self.scale) as i32 + 2 * m;
         let (cw, ch) = (w - 2 * m, (self.height() * self.scale) as i32);
-        // No shadow margin at the top: it would cover the bar.
+        // No shadow margin on the bar's side: it would cover the bar.
         let h = ch + m + TOP;
-        self.panel.set_rect([m as f32, TOP as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
+        let top = if self.up { m } else { TOP };
+        self.panel.set_rect([m as f32, top as f32, cw as f32, ch as f32], self.look.ap.radius * self.scale);
         if self.panel.size() != (w as u32, h as u32) {
             let _ = self.panel.resize(w as u32, h as u32);
         }
-        let (x, y) = (self.corner.0 - w + m - 8, self.corner.1);
+        let y = if self.up { self.corner.1 - ch - m - (8.0 * self.scale) as i32 } else { self.corner.1 };
+        let (x, y) = (self.corner.0 - w + m - 8, y);
         // SAFETY: own window.
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);

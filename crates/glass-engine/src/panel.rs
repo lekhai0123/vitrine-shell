@@ -57,6 +57,8 @@ pub struct Panel {
     /// The luminance readback waits for the GPU, so it does not run on every background frame.
     measured: Option<Instant>,
     measure_every: Duration,
+    /// No glass and no fill: only what the owner draws, on a transparent window (over another panel's glass).
+    bare: bool,
 }
 
 impl Panel {
@@ -84,6 +86,7 @@ impl Panel {
             renders: 0,
             unchanged: 0,
             blurred: false,
+            bare: false,
             frozen: false,
             animating: false,
             paused: false.into(),
@@ -403,7 +406,31 @@ impl Panel {
         Ok(())
     }
 
+    /// Draw only the owner's content, on transparency: for contents that sit on another panel's glass.
+    pub fn set_bare(&mut self, on: bool) {
+        self.bare = on;
+    }
+
     pub fn render(&mut self, overlay: impl FnOnce(&ID2D1DeviceContext) -> Result<()>) -> Result<()> {
+        if self.bare {
+            // SAFETY: Begin/End pair on the surface's own context.
+            unsafe {
+                self.surface.d2d.BeginDraw();
+                self.surface.d2d.Clear(Some(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F::default()));
+                // ClearType needs an opaque background; on transparency it comes out faint.
+                self.surface
+                    .d2d
+                    .SetTextAntialiasMode(windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                let r = overlay(&self.surface.d2d);
+                self.surface
+                    .d2d
+                    .SetTextAntialiasMode(windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+                self.surface.d2d.EndDraw(None, None)?;
+                r?;
+            }
+            self.renders += 1;
+            return self.surface.present();
+        }
         let (w, h) = self.surface.size;
         let m = metrics::SHADOW_MARGIN as f32;
         let rect = self.rect.map_or([m, m, w as f32 - 2.0 * m, h as f32 - 2.0 * m], |r| r.0);

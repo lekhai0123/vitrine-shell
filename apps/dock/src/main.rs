@@ -465,8 +465,7 @@ impl Dock {
             _ => (w.bottom - w.top) as f32 / self.scale,
         } * 0.82;
         // The bar is as low as the Windows taskbar; its icons follow the size setting within that.
-        let want =
-            if self.fixed() { (self.look.ap.dock_size * 0.62).clamp(24.0, 40.0) } else { self.look.ap.dock_size };
+        let want = if self.fixed() { self.look.ap.fixed_bar_icon() } else { self.look.ap.dock_size };
         layout::fit(&self.kinds(), want, room - 60.0)
     }
     fn thickness(&self) -> f32 {
@@ -521,13 +520,24 @@ impl Dock {
         // Nothing may show over a full-screen application.
         let (x, y) = if self.fullscreen { (PARKED, PARKED) } else { (x, y) };
         // SAFETY: own window.
-        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)? };
+        unsafe { SetWindowPos(self.hwnd, Some(self.z_after()), x, y, w, h, SWP_NOACTIVATE)? };
         // The glass never leaves this band, only icons and labels do.
         let band = self.strip(main as f32 / self.scale, self.extent(false).1);
         self.panel.set_band(Some(band));
         self.region = None;
         self.clip();
         self.panel.moved()
+    }
+
+    /// Where the dock goes in z-order: on top, except below the integrated menu bar, whose corners are drawn over
+    /// the fixed bar's glass (the dock's input covers only its icons, so nothing is hidden from the pointer).
+    fn z_after(&self) -> HWND {
+        if self.fixed() && self.look.ap.bar_integrated() {
+            // SAFETY: plain query.
+            unsafe { FindWindowW(w!("VitrineMenuBar"), None) }.unwrap_or(HWND_TOPMOST)
+        } else {
+            HWND_TOPMOST
+        }
     }
 
     /// Input area: everything outside the visible dock belongs to the windows below.
@@ -549,7 +559,7 @@ impl Dock {
             // SAFETY: own windows.
             unsafe {
                 let _ = GetWindowRect(self.hwnd, &mut o);
-                let _ = SetWindowPos(self.sensor, Some(HWND_TOPMOST), o.left + x, o.top + y, w, h, SWP_NOACTIVATE);
+                let _ = SetWindowPos(self.sensor, Some(self.z_after()), o.left + x, o.top + y, w, h, SWP_NOACTIVATE);
             }
         }
     }

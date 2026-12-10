@@ -14,6 +14,10 @@ follow [Semantic Versioning](https://semver.org/).
 - Dock: a *fixed* style, in *Settings › Dock › Style* and the dock's menu (*Fixed bar*): a glass bar along the whole
   bottom edge with the icons in the middle, like the Windows taskbar. It is always in sight and keeps its space, so
   maximised windows and web pages end above it; icons still grow under the pointer.
+- Menu bar: an *integrated* place, in *Settings › Menu Bar › Place*: its contents move to the bottom corners. On the
+  left the Vitrine menu and CPU and memory; on the right a ^ button for the notification icons, network, volume and
+  battery, and the time over the date, as on the Windows taskbar. With the fixed dock they sit on its glass in one
+  bar; panels open upwards. Only the corners take the pointer. The application's name is not shown there.
 - Dock: *Lock Dock*, in the dock's right-click menu and in *Settings › Dock*, keeps the dock in sight (it never
   hides); unlocking brings back the hiding it had before.
 - Russian translation, chosen by Auto on a Russian Windows; the language list in Settings is now built from the

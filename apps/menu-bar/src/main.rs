@@ -97,6 +97,8 @@ pub struct Bar {
     tip: Option<ui::menu::Tip>,
     /// A window covers the whole screen (a video, a game, a presentation): the bar is out of sight.
     fullscreen: bool,
+    /// Integrated: the parts of the window that take input, (left end, right start) physical.
+    region: Option<(i32, i32)>,
     /// Watches the foreground window's moves, to notice it going fullscreen without a change of focus.
     fg_hook: Option<HWINEVENTHOOK>,
 }
@@ -131,6 +133,24 @@ unsafe extern "system" fn on_fg(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i3
     // SAFETY: own window.
     unsafe {
         let _ = PostMessageW(Some(HWND(RAW.with_borrow(|r| *r) as _)), WM_FG, WPARAM(0), LPARAM(h.0 as isize));
+    }
+}
+
+/// Time and short date, for the integrated bar (two lines, as in the Windows taskbar).
+fn clock_lines(seconds: bool) -> (String, String) {
+    // SAFETY: buffers sized; user's locale formats.
+    unsafe {
+        let t = GetLocalTime();
+        let (mut d, mut c) = ([0u16; 64], [0u16; 64]);
+        GetDateFormatEx(ui::lang::locale(), DATE_SHORTDATE, Some(&t), None, Some(&mut d), None);
+        GetTimeFormatEx(
+            ui::lang::locale(),
+            if seconds { TIME_FORMAT_FLAGS(0) } else { TIME_NOSECONDS },
+            Some(&t),
+            None,
+            Some(&mut c),
+        );
+        (platform_windows::from_wide(&c), platform_windows::from_wide(&d))
     }
 }
 
@@ -178,7 +198,15 @@ impl Bar {
         }
     }
     fn height(&self) -> i32 {
-        (HEIGHT * self.scale).round() as i32
+        (self.bar_height() * self.scale).round() as i32
+    }
+    /// The contents sit in the bottom corners, beside the dock, instead of a bar along the top.
+    fn integrated(&self) -> bool {
+        self.look.ap.bar_integrated()
+    }
+    /// Logical height: the top bar's, or the fixed dock's when integrated.
+    fn bar_height(&self) -> f32 {
+        if self.integrated() { self.look.ap.fixed_bar_height() } else { HEIGHT }
     }
     fn bar_data(&self) -> APPBARDATA {
         APPBARDATA {
@@ -198,7 +226,19 @@ impl Bar {
             let _ = GetMonitorInfoW(m, &mut mi);
             let mut r = mi.rcMonitor;
             r.bottom = r.top + self.height();
-            if self.look.ap.bar_reserve {
+            let integrated = self.integrated();
+            if integrated {
+                // Along the bottom edge; the fixed dock keeps the space, the corners are drawn over its glass.
+                r = RECT { top: mi.rcMonitor.bottom - self.height(), ..mi.rcMonitor };
+                self.release();
+                self.panel.set_bare(self.look.ap.dock_fixed());
+            } else {
+                self.panel.set_bare(false);
+                let _ = SetWindowRgn(self.hwnd, None, true);
+                self.region = None;
+            }
+            if integrated {
+            } else if self.look.ap.bar_reserve {
                 let mut d = self.bar_data();
                 if !self.registered {
                     self.registered = SHAppBarMessage(ABM_NEW, &mut d) != 0;
@@ -350,6 +390,9 @@ impl Bar {
         let (app, hot) = (self.app.clone(), self.hot);
         let vol = self.audio.as_ref().and_then(Audio::get);
         let (net, load, time) = (self.net, self.load_text.clone(), clock(self.look.ap.bar_seconds));
+        let integrated = self.integrated();
+        let lines = clock_lines(self.look.ap.bar_seconds);
+        let hh = self.bar_height();
         let (bat, awake) = (sys::battery(), self.awake);
         // Icons of other programs, newest last, with bitmaps made for those that changed.
         let icons: Vec<tray::Icon> = self
@@ -392,33 +435,53 @@ impl Bar {
             let mut mark = |c: &Canvas, l: f32, r: f32, what: Hot| -> Result<()> {
                 hits.push((l, r, what));
                 if hot == Some(what) {
-                    c.rrect(rect(l, 3.0, r - l, HEIGHT - 6.0), 7.0, fg, 0.14)?;
+                    c.rrect(rect(l, 3.0, r - l, hh - 6.0), 7.0, fg, 0.14)?;
                 }
                 Ok(())
             };
             mark(&c, 8.0, 40.0, Hot::Logo)?;
-            c.label(1, Font::Glyph, "\u{E9F5}", rect(15.0, 0.0, 24.0, HEIGHT), fg)?;
-            let tw = c.measure(2, Font::Title, &app)?.min(420.0);
-            mark(&c, 44.0, 64.0 + tw, Hot::App)?;
-            c.label(2, Font::Title, &app, rect(54.0, 0.0, 420.0, HEIGHT), fg)?;
+            c.label(1, Font::Glyph, "\u{E9F5}", rect(15.0, 0.0, 24.0, hh), fg)?;
+            if integrated {
+                // Left corner: CPU and memory instead of the application's name.
+                if !load.is_empty() {
+                    let lw = c.measure(9, Font::Small, &load)?;
+                    c.label(9, Font::Small, &load, rect(50.0, 0.0, lw + 4.0, hh), fg)?;
+                }
+            } else {
+                let tw = c.measure(2, Font::Title, &app)?.min(420.0);
+                mark(&c, 44.0, 64.0 + tw, Hot::App)?;
+                c.label(2, Font::Title, &app, rect(54.0, 0.0, 420.0, hh), fg)?;
+            }
             // Right side, laid out from the edge inwards.
             let cw = c.measure(3, Font::Body, &time)?;
             let end = w - DESKTOP;
             hits.push((end, w + 1.0, Hot::Desktop));
             if hot == Some(Hot::Desktop) {
-                c.rrect(rect(end, 0.0, DESKTOP, HEIGHT), 0.0, fg, 0.16)?;
+                c.rrect(rect(end, 0.0, DESKTOP, hh), 0.0, fg, 0.16)?;
             }
-            c.rrect(rect(end, 6.0, 1.0, HEIGHT - 12.0), 0.0, fg, 0.35)?;
+            c.rrect(rect(end, 6.0, 1.0, hh - 12.0), 0.0, fg, 0.35)?;
             let mut mark = |c: &Canvas, l: f32, r: f32, what: Hot| -> Result<()> {
                 hits.push((l, r, what));
                 if hot == Some(what) {
-                    c.rrect(rect(l, 3.0, r - l, HEIGHT - 6.0), 7.0, fg, 0.14)?;
+                    c.rrect(rect(l, 3.0, r - l, hh - 6.0), 7.0, fg, 0.14)?;
                 }
                 Ok(())
             };
-            let mut x = end - 14.0 - cw;
-            mark(&c, x - 10.0, end - 4.0, Hot::Clock)?;
-            c.label(3, Font::Body, &time, rect(x, 0.0, cw + 4.0, HEIGHT), fg)?;
+            let mut x;
+            if integrated {
+                // Time over date, right-aligned, as in the Windows taskbar.
+                let tw = c.measure(3, Font::Body, &lines.0)?;
+                let dw = c.measure(12, Font::Small, &lines.1)?;
+                let cw = tw.max(dw);
+                x = end - 14.0 - cw;
+                mark(&c, x - 10.0, end - 4.0, Hot::Clock)?;
+                c.label(3, Font::Body, &lines.0, rect(end - 14.0 - tw, hh / 2.0 - 18.0, tw + 4.0, 18.0), fg)?;
+                c.label(12, Font::Small, &lines.1, rect(end - 14.0 - dw, hh / 2.0, dw + 4.0, 18.0), fg)?;
+            } else {
+                x = end - 14.0 - cw;
+                mark(&c, x - 10.0, end - 4.0, Hot::Clock)?;
+                c.label(3, Font::Body, &time, rect(x, 0.0, cw + 4.0, hh), fg)?;
+            }
             x -= 18.0;
             let right = x;
             let mut left = x - 64.0;
@@ -427,44 +490,57 @@ impl Bar {
             }
             mark(&c, left - 8.0, right, Hot::Status)?;
             x = left;
-            c.label(4, Font::Glyph, net_glyph(net), rect(x, 0.0, 24.0, HEIGHT), fg)?;
-            c.label(5, Font::Glyph, volume_glyph(vol), rect(x + 32.0, 0.0, 24.0, HEIGHT), fg)?;
+            c.label(4, Font::Glyph, net_glyph(net), rect(x, 0.0, 24.0, hh), fg)?;
+            c.label(5, Font::Glyph, volume_glyph(vol), rect(x + 32.0, 0.0, 24.0, hh), fg)?;
             if let Some((p, charging)) = bat {
                 // Battery glyphs run E850..E85A by tenths; charging variants start at E85A.
                 let g = char::from_u32(if charging { 0xE85A } else { 0xE850 } + p as u32 / 10)
                     .unwrap_or('\u{E83F}')
                     .to_string();
-                c.label(6, Font::Glyph, &g, rect(x + 64.0, 0.0, 24.0, HEIGHT), fg)?;
-                c.label(7, Font::Small, &format!("{p}%"), rect(x + 90.0, 0.0, 40.0, HEIGHT), fg)?;
+                c.label(6, Font::Glyph, &g, rect(x + 64.0, 0.0, 24.0, hh), fg)?;
+                c.label(7, Font::Small, &format!("{p}%"), rect(x + 90.0, 0.0, 40.0, hh), fg)?;
             }
             if awake {
                 left -= 30.0;
-                c.label(10, Font::Icon, "\u{E7E8}", rect(left, 0.0, 24.0, HEIGHT), fg)?;
+                c.label(10, Font::Icon, "\u{E7E8}", rect(left, 0.0, 24.0, hh), fg)?;
             }
             if tray {
                 left -= 34.0;
                 mark(&c, left - 2.0, left + 28.0, Hot::Tray)?;
-                c.label(11, Font::Icon, "\u{E70E}", rect(left + 6.0, 0.0, 24.0, HEIGHT), fg)?;
+                c.label(11, Font::Icon, "\u{E70E}", rect(left + 6.0, 0.0, 24.0, hh), fg)?;
             }
-            x = left - 46.0;
-            mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
-            c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, HEIGHT), fg)?;
+            if integrated {
+                // No search here; the icons of other programs wait behind one button.
+                x = left + 30.0;
+            } else {
+                x = left - 46.0;
+                mark(&c, x - 4.0, x + 30.0, Hot::Search)?;
+                c.label(8, Font::Glyph, "\u{E721}", rect(x + 4.0, 0.0, 24.0, hh), fg)?;
+            }
             // Notification icons, from the search glyph leftwards, as far as there is room.
             if !icons.is_empty() {
                 let room = ((x - 12.0 - (w * 0.45)) / SLOT).floor().max(1.0) as usize;
-                let fit = if icons.len() > room { room - 1 } else { icons.len() };
+                let fit = if integrated {
+                    0
+                } else if icons.len() > room {
+                    room - 1
+                } else {
+                    icons.len()
+                };
                 let mut ix = x - 8.0;
                 if fit < icons.len() {
                     ix -= SLOT;
                     mark(&c, ix, ix + SLOT - 2.0, Hot::More)?;
-                    c.label(20, Font::Icon, "\u{E712}", rect(ix + 5.0, 0.0, 20.0, HEIGHT), fg)?;
+                    // Integrated: a chevron, as the Windows taskbar's.
+                    let g = if integrated { "\u{E70E}" } else { "\u{E712}" };
+                    c.label(20, Font::Icon, g, rect(ix + 5.0, 0.0, 20.0, hh), fg)?;
                     spare = icons[..icons.len() - fit].to_vec();
                 }
                 for (k, i) in icons[icons.len() - fit..].iter().rev().enumerate() {
                     ix -= SLOT;
                     mark(&c, ix, ix + SLOT - 2.0, Hot::Icon(fit - 1 - k))?;
                     if let Some((_, _, Some(b))) = bitmaps.get(&(i.hwnd, i.id)) {
-                        let r = rect(ix + 5.0, (HEIGHT - 16.0) / 2.0, 16.0, 16.0);
+                        let r = rect(ix + 5.0, (hh - 16.0) / 2.0, 16.0, 16.0);
                         // SAFETY: inside BeginDraw/EndDraw.
                         unsafe {
                             dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
@@ -475,12 +551,14 @@ impl Bar {
                 // What comes further left starts where the icons end.
                 x = ix + 12.0;
             }
-            if !load.is_empty() {
+            if !load.is_empty() && !integrated {
                 let lw = c.measure(9, Font::Small, &load)?;
-                c.label(9, Font::Small, &load, rect(x - 20.0 - lw, 0.0, lw + 4.0, HEIGHT), fg)?;
+                c.label(9, Font::Small, &load, rect(x - 20.0 - lw, 0.0, lw + 4.0, hh), fg)?;
             }
             let _ = accent;
-            c.rrect(rect(0.0, HEIGHT - 1.0, w, 1.0), 0.0, fg, 0.10)?;
+            if !integrated {
+                c.rrect(rect(0.0, hh - 1.0, w, 1.0), 0.0, fg, 0.10)?;
+            }
             // SAFETY: as above.
             unsafe { dc.SetTransform(&windows_numerics::Matrix3x2::identity()) };
             Ok(())
@@ -488,8 +566,35 @@ impl Bar {
         self.hits = hits;
         self.shown = shown;
         self.spare = spare;
+        self.clip_corners();
         self.publish_places();
         Ok(())
+    }
+
+    /// Integrated: only the corners take input; the middle belongs to the dock and the windows below.
+    fn clip_corners(&mut self) {
+        if !self.integrated() {
+            return;
+        }
+        let w = self.panel.size().0 as i32;
+        let half = self.panel.size().0 as f32 / self.scale / 2.0;
+        let left = self.hits.iter().filter(|h| h.1 < half).map(|h| h.1).fold(0.0, f32::max) + 12.0;
+        let left = left.max(if self.load_text.is_empty() { 48.0 } else { 220.0 });
+        let right = self.hits.iter().filter(|h| h.0 > half).map(|h| h.0).fold(half * 2.0, f32::min) - 8.0;
+        let r = ((left * self.scale) as i32, (right * self.scale) as i32);
+        if self.region == Some(r) {
+            return;
+        }
+        self.region = Some(r);
+        let h = self.height();
+        // SAFETY: regions handed to the window, which owns them afterwards.
+        unsafe {
+            let a = CreateRectRgn(0, 0, r.0, h);
+            let b = CreateRectRgn(r.1, 0, w, h);
+            let _ = CombineRgn(Some(a), Some(a), Some(b), RGN_OR);
+            let _ = DeleteObject(b.into());
+            let _ = SetWindowRgn(self.hwnd, Some(a), true);
+        }
     }
 
     /// Tells the tray where each icon is, for programs that ask (`Shell_NotifyIconGetRect`).
@@ -596,8 +701,9 @@ impl Bar {
             self.pop = Flyout::new(self.hwnd, &self.look, self.scale).ok();
         }
         let st = self.status();
+        let up = self.integrated();
         if let Some(p) = &mut self.pop {
-            p.toggle(k, r.right, r.bottom, st);
+            p.toggle(k, r.right, if up { r.top } else { r.bottom }, st, up);
         }
     }
 }
@@ -1105,6 +1211,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             tip: None,
             fullscreen: false,
             fg_hook: None,
+            region: None,
         }));
         with(|b| {
             let _ = b.place();

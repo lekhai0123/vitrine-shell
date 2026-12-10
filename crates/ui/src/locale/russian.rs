@@ -419,4 +419,5 @@ pub(crate) const RU: &[(&str, &str)] = &[
     ("Top", "Сверху"),
     ("Integrated", "Встроенная"),
     ("Fixed bar", "Закреплённая панель"),
+    ("Only with the bar at the top", "Только когда панель сверху"),
 ];

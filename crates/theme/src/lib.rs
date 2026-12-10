@@ -339,6 +339,14 @@ impl Appearance {
     pub fn dock_fixed(&self) -> bool {
         self.dock_style == DockStyle::Fixed
     }
+    /// Icon size on the fixed bar: as low as the Windows taskbar, following the size setting within that.
+    pub fn fixed_bar_icon(&self) -> f32 {
+        (self.dock_size * 0.62).clamp(24.0, 40.0)
+    }
+    /// Height of the fixed bar, logical; the integrated menu bar matches it.
+    pub fn fixed_bar_height(&self) -> f32 {
+        self.fixed_bar_icon() + 16.0
+    }
     /// The menu bar's contents sit in the bottom corners instead of a bar along the top.
     pub fn bar_integrated(&self) -> bool {
         self.bar_place == BarPlace::Integrated

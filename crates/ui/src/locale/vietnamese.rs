@@ -404,4 +404,5 @@ pub(crate) const VI: &[(&str, &str)] = &[
     ("Top", "Ở trên"),
     ("Integrated", "Tích hợp"),
     ("Fixed bar", "Thanh cố định"),
+    ("Only with the bar at the top", "Chỉ khi thanh ở trên cùng"),
 ];

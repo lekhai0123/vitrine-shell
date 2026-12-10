@@ -528,7 +528,8 @@ pub fn pages() -> Vec<Page> {
                             Kind::Toggle,
                             |a| a.bar_reserve as u8 as f32,
                             |a, v| a.bar_reserve = v > 0.5,
-                        ),
+                        )
+                        .when(|a| a.bar_integrated().then_some("Only with the bar at the top")),
                         row(
                             "Seconds in the clock",
                             "",
