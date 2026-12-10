@@ -21,6 +21,7 @@ use ui::{Canvas, Font, Look, Text, rect};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*; // a null locale name means the user default
 use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap1};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -46,6 +47,8 @@ const SLOT: f32 = 26.0;
 const T_CLOCK: usize = 1;
 const T_LOAD: usize = 2;
 const T_TIP: usize = 3;
+/// Confirms a fullscreen foreground window before the bar goes out of sight.
+const T_FULL: usize = 4;
 pub const HEIGHT: f32 = 30.0;
 /// Width of the show-desktop strip.
 const DESKTOP: f32 = 12.0;
@@ -113,6 +116,19 @@ fn with<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
 }
 
 /// A plain milky strip: no background source at all, so nothing of the wallpaper's colours shows.
+/// `a` is above `b` in z-order.
+fn above(a: HWND, b: HWND) -> bool {
+    let mut h = b;
+    // SAFETY: plain queries.
+    while let Ok(p) = unsafe { GetWindow(h, GW_HWNDPREV) } {
+        if p == a {
+            return true;
+        }
+        h = p;
+    }
+    false
+}
+
 /// The window is not at `r` (screen pixels) yet.
 fn moved(h: HWND, r: RECT) -> bool {
     let mut now = RECT::default();
@@ -293,6 +309,14 @@ impl Bar {
             if GetWindow(self.hwnd, GW_HWNDNEXT).ok() != Some(c.hwnd) {
                 let _ = SetWindowPos(c.hwnd, Some(self.hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
+            // The fixed dock under both corners, whatever raised it meanwhile: it goes below the left corner
+            // (nothing of ours is raised, so a menu opened from the tray grid stays on top).
+            if fixed
+                && let Ok(dock) = FindWindowW(w!("VitrineDock"), None)
+                && above(dock, c.hwnd)
+            {
+                let _ = SetWindowPos(dock, Some(c.hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         c.panel.moved()?;
         // Prepared out of sight; shown once it is in place (its first frame follows with the bar's).
@@ -446,8 +470,35 @@ impl Bar {
     /// Out of sight while the foreground window covers the bar's screen, as the taskbar does; Explorer's own
     /// notice of fullscreen windows does not reach a bar while the Windows taskbar is hidden.
     fn check_fullscreen(&mut self) {
+        let full = Self::fullscreen_now();
+        // SAFETY: own window's timer.
+        unsafe {
+            if full && !self.fullscreen {
+                // Hidden only once it lasts: switching windows or showing the desktop briefly brings screen-sized
+                // shell windows (ForegroundStaging, the switcher, Start) to the front, and hiding at once made the
+                // corners flicker away and back.
+                let _ = SetTimer(Some(self.hwnd), T_FULL, 300, None);
+                return;
+            }
+            let _ = KillTimer(Some(self.hwnd), T_FULL);
+        }
+        self.set_fullscreen(full);
+    }
+
+    /// The timer of `check_fullscreen` ran out: hidden if the window is still fullscreen.
+    fn confirm_fullscreen(&mut self) {
+        // SAFETY: own one-shot timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_FULL);
+        }
+        let full = Self::fullscreen_now();
+        self.set_fullscreen(full);
+    }
+
+    /// Whether the foreground window covers the primary screen, not counting the shell's own windows.
+    fn fullscreen_now() -> bool {
         // SAFETY: read-only queries.
-        let full = unsafe {
+        unsafe {
             let f = GetForegroundWindow();
             let mut r = RECT::default();
             let _ = GetWindowRect(f, &mut r);
@@ -457,18 +508,39 @@ impl Bar {
             let mut b = [0u16; 64];
             let n = GetClassNameW(f, &mut b);
             let c = platform_windows::from_wide(&b[..n.max(0) as usize]);
-            let shell = matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "VitrineDock" | "")
-                || c.starts_with("VitrineMenuBar");
+            let shell = matches!(
+                c.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "VitrineDock"
+                    | ""
+                    | "ForegroundStaging"
+                    | "MultitaskingViewFrame"
+                    | "TaskSwitcherWnd"
+                    | "XamlExplorerHostIslandWindow"
+                    | "Windows.UI.Core.CoreWindow"
+                    | "NotifyIconOverflowWindow"
+                    | "TopLevelWindowForOverflowXamlIsland"
+            ) || c.starts_with("VitrineMenuBar");
+            // Out of sight or cloaked (another virtual desktop, a suspended app): nothing covers the bar.
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(f, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+            let hidden = !IsWindowVisible(f).as_bool() || cloaked != 0;
             // A maximised window with a title bar is not fullscreen, even where it reaches the top.
             let zoomed = IsZoomed(f).as_bool() && GetWindowLongW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
             !f.0.is_null()
                 && !shell
+                && !hidden
                 && !zoomed
                 && r.left <= m.left
                 && r.top <= m.top
                 && r.right >= m.right
                 && r.bottom >= m.bottom
-        };
+        }
+    }
+
+    fn set_fullscreen(&mut self, full: bool) {
         if full == self.fullscreen {
             return;
         }
@@ -1109,6 +1181,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
                         let _ = KillTimer(Some(h), T_TIP);
                     }
                     b.show_tip();
+                    return;
+                } else if w.0 == T_FULL {
+                    b.confirm_fullscreen();
                     return;
                 } else if w.0 == T_LOAD {
                     if let Some((c, m)) = b.load.sample() {
